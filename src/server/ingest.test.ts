@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageJson from "../../package.json";
 import type { DatasetModule, DataWriter, IndexDef } from "./core/types";
 import { recordIndexFreshness } from "./freshness";
-import { runIngest } from "./ingest";
+import { runIngest, type IngestProgress } from "./ingest";
 
 vi.mock("./freshness", () => ({ recordIndexFreshness: vi.fn() }));
 
@@ -198,13 +198,7 @@ describe("runIngest", () => {
       expect(Buffer.byteLength(JSON.stringify(documents), "utf8")).toBeLessThanOrEqual(100);
     }
     expect(
-      Buffer.byteLength(
-        JSON.stringify([
-          ...batches[0],
-          ...f.first.addDocuments.mock.calls[1][0],
-        ]),
-        "utf8",
-      ),
+      Buffer.byteLength(JSON.stringify([...batches[0], ...f.first.addDocuments.mock.calls[1][0]]), "utf8"),
     ).toBeGreaterThan(100);
   });
 
@@ -247,6 +241,55 @@ describe("runIngest", () => {
     );
     expect(f.store.getJson).not.toHaveBeenCalled();
     expect(f.store.putJson).not.toHaveBeenCalled();
+  });
+
+  it("reports index and successful document-batch progress", async () => {
+    const f = fixture(501);
+    const progress = vi.fn();
+
+    await expect(runIngest(f.modules, f.search, f.store, { onProgress: progress })).resolves.toBeUndefined();
+
+    expect(progress.mock.calls.map(([event]) => event)).toEqual([
+      { type: "index-start", index: "first", position: 1, total: 2 },
+      { type: "documents", index: "first", count: 500 },
+      { type: "documents", index: "first", count: 501 },
+      { type: "index-complete", index: "first", count: 501 },
+      { type: "index-start", index: "second", position: 2, total: 2 },
+      { type: "documents", index: "second", count: 1 },
+      { type: "index-complete", index: "second", count: 1 },
+    ]);
+  });
+
+  it("reports empty indices and isolates progress callback failures", async () => {
+    const f = fixture(0);
+    const progress = vi.fn((_event: IngestProgress) => {
+      throw new Error("progress output failed");
+    });
+
+    await expect(runIngest(f.modules, f.search, f.store, { onProgress: progress })).resolves.toBeUndefined();
+
+    expect(progress.mock.calls.map(([event]) => event)).toEqual([
+      { type: "index-start", index: "first", position: 1, total: 2 },
+      { type: "index-complete", index: "first", count: 0 },
+      { type: "index-start", index: "second", position: 2, total: 2 },
+      { type: "documents", index: "second", count: 1 },
+      { type: "index-complete", index: "second", count: 1 },
+    ]);
+  });
+
+  it("routes routine logs and errors through configured callbacks", async () => {
+    const f = fixture(0);
+    const onLog = vi.fn();
+    const onError = vi.fn();
+    f.first.definition.derive?.mockRejectedValueOnce(new Error("derive failed"));
+
+    await expect(runIngest(f.modules, f.search, f.store, { onLog, onError })).rejects.toThrow("Ingest failed");
+
+    expect(onLog).toHaveBeenCalledWith("first: created index");
+    expect(onLog).toHaveBeenCalledWith("second: indexed 1 docs");
+    expect(onError).toHaveBeenCalledWith("first: failed: derive failed");
+    expect(console.log).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   it.each(["queued", "HTTP"])("accepts only index_already_exists during %s creation", async (outcome) => {
