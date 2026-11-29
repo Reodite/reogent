@@ -6,6 +6,18 @@ import { positiveIntegerEnv } from "./resource-limits";
 
 const BATCH_DOCS = 500;
 
+export type IngestProgress =
+  | { type: "index-start"; index: string; position: number; total: number }
+  | { type: "documents"; index: string; count: number }
+  | { type: "index-complete"; index: string; count: number }
+  | { type: "index-failed"; index: string };
+
+export interface IngestOptions {
+  onProgress?: (progress: IngestProgress) => void;
+  onLog?: (message: string) => void;
+  onError?: (message: string) => void;
+}
+
 /** Meilisearch IDs must be alphanumeric, hyphens, or underscores only. */
 export function sanitizeMeiliId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -15,13 +27,43 @@ export function sanitizeMeiliId(id: string): string {
  * Indexes datasets sequentially and atomically swaps complete replacement snapshots.
  * Checks Meilisearch tasks, removes temporary indexes, and aggregates failures after attempting other indexes.
  */
-export async function runIngest(modules: DatasetModule[], search: Meilisearch, store: DataWriter): Promise<void> {
+export async function runIngest(
+  modules: DatasetModule[],
+  search: Meilisearch,
+  store: DataWriter,
+  options: IngestOptions = {},
+): Promise<void> {
   const batchTargetBytes = positiveIntegerEnv("INGEST_BATCH_BYTES", 8 * 1024 * 1024);
   const maxRequestBytes = positiveIntegerEnv("INGEST_MAX_REQUEST_BYTES", 100_000_000);
   if (batchTargetBytes > maxRequestBytes) {
     throw new Error("INGEST_BATCH_BYTES must not exceed INGEST_MAX_REQUEST_BYTES");
   }
   const failures: Error[] = [];
+  const indices = modules.flatMap((module) => module.indices);
+  let position = 0;
+  const log = (message: string) => {
+    try {
+      if (options.onLog) options.onLog(message);
+      else console.log(message);
+    } catch {
+      // Logging must not interrupt indexing.
+    }
+  };
+  const reportError = (message: string) => {
+    try {
+      if (options.onError) options.onError(message);
+      else console.error(message);
+    } catch {
+      // Error reporting must not interrupt indexing.
+    }
+  };
+  const reportProgress = (progress: IngestProgress) => {
+    try {
+      options.onProgress?.(progress);
+    } catch {
+      // Progress reporting must not interrupt indexing.
+    }
+  };
   const waitForTask = async (task: Promise<EnqueuedTask>) => {
     const result = await search.tasks.waitForTask((await task).taskUid, { timeout: 300_000, interval: 100 });
     if (result.status !== "succeeded") {
@@ -34,7 +76,7 @@ export async function runIngest(modules: DatasetModule[], search: Meilisearch, s
   const ensureIndex = async (name: string) => {
     try {
       await waitForTask(search.createIndex(name, { primaryKey: "id" }));
-      console.log(`${name}: created index`);
+      log(`${name}: created index`);
     } catch (e) {
       const cause = e instanceof Error ? e.cause : null;
       if (typeof cause !== "object" || cause === null || !("code" in cause) || cause.code !== "index_already_exists") {
@@ -45,6 +87,8 @@ export async function runIngest(modules: DatasetModule[], search: Meilisearch, s
 
   for (const module of modules) {
     for (const idx of module.indices) {
+      position++;
+      reportProgress({ type: "index-start", index: idx.index, position, total: indices.length });
       const target = idx.replace ? `${idx.index}__${randomUUID()}` : idx.index;
       let temporaryCreated = false;
       try {
@@ -73,6 +117,7 @@ export async function runIngest(modules: DatasetModule[], search: Meilisearch, s
           await waitForTask(index.addDocuments(batch));
           batch = [];
           batchBytes = 2;
+          reportProgress({ type: "documents", index: idx.index, count });
         };
 
         for await (const raw of idx.read(store)) {
@@ -100,7 +145,7 @@ export async function runIngest(modules: DatasetModule[], search: Meilisearch, s
 
         if (idx.derive) {
           await idx.derive(store);
-          console.log(`${idx.index}: derived artifacts written`);
+          log(`${idx.index}: derived artifacts written`);
         }
         if (idx.replace) {
           await ensureIndex(idx.index);
@@ -109,11 +154,13 @@ export async function runIngest(modules: DatasetModule[], search: Meilisearch, s
 
         // Freshness describes the completed snapshot; cleanup errors do not roll it back.
         await recordIndexFreshness(idx.index);
-        console.log(`${idx.index}: indexed ${count} docs`);
+        reportProgress({ type: "index-complete", index: idx.index, count });
+        log(`${idx.index}: indexed ${count} docs`);
       } catch (e) {
+        reportProgress({ type: "index-failed", index: idx.index });
         const error = new Error(`${idx.index}: failed: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
         failures.push(error);
-        console.error(error.message);
+        reportError(error.message);
       } finally {
         if (temporaryCreated) {
           try {
@@ -124,7 +171,7 @@ export async function runIngest(modules: DatasetModule[], search: Meilisearch, s
               { cause: e },
             );
             failures.push(error);
-            console.error(error.message);
+            reportError(error.message);
           }
         }
       }
