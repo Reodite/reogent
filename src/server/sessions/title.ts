@@ -56,7 +56,7 @@ export function generateSessionTitle(
         .replace(/^["']|["']$/g, "") // strip wrapping quotes
         .slice(0, 60);
       if (raw) {
-        await updateSessionTitle(userId, sessionId, raw);
+        await updateSessionTitle(userId, sessionId, userMessage.slice(0, 80), raw);
       }
     } catch (e) {
       console.error("[title-gen] Failed to generate session title:", e);

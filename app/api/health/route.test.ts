@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "./route";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), health: vi.fn() }));
-vi.mock("@/src/server/db", () => ({ getPool: () => ({ query: mocks.query }) }));
+const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), health: vi.fn() }));
+vi.mock("@/src/server/db", () => ({ connectDatabase: mocks.connectDatabase }));
 vi.mock("@/src/server/search", () => ({ getSearch: () => ({ health: mocks.health }) }));
 
 beforeEach(() => {
-  mocks.query.mockResolvedValue({ rows: [] });
+  mocks.connectDatabase.mockResolvedValue({
+    connection: { db: { admin: () => ({ ping: vi.fn().mockResolvedValue({ ok: 1 }) }) } },
+  });
   mocks.health.mockResolvedValue({ status: "available" });
 });
 
@@ -18,7 +20,7 @@ describe("GET /api/health", () => {
   });
 
   it("returns 503 without leaking the failure", async () => {
-    mocks.query.mockRejectedValue(new Error("password authentication failed for user reodite"));
+    mocks.connectDatabase.mockRejectedValue(new Error("authentication failed"));
     const response = await GET();
     expect(response.status).toBe(503);
     expect(await response.text()).toBe('{"database":false,"search":true}');

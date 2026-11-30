@@ -23,6 +23,7 @@ export async function register() {
       console.error("Startup failed:", e);
       // Production exits so the supervisor restarts it instead of serving errors.
       if (production) process.exit(1);
+      throw e;
     }
   }
 }

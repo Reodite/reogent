@@ -1,229 +1,187 @@
-import type { Citation, CitationKind } from "@/src/shared/citations/citation";
-import fc from "fast-check";
+import type { Citation } from "@/src/shared/citations/citation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { appendExchange, canWriteSession, deleteSession, updateSessionTitle } from "./store";
 
-const queryMock = vi.hoisted(() => vi.fn());
-vi.mock("../db", () => ({ getPool: () => ({ query: queryMock }) }));
+const mocks = vi.hoisted(() => ({
+  connectDatabase: vi.fn(),
+  sessionFind: vi.fn(),
+  sessionFindById: vi.fn(),
+  sessionFindOneAndUpdate: vi.fn(),
+  sessionExists: vi.fn(),
+  sessionCreate: vi.fn(),
+  sessionUpdateOne: vi.fn(),
+  sessionDeleteOne: vi.fn(),
+  sessionStartSession: vi.fn(),
+  tombstoneFindById: vi.fn(),
+  tombstoneFindOneAndUpdate: vi.fn(),
+  messageFind: vi.fn(),
+  messageCreate: vi.fn(),
+  messageDeleteMany: vi.fn(),
+  userCreate: vi.fn(),
+  userFindOne: vi.fn(),
+  userFindById: vi.fn(),
+}));
 
-const { getSessionMessages } = await import("./store");
+const mongoSession = {
+  withTransaction: vi.fn(async (callback: () => Promise<void>) => callback()),
+  endSession: vi.fn(),
+};
 
-const arbKind: fc.Arbitrary<CitationKind> = fc.constantFrom(
-  "course",
-  "program",
-  "event",
-  "calendar",
-  "page",
-  "generic",
-);
+vi.mock("../db", () => ({ connectDatabase: mocks.connectDatabase }));
+vi.mock("../db/models", () => ({
+  Session: {
+    find: mocks.sessionFind,
+    findById: mocks.sessionFindById,
+    findOneAndUpdate: mocks.sessionFindOneAndUpdate,
+    exists: mocks.sessionExists,
+    create: mocks.sessionCreate,
+    updateOne: mocks.sessionUpdateOne,
+    deleteOne: mocks.sessionDeleteOne,
+    startSession: mocks.sessionStartSession,
+  },
+  SessionTombstone: {
+    findById: mocks.tombstoneFindById,
+    findOneAndUpdate: mocks.tombstoneFindOneAndUpdate,
+  },
+  Message: { find: mocks.messageFind, create: mocks.messageCreate, deleteMany: mocks.messageDeleteMany },
+  User: { create: mocks.userCreate, findOne: mocks.userFindOne, findById: mocks.userFindById },
+  OAuthAccount: { findOne: vi.fn(), updateOne: vi.fn(), create: vi.fn() },
+}));
 
-const stampIndices = (arr: Omit<Citation, "index">[]): Citation[] => arr.map((c, i) => ({ ...c, index: i + 1 }));
+function lean(value: unknown) {
+  return { lean: async () => value };
+}
 
-const arbCitation: fc.Arbitrary<Omit<Citation, "index">> = fc.record({
-  label: fc.string({ minLength: 1, maxLength: 40 }),
-  kind: arbKind,
-  source_url: fc.option(fc.webUrl()),
-  used: fc.boolean(),
-  tool: fc.string({ minLength: 1, maxLength: 20 }),
-  detail: fc.option(
-    fc.record({
-      subject: fc.option(fc.string({ minLength: 1 })),
-      number: fc.option(fc.string({ minLength: 1 })),
-      date: fc.option(fc.string({ minLength: 1 })),
-    }),
-  ),
+beforeEach(() => {
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  mocks.connectDatabase.mockResolvedValue(undefined);
+  mocks.sessionStartSession.mockResolvedValue(mongoSession);
+  mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
+  mongoSession.endSession.mockReset().mockResolvedValue(undefined);
+  mocks.tombstoneFindOneAndUpdate.mockImplementation(
+    (_filter: { _id: string }, update: { $setOnInsert: { userId: string } }) =>
+      lean({ userId: update.$setOnInsert.userId, deletedAt: null }),
+  );
 });
 
-/** Models a persisted row: `rawJson` is the JSONB cell, `parsed` is the loadHistory value. */
-const arbPersistedMessage = fc
-  .oneof(fc.constant(null), fc.array(arbCitation, { maxLength: 8 }).map(stampIndices))
-  .map((arr) => ({
-    rawJson: arr === null ? "null" : JSON.stringify(arr),
-    parsed: arr,
-  }));
+describe("session reads", () => {
+  it("connects before listing sessions and returns summaries", async () => {
+    const updatedAt = new Date("2026-10-01T12:00:00.000Z");
+    mocks.sessionFind.mockReturnValue({
+      sort: () => lean([{ _id: "sid", title: null, updatedAt }]),
+    });
+    const { listSessions } = await import("./store");
 
-describe("session write ownership", () => {
-  beforeEach(() => queryMock.mockReset());
-
-  it("refuses a denied upsert without a separate message insert", async () => {
-    queryMock.mockResolvedValue({ rows: [], rowCount: 0 });
-
-    await expect(appendExchange("attacker", "sid", "q", "a")).rejects.toThrow("Session not found");
-
-    expect(queryMock).toHaveBeenCalledTimes(1);
-    const [sql] = queryMock.mock.calls[0];
-    expect(sql).toMatch(/WHERE sessions\.user_id = \$2\s+RETURNING id/);
-    expect(sql).toMatch(/INSERT INTO messages[\s\S]+FROM owned_session/);
-  });
-
-  it("writes a paired exchange through the new or owned session gate", async () => {
-    queryMock.mockResolvedValue({ rows: [], rowCount: 2 });
-    const activity = [{ type: "thinking" as const, content: "Looking up courses" }];
-    const citations: Citation[] = [{ index: 1, label: "CPSC 110", kind: "course", used: true, tool: "search" }];
-    const question = "q".repeat(90);
-
-    await appendExchange("u1", "sid", question, "answer", activity, citations);
-
-    expect(queryMock).toHaveBeenCalledTimes(1);
-    const [sql, params] = queryMock.mock.calls[0];
-    expect(sql).toMatch(/WITH owned_session AS/);
-    expect(sql).toMatch(/ON CONFLICT \(id\) DO UPDATE SET updated_at = now\(\)/);
-    expect(sql).toMatch(/WHERE sessions\.user_id = \$2\s+RETURNING id/);
-    expect(sql).toMatch(/\(0, 'user', \$4::text, NULL::jsonb, NULL::jsonb\)/);
-    expect(sql).toMatch(/\(1, 'assistant', \$5::text, \$6::jsonb, \$7::jsonb\)/);
-    expect(sql).toMatch(/FROM owned_session[\s\S]+ORDER BY exchange\.position/);
-    expect(params).toEqual([
-      "sid",
-      "u1",
-      question.slice(0, 80),
-      question,
-      "answer",
-      JSON.stringify(activity),
-      JSON.stringify(citations),
+    await expect(listSessions("u1")).resolves.toEqual([
+      { session_id: "sid", title: "", updatedAt: updatedAt.toISOString() },
     ]);
+    expect(mocks.connectDatabase).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { rows: [], allowed: true },
-    { rows: [{ user_id: "u1" }], allowed: true },
-    { rows: [{ user_id: "someone-else" }], allowed: false },
-  ])("preflights ownership without message history: $allowed, $rows", async ({ rows, allowed }) => {
-    queryMock.mockResolvedValue({ rows });
-
-    await expect(canWriteSession("u1", "sid")).resolves.toBe(allowed);
-    expect(queryMock).toHaveBeenCalledExactlyOnceWith("SELECT user_id FROM sessions WHERE id = $1", ["sid"]);
-  });
-
-  it("checks read ownership in the same query as the message data", async () => {
-    queryMock.mockResolvedValueOnce({ rows: [{ role: null }] });
-    await expect(getSessionMessages("u1", "sid")).resolves.toEqual([]);
-    expect(queryMock).toHaveBeenCalledTimes(1);
-    expect(queryMock.mock.calls[0][0]).toMatch(/LEFT JOIN messages[\s\S]+WHERE s.id = \$1 AND s.user_id = \$2/);
-    expect(queryMock.mock.calls[0][1]).toEqual(["sid", "u1"]);
-    queryMock.mockResolvedValueOnce({ rows: [] });
-    await expect(getSessionMessages("attacker", "sid")).resolves.toBeNull();
-  });
-
-  it("deletes messages only through the ownership-checked cascade", async () => {
-    queryMock.mockResolvedValueOnce({ rowCount: 1 });
-    await expect(deleteSession("u1", "sid")).resolves.toBe(true);
-    expect(queryMock).toHaveBeenCalledExactlyOnceWith("DELETE FROM sessions WHERE id = $1 AND user_id = $2", [
-      "sid",
-      "u1",
-    ]);
-  });
-
-  it("scopes generated titles to the authenticated owner", async () => {
-    queryMock.mockResolvedValue({ rows: [], rowCount: 0 });
-
-    await updateSessionTitle("u1", "sid", "Title");
-
-    expect(queryMock).toHaveBeenCalledExactlyOnceWith("UPDATE sessions SET title = $2 WHERE id = $1 AND user_id = $3", [
-      "sid",
-      "Title",
-      "u1",
-    ]);
-  });
-});
-
-describe("history rehydration preserves stored citation data", () => {
-  it("for any JSONB citations cell, the deserialized message byte-equals the original", async () => {
-    await fc.assert(
-      fc.asyncProperty(arbPersistedMessage, async ({ rawJson, parsed }) => {
-        queryMock.mockReset();
-        queryMock.mockResolvedValueOnce({
-          rows: [
-            {
-              role: "assistant",
-              content: "answer",
-              activity: null,
-              citations: JSON.parse(rawJson),
-            },
-          ],
-        });
-        const msgs = await getSessionMessages("u1", "sid");
-        expect(msgs).toHaveLength(1);
-        // Byte-equality oracle: no `?? []` normalization; 'null' === 'null' for the null branch.
-        expect(JSON.stringify(JSON.parse(rawJson))).toEqual(JSON.stringify(msgs[0].citations));
-        expect(msgs[0].citations).toEqual(parsed);
-        if (Array.isArray(parsed)) {
-          // Citation indices remain contiguous and 1-based after loading.
-          expect(msgs[0]?.citations?.map((c) => c.index)).toEqual([...(parsed ?? []).keys()].map((i) => i + 1));
-          if (parsed.length === 0) {
-            // Empty arrays reload identically — our persistence stores null only when [] was written.
-          }
-        }
+  it("checks ownership and reads messages in the same snapshot transaction", async () => {
+    mocks.sessionExists.mockReturnValue({ session: () => lean({ _id: "sid", userId: "u1" }) });
+    mocks.messageFind.mockReturnValue({
+      sort: () => ({
+        session: () => lean([{ role: "assistant", content: "answer", activity: null, citations: null }]),
       }),
+    });
+    const { getSessionMessages } = await import("./store");
+
+    await expect(getSessionMessages("u1", "sid")).resolves.toEqual([
+      { role: "assistant", content: "answer", citations: null },
+    ]);
+    expect(mocks.messageFind).toHaveBeenCalledWith({ sessionId: "sid" });
+    expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
+
+    mocks.sessionExists.mockReturnValue({ session: () => lean(null) });
+    await expect(getSessionMessages("attacker", "sid")).resolves.toBeNull();
+    expect(mocks.messageFind).toHaveBeenCalledOnce();
+  });
+
+  it("rejects deleted session IDs in the write preflight", async () => {
+    mocks.sessionFindById.mockReturnValue({ select: () => lean(null) });
+    mocks.tombstoneFindById.mockReturnValue({ select: () => lean({ userId: "u1", deletedAt: new Date() }) });
+    const { canWriteSession } = await import("./store");
+
+    await expect(canWriteSession("u1", "sid")).resolves.toBe(false);
+  });
+});
+
+describe("session writes", () => {
+  it("writes paired messages in one ordered transaction", async () => {
+    mocks.tombstoneFindOneAndUpdate.mockReturnValue({ lean: async () => ({ userId: "u1", deletedAt: null }) });
+    mocks.sessionFindOneAndUpdate.mockResolvedValue(null);
+    mocks.sessionExists.mockReturnValue({ session: () => lean(null) });
+    mocks.sessionCreate.mockResolvedValue([{ _id: "sid" }]);
+    mocks.messageCreate.mockResolvedValue([]);
+    const { appendExchange } = await import("./store");
+
+    await appendExchange("u1", "sid", "question", "answer");
+
+    expect(mocks.sessionCreate).toHaveBeenCalledWith(
+      [{ _id: "sid", userId: "u1", title: "question", updatedAt: expect.any(Date), nextMessageOrder: 2 }],
+      { ordered: true, session: mongoSession },
+    );
+    expect(mocks.messageCreate).toHaveBeenCalledWith(
+      [
+        { sessionId: "sid", order: 0, role: "user", content: "question" },
+        expect.objectContaining({ sessionId: "sid", order: 1, role: "assistant", content: "answer" }),
+      ],
+      { ordered: true, session: mongoSession },
+    );
+    expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
+  });
+
+  it("rejects another user's session without inserting messages", async () => {
+    mocks.tombstoneFindOneAndUpdate.mockReturnValue({
+      lean: async () => ({ userId: "someone-else", deletedAt: null }),
+    });
+    const { appendExchange } = await import("./store");
+
+    await expect(appendExchange("attacker", "sid", "question", "answer")).rejects.toThrow("Session not found");
+    expect(mocks.messageCreate).not.toHaveBeenCalled();
+    expect(mongoSession.endSession).toHaveBeenCalledOnce();
+  });
+
+  it("claims a missing session ID during deletion", async () => {
+    mocks.tombstoneFindById.mockReturnValue({ session: () => lean(null) });
+    mocks.sessionDeleteOne.mockResolvedValue({ deletedCount: 0 });
+    mocks.sessionExists.mockReturnValue({ session: () => lean(null) });
+    mocks.messageDeleteMany.mockResolvedValue({ deletedCount: 0 });
+    const { deleteSession } = await import("./store");
+
+    await expect(deleteSession("u1", "sid")).resolves.toBe(true);
+    expect(mocks.tombstoneFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: "sid", userId: "u1" },
+      { $setOnInsert: { userId: "u1" }, $set: { deletedAt: expect.any(Date) }, $inc: { revision: 1 } },
+      { upsert: true, returnDocument: "after", session: mongoSession },
     );
   });
-});
 
-describe("appendExchange and getSessionMessages", () => {
-  let captured: string | null = null;
+  it("updates only the untouched first-exchange title", async () => {
+    mocks.sessionUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    const { updateSessionTitle, renameSession } = await import("./store");
 
-  beforeEach(() => {
-    captured = null;
-    queryMock.mockReset().mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes("INSERT INTO messages")) {
-        captured = params[params.length - 1] as string | null;
-        return { rows: [], rowCount: 2 };
-      }
-      return { rows: [{ id: "sid" }] };
-    });
+    await updateSessionTitle("u1", "sid", "Initial title", "Generated title");
+    expect(mocks.sessionUpdateOne).toHaveBeenCalledWith(
+      { _id: "sid", userId: "u1", title: "Initial title", nextMessageOrder: 2 },
+      { $set: { title: "Generated title", updatedAt: expect.any(Date) } },
+    );
+    await expect(renameSession("u1", "sid", "Renamed")).resolves.toBe(true);
   });
 
-  it("persisted stamped array rehydrates byte-identical", async () => {
-    const live: Citation[] = [
-      {
-        index: 1,
-        label: "CPSC 110 \u2014 Foundations",
-        kind: "course",
-        used: true,
-        tool: "get_course",
-        detail: { subject: "CPSC", number: "110" },
-      },
-      {
-        index: 2,
-        label: "Withdrawal deadlines",
-        kind: "calendar",
-        used: false,
-        tool: "get_key_dates",
-        source_url: "https://www.calendar.ubc.ca/",
-      },
-    ];
-    await appendExchange("u1", "sid", "q", "a", [], live);
+  it("preserves citation payloads without normalizing them", async () => {
+    const citations: Citation[] = [{ index: 1, label: "CPSC 110", kind: "course", used: true, tool: "get_course" }];
+    mocks.sessionFindOneAndUpdate.mockResolvedValue(null);
+    mocks.sessionExists.mockReturnValue({ session: () => lean(null) });
+    mocks.sessionCreate.mockResolvedValue([{ _id: "sid" }]);
+    mocks.messageCreate.mockResolvedValue([]);
+    const { appendExchange } = await import("./store");
 
-    queryMock.mockReset();
-    queryMock.mockResolvedValueOnce({
-      rows: [
-        {
-          role: "assistant",
-          content: "a",
-          activity: null,
-          citations: captured === null ? null : JSON.parse(captured),
-        },
-      ],
+    await appendExchange("u1", "sid", "question", "answer", [], citations);
+
+    expect(mocks.messageCreate).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ citations })]), {
+      ordered: true,
+      session: mongoSession,
     });
-    const msgs = await getSessionMessages("u1", "sid");
-    expect(msgs[0].citations).toEqual(live);
-    expect(JSON.stringify(msgs[0].citations)).toEqual(JSON.stringify(live));
-  });
-
-  it("empty citations array persists as null (client treats null and [] identically)", async () => {
-    await appendExchange("u1", "sid", "q", "a", [], []);
-
-    expect(captured).toBeNull();
-  });
-
-  it("null citations pass through and reload as null", async () => {
-    await appendExchange("u1", "sid", "q", "a", [], null);
-
-    expect(captured).toBeNull();
-    queryMock.mockReset();
-    queryMock.mockResolvedValueOnce({
-      rows: [{ role: "assistant", content: "a", activity: null, citations: null }],
-    });
-    const msgs = await getSessionMessages("u1", "sid");
-    expect(JSON.stringify(msgs[0].citations)).toEqual("null");
   });
 });

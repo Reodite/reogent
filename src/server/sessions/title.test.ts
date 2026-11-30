@@ -22,7 +22,7 @@ describe("generated session titles", () => {
     generateSessionTitle("u1", "sid", "question", "answer");
 
     await vi.waitFor(() => {
-      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "sid", "Course planning");
+      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "sid", "question", "Course planning");
     });
   });
 
@@ -30,7 +30,12 @@ describe("generated session titles", () => {
     mocks.converse.mockResolvedValue({ message: { content: [{ text: "Course planning" }] }, totalTokens: 42 });
     generateSessionTitle("u1", "s1", "Plan my courses", "Your plan");
     await vi.waitFor(() =>
-      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "s1", "Course planning"),
+      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith(
+        "u1",
+        "s1",
+        "Plan my courses",
+        "Course planning",
+      ),
     );
     expect(mocks.recordTokenUsage).toHaveBeenCalledExactlyOnceWith("u1", 42);
     expect(mocks.recordTokenUsage.mock.invocationCallOrder[0]).toBeLessThan(
