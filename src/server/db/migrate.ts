@@ -10,6 +10,7 @@ import {
   PulseVote,
   Schedule,
   Session,
+  SessionTombstone,
   SharerGroup,
   SharerGroupMember,
   SharerPerson,
@@ -31,10 +32,14 @@ export async function migrate(): Promise<void> {
     PulseVote.createIndexes(),
     Schedule.createIndexes(),
     Session.createIndexes(),
+    SessionTombstone.createIndexes(),
     SharerGroup.createIndexes(),
     SharerGroupMember.createIndexes(),
     SharerPerson.createIndexes(),
     User.createIndexes(),
     UserProfile.createIndexes(),
   ]);
+  if (process.env.AUTH_ENABLED === "false" && process.env.NODE_ENV !== "production") {
+    await User.updateOne({ _id: "default" }, { $setOnInsert: { username: "local" } }, { upsert: true });
+  }
 }

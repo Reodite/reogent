@@ -7,9 +7,14 @@ let connection: Promise<typeof mongoose> | undefined;
 export function connectDatabase(): Promise<typeof mongoose> {
   if (!connection) {
     const useExternalMongo = process.env.USE_EXTERNAL_MONGODB === "true";
+    const dockerUri = process.env.MONGODB_IN_DOCKER === "true" ? process.env.MONGODB_DOCKER_URI : undefined;
+    if (!useExternalMongo && !dockerUri && !process.env.MONGODB_APP_PASSWORD) {
+      throw new Error("MONGODB_APP_PASSWORD is required for local MongoDB");
+    }
     const uri = useExternalMongo
       ? process.env.MONGODB_URI
-      : `mongodb://localhost:${process.env.MONGODB_PORT ?? "27017"}/reodite?replicaSet=rs0&directConnection=true`;
+      : dockerUri ||
+        `mongodb://${encodeURIComponent(process.env.MONGODB_APP_USERNAME ?? "reodite")}:${encodeURIComponent(process.env.MONGODB_APP_PASSWORD ?? "")}@localhost:${positiveIntegerEnv("MONGODB_PORT", 27017, 65_535)}/reodite?authSource=reodite&replicaSet=rs0&directConnection=true`;
     if (!uri) throw new Error("MONGODB_URI env var is required when USE_EXTERNAL_MONGODB=true");
     connection = mongoose.connect(uri, {
       maxPoolSize: positiveIntegerEnv("MONGODB_MAX_POOL_SIZE", 10),
