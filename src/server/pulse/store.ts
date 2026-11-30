@@ -1,3 +1,4 @@
+import type { ClientSession } from "mongoose";
 import { connectDatabase } from "../db";
 import { Counter, PulseQuestion, PulseRound as PulseRoundModel, PulseVote } from "../db/models";
 
@@ -25,16 +26,26 @@ export interface PulseVoteTally {
   disagreeCount: number;
 }
 
-async function questionsForRound(roundId: number, userId: string): Promise<PulseFeedQuestion[]> {
-  const questions = await PulseQuestion.find({ roundId }).sort({ position: 1 }).lean();
+async function questionsForRound(
+  roundId: number,
+  userId: string,
+  session?: ClientSession,
+): Promise<PulseFeedQuestion[]> {
+  const questions = await PulseQuestion.find({ roundId })
+    .sort({ position: 1 })
+    .session(session ?? null)
+    .lean();
   const questionIds = questions.map(({ _id }) => _id);
-  const [votes, callerVotes] = await Promise.all([
-    PulseVote.aggregate([
-      { $match: { questionId: { $in: questionIds } } },
-      { $group: { _id: { questionId: "$questionId", agree: "$agree" }, count: { $sum: 1 } } },
-    ]),
-    PulseVote.find({ questionId: { $in: questionIds }, userId }).lean(),
-  ]);
+  const votesQuery = PulseVote.aggregate([
+    { $match: { questionId: { $in: questionIds } } },
+    { $group: { _id: { questionId: "$questionId", agree: "$agree" }, count: { $sum: 1 } } },
+  ]).session(session ?? null);
+  const callerVotesQuery = PulseVote.find({ questionId: { $in: questionIds }, userId })
+    .session(session ?? null)
+    .lean();
+  const [votes, callerVotes] = session
+    ? [await votesQuery, await callerVotesQuery]
+    : await Promise.all([votesQuery, callerVotesQuery]);
   const myVotes = new Map(callerVotes.map((vote) => [vote.questionId, vote.agree]));
   const tallies = new Map<number, { agree: number; disagree: number }>();
   for (const vote of votes as { _id: { questionId: number; agree: boolean }; count: number }[]) {
@@ -62,6 +73,7 @@ function toRound(round: { _id: number; title?: string | null; publishedAt: Date 
 export async function getActiveFeed(
   userId: string,
 ): Promise<{ round: PulseRound | null; questions: PulseFeedQuestion[] }> {
+  await connectDatabase();
   const round = await PulseRoundModel.findOne({ status: "active" }).lean();
   if (!round) return { round: null, questions: [] };
   return { round: toRound(round), questions: await questionsForRound(round._id, userId) };
@@ -75,13 +87,28 @@ export async function getRoundHistory(
   userId: string,
   limit = 10,
 ): Promise<{ round: PulseRound; questions: PulseFeedQuestion[] }[]> {
-  const rounds = await PulseRoundModel.find({ status: "locked" }).sort({ publishedAt: -1 }).limit(limit).lean();
-  return Promise.all(
-    rounds.map(async (round) => ({
-      round: toRound(round),
-      questions: await questionsForRound(round._id, userId),
-    })),
-  );
+  await connectDatabase();
+  const session = await PulseRoundModel.startSession();
+  try {
+    let history: { round: PulseRound; questions: PulseFeedQuestion[] }[] = [];
+    await session.withTransaction(
+      async () => {
+        const rounds = await PulseRoundModel.find({ status: "locked" })
+          .sort({ publishedAt: -1, _id: -1 })
+          .limit(limit)
+          .session(session)
+          .lean();
+        history = [];
+        for (const round of rounds) {
+          history.push({ round: toRound(round), questions: await questionsForRound(round._id, userId, session) });
+        }
+      },
+      { readConcern: { level: "snapshot" } },
+    );
+    return history;
+  } finally {
+    await session.endSession();
+  }
 }
 
 /**
@@ -90,12 +117,22 @@ export async function getRoundHistory(
  */
 export async function castVote(userId: string, questionId: number, agree: boolean): Promise<PulseVoteTally | null> {
   await connectDatabase();
-  const session = await PulseVote.startSession();
-  try {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const session = await PulseVote.startSession();
+    let result: PulseVoteTally | null = null;
     try {
       await session.withTransaction(async () => {
+        result = null;
         const question = await PulseQuestion.findById(questionId).session(session).lean();
         if (!question) return;
+        const existing = await PulseVote.findOne({ questionId, userId }).session(session).lean();
+        if (existing) {
+          const votes = await voteCounts(questionId, session);
+          result = voteTally(existing.agree, votes);
+          return;
+        }
+        const round = await PulseRoundModel.findById(question.roundId).session(session).lean();
+        if (round?.status !== "active") return;
         const active = await PulseRoundModel.updateOne(
           { _id: question.roundId, status: "active" },
           { $inc: { voteRevision: 1 } },
@@ -103,25 +140,61 @@ export async function castVote(userId: string, questionId: number, agree: boolea
         );
         if (!active.matchedCount) return;
         await PulseVote.create([{ questionId, userId, agree }], { session });
+        const saved = await PulseVote.findOne({ questionId, userId }).session(session).lean();
+        result = voteTally(saved?.agree, await voteCounts(questionId, session));
       });
+      return result;
     } catch (error) {
-      if (!(typeof error === "object" && error !== null && "code" in error && error.code === 11000)) throw error;
+      if (isVoteDuplicate(error, questionId, userId)) {
+        const existing = await PulseVote.findOne({ questionId, userId }).lean();
+        if (!existing) throw error;
+        return voteTally(existing.agree, await voteCounts(questionId));
+      }
+      if (!isTransientTransactionError(error) || attempt === 2) throw error;
+    } finally {
+      await session.endSession();
     }
-    const existing = await PulseVote.findOne({ questionId, userId }).lean();
-    const storedAgree = existing?.agree ?? null;
-    if (storedAgree === null) return null;
-    const tally = (await PulseVote.aggregate([
-      { $match: { questionId } },
-      { $group: { _id: "$agree", count: { $sum: 1 } } },
-    ])) as { _id: boolean; count: number }[];
-    return {
-      agree: storedAgree,
-      agreeCount: tally.find(({ _id }) => _id)?.count ?? 0,
-      disagreeCount: tally.find(({ _id }) => !_id)?.count ?? 0,
-    };
-  } finally {
-    await session.endSession();
+    if (attempt < 2) await waitForTransactionRetry(attempt);
   }
+  return null;
+}
+
+async function voteCounts(questionId: number, session?: ClientSession): Promise<{ _id: boolean; count: number }[]> {
+  return (await PulseVote.aggregate([
+    { $match: { questionId } },
+    { $group: { _id: "$agree", count: { $sum: 1 } } },
+  ]).session(session ?? null)) as { _id: boolean; count: number }[];
+}
+
+function voteTally(agree: boolean | undefined, votes: { _id: boolean; count: number }[]): PulseVoteTally | null {
+  if (agree === undefined) return null;
+  return {
+    agree,
+    agreeCount: votes.find(({ _id }) => _id)?.count ?? 0,
+    disagreeCount: votes.find(({ _id }) => !_id)?.count ?? 0,
+  };
+}
+
+function isVoteDuplicate(error: unknown, questionId: number, userId: string): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error) || error.code !== 11000) return false;
+  const duplicate = error as { keyValue?: Record<string, unknown>; keyPattern?: Record<string, unknown> };
+  if (duplicate.keyValue?.questionId === questionId && duplicate.keyValue.userId === userId) return true;
+  return (
+    duplicate.keyPattern !== undefined &&
+    Object.keys(duplicate.keyPattern).length === 2 &&
+    duplicate.keyPattern.questionId === 1 &&
+    duplicate.keyPattern.userId === 1
+  );
+}
+
+function isTransientTransactionError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const mongoError = error as { code?: number; hasErrorLabel?: (label: string) => boolean };
+  return mongoError.code === 112 || mongoError.hasErrorLabel?.("TransientTransactionError") === true;
+}
+
+function waitForTransactionRetry(attempt: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
 }
 
 /** Locks the active round and publishes the next round with its questions atomically. */
@@ -130,39 +203,47 @@ export async function publishRound(input: {
   questions: string[];
 }): Promise<{ lockedRoundId: number | null; roundId: number }> {
   await connectDatabase();
-  const session = await PulseRoundModel.startSession();
-  try {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const session = await PulseRoundModel.startSession();
     let result: { lockedRoundId: number | null; roundId: number } | undefined;
-    await session.withTransaction(async () => {
-      const active = await PulseRoundModel.findOneAndUpdate(
-        { status: "active" },
-        { $set: { status: "locked", lockedAt: new Date() } },
-        { new: true, session },
-      ).lean();
-      const counter = await Counter.findOneAndUpdate(
-        { _id: "pulse-round" },
-        { $inc: { value: 1 } },
-        { upsert: true, new: true, session },
-      ).lean();
-      const roundId = counter?.value ?? 1;
-      await PulseRoundModel.create([{ _id: roundId, title: input.title, status: "active" }], { session });
-      if (input.questions.length) {
-        const questionCounter = await Counter.findOneAndUpdate(
-          { _id: "pulse-question" },
-          { $inc: { value: input.questions.length } },
-          { upsert: true, new: true, session },
+    try {
+      await session.withTransaction(async () => {
+        const active = await PulseRoundModel.findOneAndUpdate(
+          { status: "active" },
+          { $set: { status: "locked", lockedAt: new Date() } },
+          { returnDocument: "after", session },
         ).lean();
-        const firstQuestionId = (questionCounter?.value ?? input.questions.length) - input.questions.length + 1;
-        await PulseQuestion.insertMany(
-          input.questions.map((text, position) => ({ _id: firstQuestionId + position, roundId, position, text })),
-          { session },
-        );
-      }
-      result = { lockedRoundId: active?._id ?? null, roundId };
-    });
-    if (!result) throw new Error("Could not publish pulse round");
-    return result;
-  } finally {
-    await session.endSession();
+        const counter = await Counter.findOneAndUpdate(
+          { _id: "pulse-round" },
+          [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, 1] } } }],
+          { upsert: true, returnDocument: "after", updatePipeline: true, session },
+        ).lean();
+        const roundId = counter?.value;
+        if (!roundId) throw new Error("Could not allocate a Pulse round ID");
+        await PulseRoundModel.create([{ _id: roundId, title: input.title, status: "active" }], { session });
+        if (input.questions.length) {
+          const questionCounter = await Counter.findOneAndUpdate(
+            { _id: "pulse-question" },
+            [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, input.questions.length] } } }],
+            { upsert: true, returnDocument: "after", updatePipeline: true, session },
+          ).lean();
+          if (!questionCounter) throw new Error("Could not allocate Pulse question IDs");
+          const firstQuestionId = questionCounter.value - input.questions.length + 1;
+          await PulseQuestion.insertMany(
+            input.questions.map((text, position) => ({ _id: firstQuestionId + position, roundId, position, text })),
+            { session },
+          );
+        }
+        result = { lockedRoundId: active?._id ?? null, roundId };
+      });
+      if (!result) throw new Error("Could not publish pulse round");
+      return result;
+    } catch (error) {
+      if (!isTransientTransactionError(error) || attempt === 2) throw error;
+    } finally {
+      await session.endSession();
+    }
+    await waitForTransactionRetry(attempt);
   }
+  throw new Error("Could not publish pulse round");
 }

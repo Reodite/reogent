@@ -1,0 +1,257 @@
+import { randomUUID } from "node:crypto";
+import type { StudentProfile } from "@/src/shared/profile";
+import mongoose, { Schema } from "mongoose";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { consumeDailyChatMessage, getAccount } from "../account";
+import { listBuildingFavorites, setBuildingFavorite } from "../building-favorites";
+import { closeDatabase } from "../db";
+import { migrate } from "../db/migrate";
+import {
+  BuildingFavorite,
+  DegreePlan,
+  Message,
+  OAuthAccount,
+  PulseQuestion,
+  PulseRound,
+  PulseVote,
+  Schedule,
+  Session,
+  SessionTombstone,
+  User,
+  UserProfile,
+} from "../db/models";
+import { mongoTestUri } from "../db/test-uri";
+import { getPlan, savePlan } from "../plans";
+import { getProfile, saveProfile } from "../profile";
+import { castVote, getRoundHistory, publishRound } from "../pulse/store";
+import { getSchedule, saveSchedule } from "../schedules";
+import {
+  appendExchange,
+  deleteSession,
+  findOrCreateOAuthUser,
+  getSessionMessages,
+  listSessions,
+} from "../sessions/store";
+
+const testUri = mongoTestUri(process.env.MONGODB_TEST_URI, process.env.REQUIRE_MONGODB_TESTS === "true");
+const runId = randomUUID();
+const collectionName = `reodite_integration_${process.pid}_${runId.replaceAll("-", "")}`;
+const recordSchema = new Schema({ value: { type: Number, required: true } }, { collection: collectionName });
+const Record = mongoose.model(`ReoditeIntegration_${process.pid}_${runId.replaceAll("-", "")}`, recordSchema);
+const importedUsers: string[] = [];
+const userDataIds: string[] = [];
+const sessionIds: string[] = [];
+const oauthSubjects: string[] = [];
+const pulseRoundIds: number[] = [];
+const pulseQuestionIds: number[] = [];
+const pulseTitlePrefix = `integration-${runId}:`;
+const originalExternalToggle = process.env.USE_EXTERNAL_MONGODB;
+const originalMongoUri = process.env.MONGODB_URI;
+const originalAuthEnabled = process.env.AUTH_ENABLED;
+
+describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
+  beforeAll(async () => {
+    process.env.USE_EXTERNAL_MONGODB = "true";
+    process.env.MONGODB_URI = testUri ?? undefined;
+    process.env.AUTH_ENABLED = "false";
+    await migrate();
+  });
+
+  afterAll(async () => {
+    try {
+      if (mongoose.connection.readyState === 1) {
+        const rounds = await PulseRound.find({ title: { $regex: `^${pulseTitlePrefix}` } })
+          .select({ _id: 1 })
+          .lean();
+        const roundIds = [...new Set([...pulseRoundIds, ...rounds.map(({ _id }) => _id)])];
+        const questions = await PulseQuestion.find({ roundId: { $in: roundIds } })
+          .select({ _id: 1 })
+          .lean();
+        const questionIds = [...new Set([...pulseQuestionIds, ...questions.map(({ _id }) => _id)])];
+        const oauthAccounts = await OAuthAccount.find({ provider: "google", providerSubject: { $in: oauthSubjects } })
+          .select({ userId: 1 })
+          .lean();
+        const userIds = [...new Set([...importedUsers, ...oauthAccounts.map(({ userId }) => userId)])];
+        await Promise.all([
+          Record.collection.drop().catch(() => {}),
+          Session.deleteMany({ _id: { $in: sessionIds } }),
+          SessionTombstone.deleteMany({ _id: { $in: sessionIds } }),
+          Message.deleteMany({ sessionId: { $in: sessionIds } }),
+          OAuthAccount.deleteMany({ provider: "google", providerSubject: { $in: oauthSubjects } }),
+          User.deleteMany({ _id: { $in: userIds } }),
+          UserProfile.deleteMany({ _id: { $in: userDataIds } }),
+          Schedule.deleteMany({ _id: { $in: userDataIds } }),
+          DegreePlan.deleteMany({ _id: { $in: userDataIds } }),
+          BuildingFavorite.deleteMany({ userId: { $in: userDataIds } }),
+          PulseVote.deleteMany({ questionId: { $in: questionIds } }),
+          PulseQuestion.deleteMany({ _id: { $in: questionIds } }),
+          PulseRound.deleteMany({ _id: { $in: roundIds } }),
+        ]);
+      }
+    } finally {
+      await closeDatabase().catch(() => {});
+      if (originalExternalToggle === undefined) delete process.env.USE_EXTERNAL_MONGODB;
+      else process.env.USE_EXTERNAL_MONGODB = originalExternalToggle;
+      if (originalMongoUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = originalMongoUri;
+      if (originalAuthEnabled === undefined) delete process.env.AUTH_ENABLED;
+      else process.env.AUTH_ENABLED = originalAuthEnabled;
+    }
+  });
+
+  it("commits and aborts multi-document transactions", async () => {
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await Record.create([{ value: 1 }, { value: 2 }], { ordered: true, session });
+      });
+      await expect(Record.find().sort({ value: 1 }).lean()).resolves.toMatchObject([{ value: 1 }, { value: 2 }]);
+      await expect(
+        session.withTransaction(async () => {
+          await Record.create([{ value: 3 }], { ordered: true, session });
+          throw new Error("abort transaction");
+        }),
+      ).rejects.toThrow("abort transaction");
+      await expect(Record.countDocuments()).resolves.toBe(2);
+    } finally {
+      await session.endSession();
+    }
+  });
+
+  it("seeds the local bypass account and increments a daily quota with a missing count", async () => {
+    await expect(User.findById("default").lean()).resolves.toMatchObject({ username: "local" });
+    await expect(getAccount("default")).resolves.toMatchObject({ username: "local" });
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `quota-${userId}` });
+    await expect(consumeDailyChatMessage(userId)).resolves.toBe(true);
+    await User.updateOne({ _id: userId }, { $unset: { chatMessages: 1 } });
+    await expect(consumeDailyChatMessage(userId)).resolves.toBe(true);
+    await expect(User.findById(userId).lean()).resolves.toMatchObject({ chatMessages: 1 });
+  });
+
+  it("enforces a unique index on the connected Mongo server", async () => {
+    await Record.collection.createIndex({ value: 1 }, { unique: true });
+    await Record.create({ value: 4 });
+    await expect(Record.create({ value: 4 })).rejects.toMatchObject({ code: 11000 });
+  });
+
+  it("persists per-user profile, schedule, plan, and favorite records", async () => {
+    const userIds = [randomUUID(), randomUUID()];
+    userDataIds.push(...userIds);
+    const profiles: StudentProfile[] = [{ preferred_name: "Ada" }, { preferred_name: "Grace" }];
+    const schedules = [{ entries: ["CPSC 110"] }, { entries: ["MATH 100"] }];
+    const plans = [{ years: [{ id: "ada-year" }] }, { years: [{ id: "grace-year" }] }];
+
+    await Promise.all([
+      saveProfile(userIds[0], profiles[0]),
+      saveProfile(userIds[1], profiles[1]),
+      saveSchedule(userIds[0], schedules[0]),
+      saveSchedule(userIds[1], schedules[1]),
+      savePlan(userIds[0], plans[0]),
+      savePlan(userIds[1], plans[1]),
+    ]);
+    await expect(getProfile(userIds[0])).resolves.toEqual(profiles[0]);
+    await expect(getSchedule(userIds[1])).resolves.toEqual(schedules[1]);
+    await expect(getPlan(userIds[0])).resolves.toEqual(plans[0]);
+    await expect(setBuildingFavorite(userIds[0], "IKB", true)).resolves.toEqual(["IKB"]);
+    await expect(setBuildingFavorite(userIds[0], "IKB", true)).resolves.toEqual(["IKB"]);
+    await expect(listBuildingFavorites(userIds[1])).resolves.toEqual([]);
+    await expect(setBuildingFavorite(userIds[0], "IKB", false)).resolves.toEqual([]);
+  });
+
+  it("connects direct session calls and reads existing ordered message documents", async () => {
+    const userId = randomUUID();
+    const sessionId = randomUUID();
+    importedUsers.push(userId);
+    sessionIds.push(sessionId);
+    await User.create({ _id: userId, username: `session-${userId}` });
+
+    await expect(listSessions(userId)).resolves.toEqual([]);
+    await appendExchange(userId, sessionId, "Question", "Answer");
+    await expect(getSessionMessages(userId, sessionId)).resolves.toEqual([
+      { role: "user", content: "Question", citations: null },
+      { role: "assistant", content: "Answer", citations: null },
+    ]);
+    await expect(getSessionMessages(randomUUID(), sessionId)).resolves.toBeNull();
+    const messages = await Message.find({ sessionId }).sort({ order: 1 }).lean();
+    expect(messages).toHaveLength(2);
+    await Message.create({ sessionId, order: 2, role: "user", content: "Legacy-shaped message" });
+    await expect(getSessionMessages(userId, sessionId)).resolves.toHaveLength(3);
+  });
+
+  it("serializes concurrent first exchanges for one session ID", async () => {
+    const userId = randomUUID();
+    const sessionId = randomUUID();
+    importedUsers.push(userId);
+    sessionIds.push(sessionId);
+    await User.create({ _id: userId, username: `race-${userId}` });
+
+    await Promise.all([
+      appendExchange(userId, sessionId, "Question one", "Answer one"),
+      appendExchange(userId, sessionId, "Question two", "Answer two"),
+    ]);
+    const messages = await Message.find({ sessionId }).sort({ order: 1 }).lean();
+    expect(messages.map(({ order }) => order)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("keeps first-write session deletion atomic against append", async () => {
+    const userId = randomUUID();
+    const sessionId = randomUUID();
+    importedUsers.push(userId);
+    sessionIds.push(sessionId);
+    await User.create({ _id: userId, username: `delete-race-${userId}` });
+
+    const [append, deletion] = await Promise.allSettled([
+      appendExchange(userId, sessionId, "Question", "Answer"),
+      deleteSession(userId, sessionId),
+    ]);
+    expect(deletion).toMatchObject({ status: "fulfilled", value: true });
+    await expect(SessionTombstone.findById(sessionId).lean()).resolves.toMatchObject({
+      userId,
+      deletedAt: expect.any(Date),
+    });
+    await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+    await expect(Message.find({ sessionId }).lean()).resolves.toEqual([]);
+    if (append.status === "rejected") expect(append.reason).toMatchObject({ message: "Session not found" });
+    await expect(appendExchange(userId, sessionId, "After delete", "Answer")).rejects.toThrow("Session not found");
+  });
+
+  it("creates one account for concurrent first OAuth sign-ins", async () => {
+    const providerSubject = `integration-${runId}`;
+    oauthSubjects.push(providerSubject);
+    const [first, second] = await Promise.all([
+      findOrCreateOAuthUser("google", providerSubject, { displayName: "Integration User" }),
+      findOrCreateOAuthUser("google", providerSubject, { displayName: "Integration User" }),
+    ]);
+    importedUsers.push(first.id);
+    expect(second).toEqual(first);
+    await expect(OAuthAccount.countDocuments({ provider: "google", providerSubject })).resolves.toBe(1);
+  });
+
+  it("freezes Pulse history after locking and returns stored votes", async () => {
+    const userIds = [randomUUID(), randomUUID()];
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id) => ({ _id: id, username: `pulse-${id}` })),
+      { ordered: true },
+    );
+    const first = await publishRound({ title: `${pulseTitlePrefix}first`, questions: ["Statement"] });
+    pulseRoundIds.push(first.roundId);
+    const question = await PulseQuestion.findOne({ roundId: first.roundId }).lean();
+    if (!question) throw new Error("Published Pulse question not found");
+    pulseQuestionIds.push(question._id);
+    await expect(castVote(userIds[0], question._id, true)).resolves.toMatchObject({ agree: true, agreeCount: 1 });
+
+    await publishRound({ title: `${pulseTitlePrefix}next`, questions: [] });
+    const before = await getRoundHistory(userIds[1]);
+    expect(before[0]?.questions[0]?.agreeCount).toBe(1);
+    await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
+    await expect(getRoundHistory(userIds[1])).resolves.toEqual(before);
+    await expect(castVote(userIds[0], question._id, false)).resolves.toMatchObject({
+      agree: true,
+      agreeCount: 1,
+      disagreeCount: 0,
+    });
+  });
+});

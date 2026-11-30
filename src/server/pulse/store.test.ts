@@ -1,159 +1,243 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const queryMock = vi.hoisted(() => vi.fn());
-const clientQueryMock = vi.hoisted(() => vi.fn());
-const releaseMock = vi.hoisted(() => vi.fn());
-vi.mock("../db", () => ({
-  getPool: () => ({
-    query: queryMock,
-    connect: async () => ({ query: clientQueryMock, release: releaseMock }),
-  }),
+const mocks = vi.hoisted(() => ({
+  connectDatabase: vi.fn(),
+  roundFindOne: vi.fn(),
+  roundFind: vi.fn(),
+  roundFindById: vi.fn(),
+  roundUpdateOne: vi.fn(),
+  roundFindOneAndUpdate: vi.fn(),
+  roundCreate: vi.fn(),
+  roundStartSession: vi.fn(),
+  questionFind: vi.fn(),
+  questionFindById: vi.fn(),
+  questionInsertMany: vi.fn(),
+  voteAggregate: vi.fn(),
+  voteFind: vi.fn(),
+  voteFindOne: vi.fn(),
+  voteCreate: vi.fn(),
+  voteStartSession: vi.fn(),
+  counterFindOneAndUpdate: vi.fn(),
 }));
 
-const { castVote, getActiveFeed, getRoundHistory, publishRound } = await import("./store");
+const mongoSession = {
+  withTransaction: vi.fn(async (callback: () => Promise<void>) => callback()),
+  endSession: vi.fn(),
+};
+
+vi.mock("../db", () => ({ connectDatabase: mocks.connectDatabase }));
+vi.mock("../db/models", () => ({
+  PulseRound: {
+    findOne: mocks.roundFindOne,
+    find: mocks.roundFind,
+    findById: mocks.roundFindById,
+    updateOne: mocks.roundUpdateOne,
+    findOneAndUpdate: mocks.roundFindOneAndUpdate,
+    create: mocks.roundCreate,
+    startSession: mocks.roundStartSession,
+  },
+  PulseQuestion: { find: mocks.questionFind, findById: mocks.questionFindById, insertMany: mocks.questionInsertMany },
+  PulseVote: {
+    aggregate: mocks.voteAggregate,
+    find: mocks.voteFind,
+    findOne: mocks.voteFindOne,
+    create: mocks.voteCreate,
+    startSession: mocks.voteStartSession,
+  },
+  Counter: { findOneAndUpdate: mocks.counterFindOneAndUpdate },
+}));
+
+function lean(value: unknown) {
+  return { lean: async () => value };
+}
+
+function sessionLean(value: unknown) {
+  return { session: () => lean(value) };
+}
 
 beforeEach(() => {
-  queryMock.mockReset();
-  clientQueryMock.mockReset();
-  releaseMock.mockReset();
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  mocks.connectDatabase.mockResolvedValue(undefined);
+  mocks.voteStartSession.mockResolvedValue(mongoSession);
+  mocks.roundStartSession.mockResolvedValue(mongoSession);
+  mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
+  mongoSession.endSession.mockReset().mockResolvedValue(undefined);
 });
 
-describe("getActiveFeed", () => {
-  it("returns a null round and no questions when no round is active", async () => {
-    queryMock.mockResolvedValueOnce({ rows: [] });
-    expect(await getActiveFeed("u1")).toEqual({ round: null, questions: [] });
-    expect(queryMock).toHaveBeenCalledTimes(1);
+describe("active Pulse feed", () => {
+  it("returns an empty feed when no round is active", async () => {
+    mocks.roundFindOne.mockReturnValue(lean(null));
+    const { getActiveFeed } = await import("./store");
+
+    await expect(getActiveFeed("u1")).resolves.toEqual({ round: null, questions: [] });
+    expect(mocks.connectDatabase).toHaveBeenCalledOnce();
+    expect(mocks.questionFind).not.toHaveBeenCalled();
   });
 
-  it("returns questions in seed order with the caller's vote and tallies", async () => {
-    queryMock.mockResolvedValueOnce({
-      rows: [{ id: 3, title: "Week 1", published_at: new Date("2026-08-25T00:00:00Z") }],
+  it("maps ordered questions, caller vote, and tallies", async () => {
+    mocks.roundFindOne.mockReturnValue(
+      lean({ _id: 3, title: "Week 1", publishedAt: new Date("2026-08-25T00:00:00Z") }),
+    );
+    mocks.questionFind.mockReturnValue({
+      sort: () => ({
+        session: () =>
+          lean([
+            { _id: 10, text: "Q1" },
+            { _id: 11, text: "Q2" },
+          ]),
+      }),
     });
-    queryMock.mockResolvedValueOnce({
-      rows: [
-        { id: 10, text: "Q1", my_agree: true, agree_count: 6, disagree_count: 4 },
-        { id: 11, text: "Q2", my_agree: null, agree_count: 1, disagree_count: 0 },
+    mocks.voteAggregate.mockReturnValue({
+      session: async () => [
+        { _id: { questionId: 10, agree: true }, count: 6 },
+        { _id: { questionId: 10, agree: false }, count: 4 },
       ],
     });
-    const feed = await getActiveFeed("u1");
-    expect(feed.round).toEqual({ id: 3, title: "Week 1", publishedAt: "2026-08-25T00:00:00.000Z" });
-    expect(feed.questions).toEqual([
-      { id: 10, text: "Q1", myAgree: true, agreeCount: 6, disagreeCount: 4 },
-      { id: 11, text: "Q2", myAgree: null, agreeCount: 1, disagreeCount: 0 },
-    ]);
-    // The question query scopes to the active round and the caller.
-    expect(queryMock.mock.calls[1][1]).toEqual([3, "u1"]);
+    mocks.voteFind.mockReturnValue({ session: () => lean([{ questionId: 10, agree: true }]) });
+    const { getActiveFeed } = await import("./store");
+
+    await expect(getActiveFeed("u1")).resolves.toEqual({
+      round: { id: 3, title: "Week 1", publishedAt: "2026-08-25T00:00:00.000Z" },
+      questions: [
+        { id: 10, text: "Q1", myAgree: true, agreeCount: 6, disagreeCount: 4 },
+        { id: 11, text: "Q2", myAgree: null, agreeCount: 0, disagreeCount: 0 },
+      ],
+    });
   });
 });
 
-describe("getRoundHistory", () => {
-  it("returns an empty list without querying questions when no round is locked", async () => {
-    queryMock.mockResolvedValueOnce({ rows: [] });
-    expect(await getRoundHistory("u1")).toEqual([]);
-    expect(queryMock).toHaveBeenCalledTimes(1);
-    expect(queryMock.mock.calls[0][0]).toContain("status = 'locked'");
-    expect(queryMock.mock.calls[0][1]).toEqual([10]);
+describe("Pulse history", () => {
+  it("returns no history without reading questions", async () => {
+    mocks.roundStartSession.mockResolvedValue(mongoSession);
+    mocks.roundFind.mockReturnValue({
+      sort: () => ({ limit: () => ({ session: () => lean([]) }) }),
+    });
+    const { getRoundHistory } = await import("./store");
+
+    await expect(getRoundHistory("u1")).resolves.toEqual([]);
+    expect(mongoSession.withTransaction).toHaveBeenCalledWith(expect.any(Function), {
+      readConcern: { level: "snapshot" },
+    });
+    expect(mocks.questionFind).not.toHaveBeenCalled();
+    expect(mongoSession.endSession).toHaveBeenCalledOnce();
   });
 
-  it("groups questions under their round, newest round first, with the caller's vote", async () => {
-    queryMock.mockResolvedValueOnce({
-      rows: [
-        { id: 2, title: "Week 2", published_at: new Date("2026-08-20T00:00:00Z") },
-        { id: 1, title: null, published_at: new Date("2026-08-13T00:00:00Z") },
-      ],
+  it("loads round questions and votes in the same snapshot transaction", async () => {
+    mocks.roundFind.mockReturnValue({
+      sort: () => ({ limit: () => ({ session: () => lean([{ _id: 2, title: "Week 2", publishedAt: new Date() }]) }) }),
     });
-    queryMock.mockResolvedValueOnce({
-      rows: [
-        { round_id: 1, id: 10, text: "Old", my_agree: null, agree_count: 3, disagree_count: 1 },
-        { round_id: 2, id: 20, text: "New A", my_agree: false, agree_count: 6, disagree_count: 4 },
-        { round_id: 2, id: 21, text: "New B", my_agree: null, agree_count: 0, disagree_count: 0 },
-      ],
-    });
-    const history = await getRoundHistory("u1", 5);
-    expect(history).toEqual([
+    mocks.questionFind.mockReturnValue({ sort: () => ({ session: () => lean([{ _id: 20, text: "Q", roundId: 2 }]) }) });
+    mocks.voteAggregate.mockReturnValue({ session: async () => [{ _id: { questionId: 20, agree: true }, count: 3 }] });
+    mocks.voteFind.mockReturnValue({ session: () => lean([{ questionId: 20, agree: false }]) });
+    const { getRoundHistory } = await import("./store");
+
+    await expect(getRoundHistory("u1")).resolves.toMatchObject([
       {
-        round: { id: 2, title: "Week 2", publishedAt: "2026-08-20T00:00:00.000Z" },
-        questions: [
-          { id: 20, text: "New A", myAgree: false, agreeCount: 6, disagreeCount: 4 },
-          { id: 21, text: "New B", myAgree: null, agreeCount: 0, disagreeCount: 0 },
-        ],
-      },
-      {
-        round: { id: 1, title: null, publishedAt: "2026-08-13T00:00:00.000Z" },
-        questions: [{ id: 10, text: "Old", myAgree: null, agreeCount: 3, disagreeCount: 1 }],
+        round: { id: 2, title: "Week 2" },
+        questions: [{ id: 20, text: "Q", myAgree: false, agreeCount: 3, disagreeCount: 0 }],
       },
     ]);
-    expect(queryMock.mock.calls[0][1]).toEqual([5]);
-    // The question query scopes to the listed rounds and the caller.
-    expect(queryMock.mock.calls[1][1]).toEqual([[2, 1], "u1"]);
+    expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
   });
 });
 
-describe("castVote", () => {
-  it("returns the stored vote and tallies after a guarded insert", async () => {
-    queryMock.mockResolvedValueOnce({ rows: [] });
-    queryMock.mockResolvedValueOnce({ rows: [{ my_agree: true, agree_count: 7, disagree_count: 2 }] });
-    expect(await castVote("u1", 10, true)).toEqual({ agree: true, agreeCount: 7, disagreeCount: 2 });
-    expect(queryMock.mock.calls[0][0]).toContain("r.status = 'active'");
-    expect(queryMock.mock.calls[0][0]).toContain("ON CONFLICT (question_id, user_id) DO NOTHING");
-    expect(queryMock.mock.calls[0][1]).toEqual([10, "u1", true]);
+describe("vote persistence", () => {
+  it("stores a vote and returns its tally inside one transaction", async () => {
+    mocks.questionFindById.mockReturnValue(sessionLean({ _id: 10, roundId: 3 }));
+    mocks.voteFindOne.mockReturnValueOnce(sessionLean(null)).mockReturnValueOnce(sessionLean({ agree: true }));
+    mocks.roundFindById.mockReturnValue(sessionLean({ _id: 3, status: "active" }));
+    mocks.roundUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    mocks.voteCreate.mockResolvedValue([]);
+    mocks.voteAggregate.mockReturnValue({ session: async () => [{ _id: true, count: 1 }] });
+    const { castVote } = await import("./store");
+
+    await expect(castVote("u1", 10, true)).resolves.toEqual({ agree: true, agreeCount: 1, disagreeCount: 0 });
+    expect(mocks.roundUpdateOne).toHaveBeenCalledWith(
+      { _id: 3, status: "active" },
+      { $inc: { voteRevision: 1 } },
+      { session: mongoSession },
+    );
+    expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
   });
 
-  it("returns the stored direction when the caller already voted the other way", async () => {
-    queryMock.mockResolvedValueOnce({ rows: [] });
-    queryMock.mockResolvedValueOnce({ rows: [{ my_agree: false, agree_count: 7, disagree_count: 3 }] });
-    expect(await castVote("u1", 10, true)).toEqual({ agree: false, agreeCount: 7, disagreeCount: 3 });
+  it("returns a stored vote after the round locks and rejects a new vote", async () => {
+    mocks.questionFindById.mockReturnValue(sessionLean({ _id: 10, roundId: 3 }));
+    mocks.voteFindOne.mockReturnValueOnce(sessionLean({ agree: false })).mockReturnValueOnce(sessionLean(null));
+    mocks.voteAggregate.mockReturnValue({ session: async () => [{ _id: false, count: 1 }] });
+    mocks.roundFindById.mockReturnValue(sessionLean({ _id: 3, status: "locked" }));
+    const { castVote } = await import("./store");
+
+    await expect(castVote("u1", 10, true)).resolves.toEqual({ agree: false, agreeCount: 0, disagreeCount: 1 });
+    expect(mocks.voteCreate).not.toHaveBeenCalled();
   });
 
-  it("returns null when no vote is stored (locked round or unknown question)", async () => {
-    queryMock.mockResolvedValueOnce({ rows: [] });
-    queryMock.mockResolvedValueOnce({ rows: [{ my_agree: null, agree_count: 5, disagree_count: 5 }] });
-    expect(await castVote("u1", 10, true)).toBeNull();
+  it("retries transient transaction failures with a new session", async () => {
+    mongoSession.withTransaction
+      .mockRejectedValueOnce({ code: 112 })
+      .mockImplementationOnce(async (callback) => callback());
+    mocks.questionFindById.mockReturnValue(sessionLean(null));
+    const { castVote } = await import("./store");
+
+    await expect(castVote("u1", 10, true)).resolves.toBeNull();
+    expect(mongoSession.withTransaction).toHaveBeenCalledTimes(2);
+    expect(mongoSession.endSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not recover unrelated duplicate-key failures", async () => {
+    mocks.questionFindById.mockReturnValue(sessionLean({ _id: 10, roundId: 3 }));
+    mocks.voteFindOne.mockReturnValue(sessionLean(null));
+    mocks.roundFindById.mockReturnValue(sessionLean({ _id: 3, status: "active" }));
+    mocks.roundUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    const conflict = { code: 11000, keyValue: { _id: "other" } };
+    mocks.voteCreate.mockRejectedValueOnce(conflict);
+    const { castVote } = await import("./store");
+
+    await expect(castVote("u1", 10, true)).rejects.toBe(conflict);
   });
 });
 
-describe("publishRound", () => {
-  it("locks the active round and inserts the new round and questions in one transaction", async () => {
-    clientQueryMock.mockImplementation(async (sql: string) => {
-      if (sql.startsWith("UPDATE pulse_rounds")) return { rows: [{ id: 2 }] };
-      if (sql.startsWith("INSERT INTO pulse_rounds")) return { rows: [{ id: 3 }] };
-      return { rows: [] };
+describe("round publishing", () => {
+  it("locks the current round and inserts a new round and questions atomically", async () => {
+    mocks.roundFindOneAndUpdate.mockReturnValue(lean({ _id: 2 }));
+    mocks.counterFindOneAndUpdate.mockReturnValueOnce(lean({ value: 3 })).mockReturnValueOnce(lean({ value: 2 }));
+    mocks.roundCreate.mockResolvedValue([]);
+    mocks.questionInsertMany.mockResolvedValue([]);
+    const { publishRound } = await import("./store");
+
+    await expect(publishRound({ title: "Week 3", questions: ["A", "B"] })).resolves.toEqual({
+      lockedRoundId: 2,
+      roundId: 3,
     });
-    const result = await publishRound({ title: "Week 3", questions: ["A", "B"] });
-    expect(result).toEqual({ lockedRoundId: 2, roundId: 3 });
-    const statements = clientQueryMock.mock.calls.map((c) => (c[0] as string).split(" ", 3).join(" "));
-    expect(statements).toEqual([
-      "BEGIN",
-      "UPDATE pulse_rounds SET",
-      "INSERT INTO pulse_rounds",
-      "INSERT INTO pulse_questions",
-      "INSERT INTO pulse_questions",
-      "COMMIT",
-    ]);
-    // Question inserts carry the new round id and 0-based seed positions.
-    expect(clientQueryMock.mock.calls[3][1]).toEqual([3, 0, "A"]);
-    expect(clientQueryMock.mock.calls[4][1]).toEqual([3, 1, "B"]);
-    expect(releaseMock).toHaveBeenCalledTimes(1);
+    expect(mocks.roundFindOneAndUpdate).toHaveBeenCalledWith(
+      { status: "active" },
+      { $set: { status: "locked", lockedAt: expect.any(Date) } },
+      { returnDocument: "after", session: mongoSession },
+    );
+    expect(mocks.questionInsertMany).toHaveBeenCalledWith(
+      [
+        { _id: 1, roundId: 3, position: 0, text: "A" },
+        { _id: 2, roundId: 3, position: 1, text: "B" },
+      ],
+      { session: mongoSession },
+    );
   });
 
-  it("reports no locked round on first publish", async () => {
-    clientQueryMock.mockImplementation(async (sql: string) => {
-      if (sql.startsWith("UPDATE pulse_rounds")) return { rows: [] };
-      if (sql.startsWith("INSERT INTO pulse_rounds")) return { rows: [{ id: 1 }] };
-      return { rows: [] };
-    });
-    expect(await publishRound({ title: null, questions: ["A"] })).toEqual({ lockedRoundId: null, roundId: 1 });
-  });
+  it("allocates IDs from missing counters and retries transient transaction failures", async () => {
+    mongoSession.withTransaction
+      .mockRejectedValueOnce({ code: 112 })
+      .mockImplementationOnce(async (callback) => callback());
+    mocks.roundFindOneAndUpdate.mockReturnValue(lean(null));
+    mocks.counterFindOneAndUpdate.mockReturnValueOnce(lean({ value: 1 })).mockReturnValueOnce(lean({ value: 2 }));
+    mocks.roundCreate.mockResolvedValue([]);
+    mocks.questionInsertMany.mockResolvedValue([]);
+    const { publishRound } = await import("./store");
 
-  it("rolls back and releases the client when an insert fails", async () => {
-    clientQueryMock.mockImplementation(async (sql: string) => {
-      if (sql.startsWith("UPDATE pulse_rounds")) return { rows: [{ id: 2 }] };
-      if (sql.startsWith("INSERT INTO pulse_rounds")) throw new Error("boom");
-      return { rows: [] };
+    await expect(publishRound({ title: null, questions: ["A", "B"] })).resolves.toEqual({
+      lockedRoundId: null,
+      roundId: 1,
     });
-    await expect(publishRound({ title: null, questions: ["A"] })).rejects.toThrow("boom");
-    const statements = clientQueryMock.mock.calls.map((c) => c[0] as string);
-    expect(statements[statements.length - 1]).toBe("ROLLBACK");
-    expect(releaseMock).toHaveBeenCalledTimes(1);
+    expect(mocks.counterFindOneAndUpdate.mock.calls[0]?.[2]).toMatchObject({ updatePipeline: true });
+    expect(mongoSession.withTransaction).toHaveBeenCalledTimes(2);
+    expect(mongoSession.endSession).toHaveBeenCalledTimes(2);
   });
 });
