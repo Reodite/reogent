@@ -41,27 +41,26 @@ describe("deployment security defaults", () => {
     expect(headers["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
   });
 
-  it("binds database and search ports to loopback and requires credentials", () => {
+  it("binds MongoDB and search ports to loopback and requires a search key", () => {
     const compose = read("docker-compose.yml");
-    expect(compose).toMatch(/"127\.0\.0\.1:\$\{POSTGRES_PORT:-5432\}:5432"/);
+    expect(compose).toMatch(/"127\.0\.0\.1:\$\{MONGODB_PORT:-27017\}:27017"/);
     expect(compose).toMatch(/"127\.0\.0\.1:\$\{MEILISEARCH_PORT:-7700\}:7700"/);
-    expect(compose).not.toMatch(/POSTGRES_PASSWORD:-|MEILI_MASTER_KEY:-/);
-    expect(compose).toContain("${POSTGRES_PASSWORD:?");
+    expect(compose).not.toMatch(/MEILI_MASTER_KEY:-/);
     expect(compose).toContain("${MEILI_MASTER_KEY:?");
   });
 
   it.skipIf(!composeAvailable)("resolves default and overridden host ports in Compose config", () => {
     const defaults = { ...process.env };
-    delete defaults.POSTGRES_PORT;
+    delete defaults.MONGODB_PORT;
     delete defaults.MEILISEARCH_PORT;
     const defaultServices = renderCompose(defaults);
     const bindings = (ports: { host_ip: string; published: string; target: number }[]) =>
       ports.map(({ host_ip, published, target }) => ({ host_ip, published, target }));
 
-    expect(bindings(defaultServices.postgres.ports)).toContainEqual({
+    expect(bindings(defaultServices.mongo.ports)).toContainEqual({
       host_ip: "127.0.0.1",
-      published: "5432",
-      target: 5432,
+      published: "27017",
+      target: 27017,
     });
     expect(bindings(defaultServices.meilisearch.ports)).toContainEqual({
       host_ip: "127.0.0.1",
@@ -71,13 +70,13 @@ describe("deployment security defaults", () => {
 
     const overriddenServices = renderCompose({
       ...defaults,
-      POSTGRES_PORT: "15432",
+      MONGODB_PORT: "12717",
       MEILISEARCH_PORT: "17700",
     });
-    expect(bindings(overriddenServices.postgres.ports)).toContainEqual({
+    expect(bindings(overriddenServices.mongo.ports)).toContainEqual({
       host_ip: "127.0.0.1",
-      published: "15432",
-      target: 5432,
+      published: "12717",
+      target: 27017,
     });
     expect(bindings(overriddenServices.meilisearch.ports)).toContainEqual({
       host_ip: "127.0.0.1",
