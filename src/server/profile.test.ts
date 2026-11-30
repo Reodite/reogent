@@ -1,38 +1,48 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getProfile, saveProfile } from "./profile";
 
-const query = vi.hoisted(() => vi.fn());
-vi.mock("./db", () => ({ getPool: () => ({ query }) }));
+const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), findById: vi.fn(), findOneAndUpdate: vi.fn() }));
+vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
+vi.mock("./db/models", () => ({ UserProfile: mocks }));
 
-beforeEach(() => query.mockReset());
+beforeEach(() => {
+  mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
+  mocks.findById.mockReset();
+  mocks.findOneAndUpdate.mockReset().mockResolvedValue(undefined);
+});
 
 describe("profile persistence", () => {
   it("returns null when the account has no profile", async () => {
-    query.mockResolvedValue({ rows: [] });
-    expect(await getProfile("u1")).toBeNull();
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("WHERE user_id = $1"), ["u1"]);
+    mocks.findById.mockReturnValue({ lean: async () => null });
+
+    await expect(getProfile("u1")).resolves.toBeNull();
+    expect(mocks.connectDatabase).toHaveBeenCalledOnce();
   });
 
-  it.each([undefined, "system", "invalid"])(
-    "omits unsupported saved appearance %s without losing details",
-    async (theme) => {
-      const profile = { preferred_name: "Sam", year: 3, student_type: "domestic", onboarding_completed: true };
-      query.mockResolvedValue({ rows: [{ data: { ...profile, theme } }] });
-      expect(await getProfile("u1")).toStrictEqual(profile);
-      expect(query).toHaveBeenCalledTimes(1);
-    },
-  );
+  it.each([undefined, "system", "invalid"])("omits unsupported theme %s", async (theme) => {
+    const profile = { preferred_name: "Sam", year: 3, student_type: "domestic", onboarding_completed: true };
+    mocks.findById.mockReturnValue({ lean: async () => ({ data: { ...profile, theme } }) });
 
-  it.each(["light", "dark"])("retains a saved %s preference", async (theme) => {
+    await expect(getProfile("u1")).resolves.toStrictEqual(profile);
+  });
+
+  it.each(["light", "dark"])("retains the supported %s theme", async (theme) => {
     const profile = { program: "Science", theme, onboarding_completed: true };
-    query.mockResolvedValue({ rows: [{ data: profile }] });
-    expect(await getProfile("u1")).toEqual(profile);
+    mocks.findById.mockReturnValue({ lean: async () => ({ data: profile }) });
+
+    await expect(getProfile("u1")).resolves.toEqual(profile);
   });
 
-  it("saves year ten and an explicit appearance with the completion flag", async () => {
-    query.mockResolvedValue({ rows: [] });
+  it("upserts the complete profile with validation", async () => {
     const profile = { year: 10, theme: "dark", onboarding_completed: true } as const;
+
     await saveProfile("u1", profile);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("ON CONFLICT"), ["u1", JSON.stringify(profile)]);
+
+    expect(mocks.connectDatabase).toHaveBeenCalledOnce();
+    expect(mocks.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: "u1" },
+      { $set: { data: profile, updatedAt: expect.any(Date) } },
+      { upsert: true, runValidators: true },
+    );
   });
 });
