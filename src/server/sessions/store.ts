@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import type { Citation } from "@/src/shared/citations/citation";
 import type { ActivityBlock, ChatMessage, SessionSummary } from "../core/types";
 import { connectDatabase } from "../db";
-import { Message, OAuthAccount, Session, SessionTombstone, User } from "../db/models";
+import { Message, OAuthAccount, Session, User } from "../db/models";
 
 /** Sessions for this user, most recently updated first. */
 export async function listSessions(userId: string): Promise<SessionSummary[]> {
@@ -67,16 +67,7 @@ export async function appendExchange(
       await appendExchangeTransaction(userId, sessionId, userMessage, assistantMessage, activity, citations);
       return;
     } catch (error) {
-      if (isSessionTombstoneDuplicate(error, sessionId)) {
-        const lifecycle = await findSessionLifecycleAfterDuplicate(sessionId);
-        if (lifecycle) {
-          if (lifecycle.userId !== userId || lifecycle.deletedAt) throw new Error("Session not found");
-          const session = await Session.findById(sessionId).select({ userId: 1 }).lean();
-          if (!session || session.userId !== userId) throw new Error("Session not found");
-        } else {
-          throw new Error("Session not found");
-        }
-      } else if (isDuplicateKey(error)) {
+      if (isDuplicateKey(error)) {
         throw error;
       } else if (!isRetryableSessionTransactionConflict(error)) {
         throw error;
@@ -115,28 +106,6 @@ function isOAuthIdentityDuplicate(error: unknown, provider: string, providerSubj
   );
 }
 
-function isSessionTombstoneDuplicate(error: unknown, sessionId: string): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "sessionTombstoneId" in error &&
-    error.sessionTombstoneId === sessionId
-  );
-}
-
-async function findSessionLifecycleAfterDuplicate(
-  sessionId: string,
-): Promise<{ userId: string; deletedAt: Date | null } | null> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const lifecycle = await SessionTombstone.findById(sessionId).select({ userId: 1, deletedAt: 1 }).lean();
-    if (lifecycle) return { userId: lifecycle.userId, deletedAt: lifecycle.deletedAt ?? null };
-    const session = await Session.findById(sessionId).select({ userId: 1 }).lean();
-    if (session) return { userId: session.userId, deletedAt: null };
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
-  }
-  return null;
-}
-
 async function appendExchangeTransaction(
   userId: string,
   sessionId: string,
@@ -148,23 +117,6 @@ async function appendExchangeTransaction(
   const mongoSession = await Session.startSession();
   try {
     await mongoSession.withTransaction(async () => {
-      const ownedBeforeAppend = await Session.exists({ _id: sessionId, userId }).session(mongoSession).lean();
-      if (!ownedBeforeAppend) throw new Error("Session not found");
-      let lifecycle: { userId: string; deletedAt?: Date | null } | null;
-      try {
-        lifecycle = await SessionTombstone.findOneAndUpdate(
-          { _id: sessionId },
-          { $setOnInsert: { userId, deletedAt: null }, $inc: { revision: 1 } },
-          { upsert: true, returnDocument: "after", session: mongoSession },
-        ).lean();
-      } catch (error) {
-        if (!isDuplicateKey(error)) throw error;
-        throw Object.assign(new Error("Session lifecycle already exists", { cause: error }), {
-          code: 11000,
-          sessionTombstoneId: sessionId,
-        });
-      }
-      if (lifecycle?.userId !== userId || lifecycle.deletedAt) throw new Error("Session not found");
       const now = new Date();
       const owned = await Session.findOneAndUpdate(
         { _id: sessionId, userId },
@@ -222,40 +174,16 @@ export async function deleteSession(userId: string, sessionId: string): Promise<
     try {
       await mongoSession.withTransaction(async () => {
         deleted = false;
-        const lifecycle = await SessionTombstone.findById(sessionId).session(mongoSession).lean();
-        if (lifecycle && lifecycle.userId !== userId) return;
-        if (lifecycle?.deletedAt) return;
-
         const existing = await Session.exists({ _id: sessionId, userId }).session(mongoSession).lean();
         if (!existing) return;
         const result = await Session.deleteOne({ _id: sessionId, userId }, { session: mongoSession });
         if (!result.deletedCount) return;
         await Message.deleteMany({ sessionId }, { session: mongoSession });
-
-        let tombstone: { userId: string } | null;
-        try {
-          tombstone = await SessionTombstone.findOneAndUpdate(
-            { _id: sessionId, userId },
-            { $setOnInsert: { userId }, $set: { deletedAt: new Date() }, $inc: { revision: 1 } },
-            { upsert: true, returnDocument: "after", session: mongoSession },
-          ).lean();
-        } catch (error) {
-          if (!isDuplicateKey(error)) throw error;
-          throw Object.assign(new Error("Session lifecycle already exists", { cause: error }), {
-            code: 11000,
-            sessionTombstoneId: sessionId,
-          });
-        }
-        deleted = tombstone?.userId === userId;
+        deleted = true;
       });
       return deleted;
     } catch (error) {
-      if (isSessionTombstoneDuplicate(error, sessionId)) {
-        const lifecycle = await SessionTombstone.findById(sessionId).select({ userId: 1 }).lean();
-        if (lifecycle && lifecycle.userId !== userId) return false;
-      } else if (!isRetryableSessionTransactionConflict(error)) {
-        throw error;
-      }
+      if (!isRetryableSessionTransactionConflict(error)) throw error;
       if (attempt === 2) throw error;
       await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
     } finally {

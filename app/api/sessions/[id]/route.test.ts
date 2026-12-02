@@ -34,7 +34,7 @@ describe("DELETE /api/sessions/[id]", () => {
     expect(mocks.deleteSession).not.toHaveBeenCalled();
   });
 
-  it("rate limits valid UUID deletes before creating a tombstone", async () => {
+  it("rate limits valid UUID deletes before database work", async () => {
     const limited = new Response(JSON.stringify({ error: "Too many requests" }), { status: 429 });
     mocks.rateLimitResponse.mockReturnValue(limited);
     const response = await DELETE(request, params("550e8400-e29b-41d4-a716-446655440000"));
@@ -47,7 +47,7 @@ describe("DELETE /api/sessions/[id]", () => {
     expect(mocks.deleteSession).not.toHaveBeenCalled();
   });
 
-  it("keeps valid UUID deletion and first-write cancellation behavior", async () => {
+  it("deletes a valid owned session", async () => {
     const id = "550e8400-e29b-41d4-a716-446655440000";
     const response = await DELETE(request, params(id));
 

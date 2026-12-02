@@ -16,7 +16,6 @@ import {
   PulseVote,
   Schedule,
   Session,
-  SessionTombstone,
   User,
   UserProfile,
 } from "../db/models";
@@ -76,7 +75,6 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
         await Promise.all([
           Record.collection.drop().catch(() => {}),
           Session.deleteMany({ _id: { $in: sessionIds } }),
-          SessionTombstone.deleteMany({ _id: { $in: sessionIds } }),
           Message.deleteMany({ sessionId: { $in: sessionIds } }),
           OAuthAccount.deleteMany({ provider: "google", providerSubject: { $in: oauthSubjects } }),
           User.deleteMany({ _id: { $in: userIds } }),
@@ -163,12 +161,12 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
 
   it("connects direct session calls and reads existing ordered message documents", async () => {
     const userId = randomUUID();
-    const sessionId = randomUUID();
     importedUsers.push(userId);
-    sessionIds.push(sessionId);
     await User.create({ _id: userId, username: `session-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
 
-    await expect(listSessions(userId)).resolves.toEqual([]);
+    await expect(listSessions(userId)).resolves.toMatchObject([{ session_id: sessionId, title: "" }]);
     await appendExchange(userId, sessionId, "Question", "Answer");
     await expect(getSessionMessages(userId, sessionId)).resolves.toEqual([
       { role: "user", content: "Question", citations: null },
@@ -183,10 +181,10 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
 
   it("serializes concurrent first exchanges for one session ID", async () => {
     const userId = randomUUID();
-    const sessionId = randomUUID();
     importedUsers.push(userId);
-    sessionIds.push(sessionId);
     await User.create({ _id: userId, username: `race-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
 
     await Promise.all([
       appendExchange(userId, sessionId, "Question one", "Answer one"),
@@ -196,26 +194,44 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     expect(messages.map(({ order }) => order)).toEqual([0, 1, 2, 3]);
   });
 
-  it("keeps first-write session deletion atomic against append", async () => {
+  it("keeps concurrent session deletion atomic against append", async () => {
     const userId = randomUUID();
     importedUsers.push(userId);
     await User.create({ _id: userId, username: `delete-race-${userId}` });
+    const sessionIdsForRace = await Promise.all(Array.from({ length: 16 }, () => createSession(userId)));
+    sessionIds.push(...sessionIdsForRace);
+
+    await Promise.all(
+      sessionIdsForRace.map(async (sessionId, index) => {
+        const [append, deletion] = await Promise.allSettled([
+          appendExchange(userId, sessionId, `Question ${index}`, `Answer ${index}`),
+          deleteSession(userId, sessionId),
+        ]);
+        expect(deletion).toMatchObject({ status: "fulfilled", value: true });
+        await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+        await expect(Message.find({ sessionId }).lean()).resolves.toEqual([]);
+        if (append.status === "rejected") expect(append.reason).toMatchObject({ message: "Session not found" });
+        await expect(appendExchange(userId, sessionId, "After delete", "Answer")).rejects.toThrow("Session not found");
+      }),
+    );
+  });
+
+  it("deletes a completed append and rejects a delayed append after deletion", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `ordered-delete-${userId}` });
     const sessionId = await createSession(userId);
     sessionIds.push(sessionId);
 
-    const [append, deletion] = await Promise.allSettled([
-      appendExchange(userId, sessionId, "Question", "Answer"),
-      deleteSession(userId, sessionId),
-    ]);
-    expect(deletion).toMatchObject({ status: "fulfilled", value: true });
-    await expect(SessionTombstone.findById(sessionId).lean()).resolves.toMatchObject({
-      userId,
-      deletedAt: expect.any(Date),
-    });
+    await appendExchange(userId, sessionId, "Before delete", "Saved answer");
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(2);
+    await expect(deleteSession(userId, sessionId)).resolves.toBe(true);
+
+    await expect(appendExchange(userId, sessionId, "Delayed append", "Late answer")).rejects.toThrow(
+      "Session not found",
+    );
     await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
     await expect(Message.find({ sessionId }).lean()).resolves.toEqual([]);
-    if (append.status === "rejected") expect(append.reason).toMatchObject({ message: "Session not found" });
-    await expect(appendExchange(userId, sessionId, "After delete", "Answer")).rejects.toThrow("Session not found");
   });
 
   it("does not create records for an unissued session ID", async () => {
@@ -228,7 +244,6 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await expect(appendExchange(userId, sessionId, "Question", "Answer")).rejects.toThrow("Session not found");
     await expect(deleteSession(userId, sessionId)).resolves.toBe(false);
     await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
-    await expect(SessionTombstone.findById(sessionId).lean()).resolves.toBeNull();
   });
 
   it("creates one account for concurrent first OAuth sign-ins", async () => {

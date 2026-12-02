@@ -11,8 +11,6 @@ const mocks = vi.hoisted(() => ({
   sessionUpdateOne: vi.fn(),
   sessionDeleteOne: vi.fn(),
   sessionStartSession: vi.fn(),
-  tombstoneFindById: vi.fn(),
-  tombstoneFindOneAndUpdate: vi.fn(),
   messageFind: vi.fn(),
   messageCreate: vi.fn(),
   messageDeleteMany: vi.fn(),
@@ -38,10 +36,6 @@ vi.mock("../db/models", () => ({
     deleteOne: mocks.sessionDeleteOne,
     startSession: mocks.sessionStartSession,
   },
-  SessionTombstone: {
-    findById: mocks.tombstoneFindById,
-    findOneAndUpdate: mocks.tombstoneFindOneAndUpdate,
-  },
   Message: { find: mocks.messageFind, create: mocks.messageCreate, deleteMany: mocks.messageDeleteMany },
   User: { create: mocks.userCreate, findOne: mocks.userFindOne, findById: mocks.userFindById },
   OAuthAccount: { findOne: vi.fn(), updateOne: vi.fn(), create: vi.fn() },
@@ -57,10 +51,6 @@ beforeEach(() => {
   mocks.sessionStartSession.mockResolvedValue(mongoSession);
   mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
   mongoSession.endSession.mockReset().mockResolvedValue(undefined);
-  mocks.tombstoneFindOneAndUpdate.mockImplementation(
-    (_filter: { _id: string }, update: { $setOnInsert: { userId: string } }) =>
-      lean({ userId: update.$setOnInsert.userId, deletedAt: null }),
-  );
 });
 
 describe("session reads", () => {
@@ -99,7 +89,6 @@ describe("session reads", () => {
 
   it("rejects deleted session IDs in the write preflight", async () => {
     mocks.sessionFindById.mockReturnValue({ select: () => lean(null) });
-    mocks.tombstoneFindById.mockReturnValue({ select: () => lean({ userId: "u1", deletedAt: new Date() }) });
     const { canWriteSession } = await import("./store");
 
     await expect(canWriteSession("u1", "sid")).resolves.toBe(false);
@@ -116,7 +105,6 @@ describe("session writes", () => {
   });
 
   it("writes paired messages in one ordered transaction", async () => {
-    mocks.tombstoneFindOneAndUpdate.mockReturnValue({ lean: async () => ({ userId: "u1", deletedAt: null }) });
     mocks.sessionFindOneAndUpdate.mockResolvedValue({ nextMessageOrder: 2 });
     mocks.sessionExists.mockReturnValue({ session: () => lean({ _id: "sid" }) });
     mocks.messageCreate.mockResolvedValue([]);
@@ -136,25 +124,25 @@ describe("session writes", () => {
   });
 
   it("rejects an unknown session without inserting messages", async () => {
-    mocks.sessionExists.mockReturnValue({ session: () => lean(null) });
-    mocks.tombstoneFindOneAndUpdate.mockReturnValue({
-      lean: async () => ({ userId: "someone-else", deletedAt: null }),
-    });
+    mocks.sessionFindOneAndUpdate.mockResolvedValue(null);
     const { appendExchange } = await import("./store");
 
     await expect(appendExchange("attacker", "sid", "question", "answer")).rejects.toThrow("Session not found");
     expect(mocks.messageCreate).not.toHaveBeenCalled();
-    expect(mocks.tombstoneFindOneAndUpdate).not.toHaveBeenCalled();
+    expect(mocks.sessionFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: "sid", userId: "attacker" },
+      { $inc: { nextMessageOrder: 2 }, $set: { updatedAt: expect.any(Date) } },
+      { returnDocument: "after", session: mongoSession },
+    );
     expect(mongoSession.endSession).toHaveBeenCalledOnce();
   });
 
-  it("does not tombstone a missing session ID", async () => {
-    mocks.tombstoneFindById.mockReturnValue({ session: () => lean(null) });
+  it("does not delete a missing session ID", async () => {
     mocks.sessionExists.mockReturnValue({ session: () => lean(null) });
     const { deleteSession } = await import("./store");
 
     await expect(deleteSession("u1", "sid")).resolves.toBe(false);
-    expect(mocks.tombstoneFindOneAndUpdate).not.toHaveBeenCalled();
+    expect(mocks.sessionDeleteOne).not.toHaveBeenCalled();
   });
 
   it("updates only the untouched first-exchange title", async () => {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
-  createIndexes: Array.from({ length: 16 }, () => vi.fn()),
+  createIndexes: Array.from({ length: 15 }, () => vi.fn()),
   userUpdateOne: vi.fn(),
 }));
 
@@ -18,12 +18,11 @@ vi.mock("./models", () => ({
   PulseVote: { createIndexes: mocks.createIndexes[7] },
   Schedule: { createIndexes: mocks.createIndexes[8] },
   Session: { createIndexes: mocks.createIndexes[9] },
-  SessionTombstone: { createIndexes: mocks.createIndexes[10] },
-  SharerGroup: { createIndexes: mocks.createIndexes[11] },
-  SharerGroupMember: { createIndexes: mocks.createIndexes[12] },
-  SharerPerson: { createIndexes: mocks.createIndexes[13] },
-  User: { createIndexes: mocks.createIndexes[14], updateOne: mocks.userUpdateOne },
-  UserProfile: { createIndexes: mocks.createIndexes[15] },
+  SharerGroup: { createIndexes: mocks.createIndexes[10] },
+  SharerGroupMember: { createIndexes: mocks.createIndexes[11] },
+  SharerPerson: { createIndexes: mocks.createIndexes[12] },
+  User: { createIndexes: mocks.createIndexes[13], updateOne: mocks.userUpdateOne },
+  UserProfile: { createIndexes: mocks.createIndexes[14] },
 }));
 
 beforeEach(() => {

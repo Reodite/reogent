@@ -27,15 +27,6 @@ const sessionSchema = new Schema(
   { versionKey: false },
 );
 sessionSchema.index({ userId: 1, updatedAt: -1, _id: -1 });
-const sessionTombstoneSchema = new Schema(
-  {
-    _id: { type: String },
-    userId: { type: String, required: true },
-    deletedAt: { type: Date, default: null },
-    revision: { type: Number, default: 0 },
-  },
-  { versionKey: false },
-);
 
 const messageSchema = new Schema(
   {
@@ -177,10 +168,6 @@ function model<T>(name: string, schema: Schema): Model<T> {
 
 export const User = model<InferSchemaType<typeof userSchema> & { _id: string }>("User", userSchema);
 export const Session = model<InferSchemaType<typeof sessionSchema> & { _id: string }>("Session", sessionSchema);
-export const SessionTombstone = model<InferSchemaType<typeof sessionTombstoneSchema> & { _id: string }>(
-  "SessionTombstone",
-  sessionTombstoneSchema,
-);
 export const Message = model<InferSchemaType<typeof messageSchema> & { _id: string }>("Message", messageSchema);
 export const OAuthAccount = model<InferSchemaType<typeof oauthAccountSchema> & { _id: string }>(
   "OAuthAccount",
