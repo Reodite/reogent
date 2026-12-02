@@ -38,16 +38,21 @@ export async function getSessionMessages(userId: string, sessionId: string): Pro
   });
 }
 
-/** Allows a new or owned session. Persistence must recheck ownership atomically. */
+/** Allows an existing session owned by this user. Persistence rechecks ownership atomically. */
 export async function canWriteSession(userId: string, sessionId: string): Promise<boolean> {
   await connectDatabase();
   const session = await Session.findById(sessionId).select({ userId: 1 }).lean();
-  if (session) return session.userId === userId;
-  const lifecycle = await SessionTombstone.findById(sessionId).select({ userId: 1, deletedAt: 1 }).lean();
-  return !lifecycle || (lifecycle.userId === userId && lifecycle.deletedAt === null);
+  return session?.userId === userId;
 }
 
-/** Atomically persists a paired exchange, creating new sessions and rejecting non-owners. */
+/** Creates an empty session with a server-generated ID. */
+export async function createSession(userId: string): Promise<string> {
+  await connectDatabase();
+  const [session] = await Session.create([{ userId }]);
+  return session._id;
+}
+
+/** Atomically persists a paired exchange for an existing session owned by the user. */
 export async function appendExchange(
   userId: string,
   sessionId: string,
@@ -62,14 +67,12 @@ export async function appendExchange(
       await appendExchangeTransaction(userId, sessionId, userMessage, assistantMessage, activity, citations);
       return;
     } catch (error) {
-      if (isSessionIdDuplicate(error, sessionId) || isSessionTombstoneDuplicate(error, sessionId)) {
+      if (isSessionTombstoneDuplicate(error, sessionId)) {
         const lifecycle = await findSessionLifecycleAfterDuplicate(sessionId);
         if (lifecycle) {
           if (lifecycle.userId !== userId || lifecycle.deletedAt) throw new Error("Session not found");
-          if (isSessionTombstoneDuplicate(error, sessionId)) {
-            const session = await Session.findById(sessionId).select({ userId: 1 }).lean();
-            if (!session || session.userId !== userId) throw new Error("Session not found");
-          }
+          const session = await Session.findById(sessionId).select({ userId: 1 }).lean();
+          if (!session || session.userId !== userId) throw new Error("Session not found");
         } else {
           throw new Error("Session not found");
         }
@@ -112,13 +115,6 @@ function isOAuthIdentityDuplicate(error: unknown, provider: string, providerSubj
   );
 }
 
-function isSessionIdDuplicate(error: unknown, sessionId: string): boolean {
-  if (!isDuplicateKey(error)) return false;
-  const duplicate = error as { keyValue?: Record<string, unknown>; keyPattern?: Record<string, unknown> };
-  if (duplicate.keyValue?._id === sessionId) return true;
-  return duplicate.keyValue === undefined && duplicate.keyPattern?._id === 1;
-}
-
 function isSessionTombstoneDuplicate(error: unknown, sessionId: string): boolean {
   return (
     typeof error === "object" &&
@@ -152,6 +148,8 @@ async function appendExchangeTransaction(
   const mongoSession = await Session.startSession();
   try {
     await mongoSession.withTransaction(async () => {
+      const ownedBeforeAppend = await Session.exists({ _id: sessionId, userId }).session(mongoSession).lean();
+      if (!ownedBeforeAppend) throw new Error("Session not found");
       let lifecycle: { userId: string; deletedAt?: Date | null } | null;
       try {
         lifecycle = await SessionTombstone.findOneAndUpdate(
@@ -173,46 +171,13 @@ async function appendExchangeTransaction(
         { $inc: { nextMessageOrder: 2 }, $set: { updatedAt: now } },
         { returnDocument: "after", session: mongoSession },
       );
-      if (owned) {
-        await Message.create(
-          [
-            { sessionId, order: owned.nextMessageOrder - 2, role: "user", content: userMessage },
-            {
-              sessionId,
-              order: owned.nextMessageOrder - 1,
-              role: "assistant",
-              content: assistantMessage,
-              activity: activity?.length ? activity : null,
-              citations: citations?.length ? citations : null,
-            },
-          ],
-          { ordered: true, session: mongoSession },
-        );
-        return;
-      }
-
-      const exists = await Session.exists({ _id: sessionId }).session(mongoSession).lean();
-      if (exists) throw new Error("Session not found");
-      try {
-        await Session.create(
-          [{ _id: sessionId, userId, title: userMessage.slice(0, 80), updatedAt: now, nextMessageOrder: 2 }],
-          { ordered: true, session: mongoSession },
-        );
-      } catch (error) {
-        if (!isDuplicateKey(error)) throw error;
-        const duplicateId = duplicateKeyValue(error)?._id;
-        if (duplicateId !== undefined && duplicateId !== sessionId) throw error;
-        throw Object.assign(new Error("Duplicate session ID", { cause: error }), {
-          code: 11000,
-          keyValue: { _id: sessionId },
-        });
-      }
+      if (!owned) throw new Error("Session not found");
       await Message.create(
         [
-          { sessionId, order: 0, role: "user", content: userMessage },
+          { sessionId, order: owned.nextMessageOrder - 2, role: "user", content: userMessage },
           {
             sessionId,
-            order: 1,
+            order: owned.nextMessageOrder - 1,
             role: "assistant",
             content: assistantMessage,
             activity: activity?.length ? activity : null,
@@ -248,7 +213,7 @@ export async function renameSession(userId: string, sessionId: string, title: st
   return result.matchedCount > 0;
 }
 
-/** Deletes or claims a session ID so an in-flight first append cannot recreate it. */
+/** Deletes an owned session and fences any append that is still in flight. */
 export async function deleteSession(userId: string, sessionId: string): Promise<boolean> {
   await connectDatabase();
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -261,8 +226,10 @@ export async function deleteSession(userId: string, sessionId: string): Promise<
         if (lifecycle && lifecycle.userId !== userId) return;
         if (lifecycle?.deletedAt) return;
 
+        const existing = await Session.exists({ _id: sessionId, userId }).session(mongoSession).lean();
+        if (!existing) return;
         const result = await Session.deleteOne({ _id: sessionId, userId }, { session: mongoSession });
-        if (!result.deletedCount && (await Session.exists({ _id: sessionId }).session(mongoSession).lean())) return;
+        if (!result.deletedCount) return;
         await Message.deleteMany({ sessionId }, { session: mongoSession });
 
         let tombstone: { userId: string } | null;
@@ -286,7 +253,7 @@ export async function deleteSession(userId: string, sessionId: string): Promise<
       if (isSessionTombstoneDuplicate(error, sessionId)) {
         const lifecycle = await SessionTombstone.findById(sessionId).select({ userId: 1 }).lean();
         if (lifecycle && lifecycle.userId !== userId) return false;
-      } else if (!isSessionIdDuplicate(error, sessionId) && !isRetryableSessionTransactionConflict(error)) {
+      } else if (!isRetryableSessionTransactionConflict(error)) {
         throw error;
       }
       if (attempt === 2) throw error;

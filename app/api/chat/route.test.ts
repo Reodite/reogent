@@ -3,6 +3,7 @@ import { POST } from "./route";
 
 const mocks = vi.hoisted(() => ({
   canWriteSession: vi.fn(),
+  createSession: vi.fn(),
   appendExchange: vi.fn(),
   generateSessionTitle: vi.fn(),
   streamAgent: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("@/src/server/account", () => ({
 vi.mock("@/src/server/rate-limit", () => ({ rateLimitResponse: () => null }));
 vi.mock("@/src/server/sessions/store", () => ({
   canWriteSession: mocks.canWriteSession,
+  createSession: mocks.createSession,
   appendExchange: mocks.appendExchange,
 }));
 vi.mock("@/src/server/sessions/title", () => ({ generateSessionTitle: mocks.generateSessionTitle }));
@@ -33,12 +35,13 @@ const request = (id?: string) =>
   new Request("http://localhost/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ session_id: id, messages: [{ role: "user", content: "question" }] }),
+    body: JSON.stringify({ ...(id ? { session_id: id } : {}), messages: [{ role: "user", content: "question" }] }),
   });
 
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.canWriteSession.mockResolvedValue(true);
+  mocks.createSession.mockResolvedValue(sessionId);
   mocks.consumeDailyChatMessage.mockResolvedValue(true);
   mocks.recordTokenUsage.mockResolvedValue(undefined);
   mocks.appendExchange.mockResolvedValue(undefined);
@@ -64,7 +67,7 @@ describe("chat session ownership", () => {
     expect(mocks.generateSessionTitle).not.toHaveBeenCalled();
   });
 
-  it("accepts a supplied UUID for an owned or new session", async () => {
+  it("accepts a supplied UUID only for an existing owned session", async () => {
     const response = await POST(request(sessionId));
     await response.text();
 
@@ -82,14 +85,21 @@ describe("chat session ownership", () => {
     expect(mocks.generateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", sessionId, "question", "answer");
   });
 
-  it("generates a session ID when the client omits it", async () => {
+  it("creates and returns a server session ID when the client omits it", async () => {
     const response = await POST(request());
-    await response.text();
+    const body = await response.text();
 
     expect(response.status).toBe(200);
     expect(mocks.canWriteSession).not.toHaveBeenCalled();
+    expect(mocks.createSession).toHaveBeenCalledExactlyOnceWith("u1");
     expect(mocks.appendExchange).toHaveBeenCalledTimes(1);
-    expect(mocks.appendExchange.mock.calls[0][1]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(mocks.appendExchange.mock.calls[0][1]).toBe(sessionId);
+    const events = body
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(events[0]).toEqual({ type: "session", session_id: sessionId });
+    expect(events.at(-1)).toMatchObject({ type: "done", session_id: sessionId });
   });
 
   it.each([false, true])("records each turn's usage even if a later turn fails: %s", async (fail) => {

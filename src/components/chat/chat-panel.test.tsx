@@ -73,10 +73,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 interface ChatResult {
+  session_id: string;
   message: string;
   tool_calls: ToolCall[];
 }
 interface ChatCallbacks {
+  onSession?: (sessionId: string) => void;
   onThinking?: (delta: string) => void;
   onDelta?: (delta: string) => void;
   onToolStart?: (name: string, input: Record<string, unknown>) => void;
@@ -180,13 +182,16 @@ const tuitionCall: ToolCall = {
 
 /** Program `chat` to stream the given tool calls (tool_start+tool_end) then resolve. */
 function streamResponse(tools: ToolCall[]) {
-  const result: ChatResult = { message: "ok", tool_calls: tools };
-  api.chat.mockImplementation(async (_sid: string, _conv: ChatMessage[], cb: ChatCallbacks) => {
+  let callCount = 0;
+  api.chat.mockImplementation(async (_sid: string | null, _conv: ChatMessage[], cb: ChatCallbacks) => {
+    callCount += 1;
+    const id = `server-session-${callCount}`;
+    act(() => cb?.onSession?.(id));
     for (const t of tools) {
       cb?.onToolStart?.(t.name, t.input);
       cb?.onToolEnd?.(t.name, t.result);
     }
-    return result;
+    return { session_id: id, message: "ok", tool_calls: tools };
   });
 }
 
@@ -198,7 +203,7 @@ async function send(text: string) {
   fireEvent.click(sendBtn);
   // Wait for the request to fire, then flush the promise's .then (canvas drive).
   await waitFor(() => expect(api.chat).toHaveBeenCalled());
-  await new Promise((r) => setTimeout(r, 50));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
 }
 
 describe("Agent stream canvas activation", () => {
@@ -368,7 +373,20 @@ describe("ChatPanel reset lifecycle", () => {
     act(() => shellRef.current?.startNewChat());
     expect(view.queryByRole("log", { name: "Conversation" })).toBeNull();
     expect(api.chat).toHaveBeenCalledTimes(2);
-    expect(api.chat.mock.calls[0][0]).not.toBe(api.chat.mock.calls[1][0]);
+    expect(api.chat.mock.calls.map(([id]) => id)).toEqual([null, null]);
+  });
+
+  it("uses the ID returned by the server for a new chat", async () => {
+    streamResponse([]);
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    renderPanel();
+
+    await send("First question");
+
+    expect(api.chat.mock.calls[0][0]).toBeNull();
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/app/chat/server-session-1");
+    await send("Follow-up question");
+    expect(api.chat.mock.calls[1][0]).toBe("server-session-1");
   });
 });
 

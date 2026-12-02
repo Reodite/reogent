@@ -14,6 +14,7 @@ vi.mock("@/src/server/sessions/store", () => ({
     id === "mine" ? [{ role: "user", content: "q" }] : null,
   ),
   canWriteSession: vi.fn(async () => true),
+  createSession: vi.fn(async () => "550e8400-e29b-41d4-a716-446655440000"),
   appendExchange: vi.fn(async () => {}),
   updateSessionTitle: vi.fn(async () => {}),
 }));
@@ -109,7 +110,14 @@ describe("POST /api/chat", () => {
     expect(res.status).toBe(200);
     const events = await readStream(res);
     expect(events).toContainEqual({ type: "text", delta: "hello" });
-    expect(events).toContainEqual({ type: "done", message: "hello", tool_calls: [] });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "done",
+        message: "hello",
+        tool_calls: [],
+        session_id: "550e8400-e29b-41d4-a716-446655440000",
+      }),
+    );
   });
 
   it("emits an error event when the stream fails", async () => {

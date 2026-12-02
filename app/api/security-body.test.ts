@@ -16,6 +16,7 @@ vi.mock("@/src/server/rate-limit", () => ({
 vi.mock("@/src/server/sessions/store", () => ({
   renameSession: mocks.effect,
   appendExchange: mocks.effect,
+  createSession: async () => "server-session",
 }));
 vi.mock("@/src/server/sessions/title", () => ({ generateSessionTitle: vi.fn() }));
 vi.mock("@/src/server/agent/stream", () => ({ streamAgent: mocks.stream }));

@@ -27,6 +27,7 @@ import { castVote, getRoundHistory, publishRound } from "../pulse/store";
 import { getSchedule, saveSchedule } from "../schedules";
 import {
   appendExchange,
+  createSession,
   deleteSession,
   findOrCreateOAuthUser,
   getSessionMessages,
@@ -197,10 +198,10 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
 
   it("keeps first-write session deletion atomic against append", async () => {
     const userId = randomUUID();
-    const sessionId = randomUUID();
     importedUsers.push(userId);
-    sessionIds.push(sessionId);
     await User.create({ _id: userId, username: `delete-race-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
 
     const [append, deletion] = await Promise.allSettled([
       appendExchange(userId, sessionId, "Question", "Answer"),
@@ -215,6 +216,19 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await expect(Message.find({ sessionId }).lean()).resolves.toEqual([]);
     if (append.status === "rejected") expect(append.reason).toMatchObject({ message: "Session not found" });
     await expect(appendExchange(userId, sessionId, "After delete", "Answer")).rejects.toThrow("Session not found");
+  });
+
+  it("does not create records for an unissued session ID", async () => {
+    const userId = randomUUID();
+    const sessionId = randomUUID();
+    importedUsers.push(userId);
+    sessionIds.push(sessionId);
+    await User.create({ _id: userId, username: `unknown-session-${userId}` });
+
+    await expect(appendExchange(userId, sessionId, "Question", "Answer")).rejects.toThrow("Session not found");
+    await expect(deleteSession(userId, sessionId)).resolves.toBe(false);
+    await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+    await expect(SessionTombstone.findById(sessionId).lean()).resolves.toBeNull();
   });
 
   it("creates one account for concurrent first OAuth sign-ins", async () => {

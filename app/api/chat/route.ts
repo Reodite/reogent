@@ -1,4 +1,3 @@
-import { uuid } from "@/src/lib/uuid";
 import { consumeDailyChatMessage, DAILY_CHAT_LIMIT, recordTokenUsage } from "@/src/server/account";
 import { streamAgent } from "@/src/server/agent/stream";
 import { requireUser } from "@/src/server/auth";
@@ -9,7 +8,7 @@ import { getProfile } from "@/src/server/profile";
 import { rateLimitResponse } from "@/src/server/rate-limit";
 import { createCapacityLimit, MAX_TIMER_MS, positiveIntegerEnv } from "@/src/server/resource-limits";
 import { getSearch } from "@/src/server/search";
-import { appendExchange, canWriteSession } from "@/src/server/sessions/store";
+import { appendExchange, canWriteSession, createSession } from "@/src/server/sessions/store";
 import { generateSessionTitle } from "@/src/server/sessions/title";
 import { json, readJson, requireJson, serverError } from "../http";
 
@@ -55,21 +54,20 @@ export async function POST(request: Request): Promise<Response> {
       return response;
     }
 
-    const sessionId = parsed.value.session_id ?? uuid();
+    const sessionId = parsed.value.session_id ?? (await createSession(user.sub));
     const lastUser = parsed.value.messages.findLast((m) => m.role === "user");
     const owner = new AbortController();
     const deadline = setTimeout(() => owner.abort(new Error("Chat deadline exceeded")), CHAT_TIMEOUT_MS);
     const abortOwner = () => owner.abort(request.signal.reason);
     request.signal.addEventListener("abort", abortOwner, { once: true });
     if (request.signal.aborted) abortOwner();
-    // An unreadable profile (no row, no DB, non-UUID dev user) only means no
-    // defaults in the prompt; it never blocks the chat.
+    // Profile failures only omit prompt defaults; they do not block chat.
     let profile: Awaited<ReturnType<typeof getProfile>>;
     let rejectProfileOnAbort: (() => void) | undefined;
     try {
       profile = await Promise.race([
-        getProfile(user.sub).catch((e: unknown) => {
-          console.warn("profile load failed", e instanceof Error ? e.message : e);
+        getProfile(user.sub).catch((error: unknown) => {
+          console.warn("profile load failed", error instanceof Error ? error.message : error);
           return null;
         }),
         new Promise<never>((_, reject) => {
@@ -88,7 +86,6 @@ export async function POST(request: Request): Promise<Response> {
     } finally {
       if (rejectProfileOnAbort) owner.signal.removeEventListener("abort", rejectProfileOnAbort);
     }
-
     const encoder = new TextEncoder();
     let iterator: ReturnType<typeof streamAgent>;
     try {
@@ -129,6 +126,9 @@ export async function POST(request: Request): Promise<Response> {
       return cleanup;
     };
     const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(`${JSON.stringify({ type: "session", session_id: sessionId })}\n`));
+      },
       async pull(controller) {
         try {
           let event: Awaited<ReturnType<typeof iterator.next>>["value"];
@@ -189,7 +189,7 @@ export async function POST(request: Request): Promise<Response> {
               return;
             }
             if (closed) return;
-            controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+            controller.enqueue(encoder.encode(`${JSON.stringify({ ...event, session_id: sessionId })}\n`));
             if (lastUser) {
               if (isFirstExchange && !clientCancelled) {
                 generateSessionTitle(user.sub, sessionId, lastUser.content, event.message);

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   streamAgent: vi.fn(),
   canWriteSession: vi.fn(),
+  createSession: vi.fn(),
   consumeDailyChatMessage: vi.fn(),
   appendExchange: vi.fn(),
   getSearch: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("@/src/server/account", () => ({
 vi.mock("@/src/server/rate-limit", () => ({ rateLimitResponse: () => null }));
 vi.mock("@/src/server/sessions/store", () => ({
   canWriteSession: mocks.canWriteSession,
+  createSession: mocks.createSession,
   appendExchange: mocks.appendExchange,
 }));
 vi.mock("@/src/server/sessions/title", () => ({ generateSessionTitle: vi.fn() }));
@@ -46,6 +48,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv("CHAT_MAX_CONCURRENT", "1");
   mocks.canWriteSession.mockResolvedValue(true);
+  mocks.createSession.mockResolvedValue("server-session");
   mocks.consumeDailyChatMessage.mockResolvedValue(true);
   mocks.appendExchange.mockResolvedValue(undefined);
   mocks.getSearch.mockReturnValue({});
