@@ -16,6 +16,8 @@ import {
   PulseVote,
   Schedule,
   Session,
+  SharerGroup,
+  SharerGroupMember,
   User,
   UserProfile,
 } from "../db/models";
@@ -32,6 +34,7 @@ import {
   getSessionMessages,
   listSessions,
 } from "../sessions/store";
+import { createGroup, joinGroup, leaveGroup } from "../sharer/store";
 
 const testUri = mongoTestUri(process.env.MONGODB_TEST_URI, process.env.REQUIRE_MONGODB_TESTS === "true");
 const runId = randomUUID();
@@ -41,6 +44,7 @@ const Record = mongoose.model(`ReoditeIntegration_${process.pid}_${runId.replace
 const importedUsers: string[] = [];
 const userDataIds: string[] = [];
 const sessionIds: string[] = [];
+const groupCodes: string[] = [];
 const oauthSubjects: string[] = [];
 const pulseRoundIds: number[] = [];
 const pulseQuestionIds: number[] = [];
@@ -76,6 +80,8 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
           Record.collection.drop().catch(() => {}),
           Session.deleteMany({ _id: { $in: sessionIds } }),
           Message.deleteMany({ sessionId: { $in: sessionIds } }),
+          SharerGroupMember.deleteMany({ groupCode: { $in: groupCodes } }),
+          SharerGroup.deleteMany({ _id: { $in: groupCodes } }),
           OAuthAccount.deleteMany({ provider: "google", providerSubject: { $in: oauthSubjects } }),
           User.deleteMany({ _id: { $in: userIds } }),
           UserProfile.deleteMany({ _id: { $in: userDataIds } }),
@@ -244,6 +250,68 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await expect(appendExchange(userId, sessionId, "Question", "Answer")).rejects.toThrow("Session not found");
     await expect(deleteSession(userId, sessionId)).resolves.toBe(false);
     await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+  });
+
+  it("caps each user's group memberships at 50 and allows slots after leaving", async () => {
+    const userIds = Array.from({ length: 51 }, () => randomUUID());
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `group-cap-${index}-${id}` })),
+      {
+        ordered: true,
+      },
+    );
+
+    const createdCodes: string[] = [];
+    for (let index = 0; index < 49; index++) {
+      const created = await createGroup(userIds[0], `Group ${index}`);
+      expect(created.reason).toBeNull();
+      if (!created.group) throw new Error("Expected group creation to succeed");
+      createdCodes.push(created.group.code);
+    }
+    const competing = await Promise.all([
+      createGroup(userIds[0], "Concurrent A"),
+      createGroup(userIds[0], "Concurrent B"),
+    ]);
+    const successes = competing.filter((result) => result.group !== null);
+    const rejected = competing.filter((result) => result.reason === "group-limit");
+    expect(successes).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    createdCodes.push(successes[0].group!.code);
+    await expect(createGroup(userIds[0], "At cap")).resolves.toMatchObject({ reason: "group-limit", group: null });
+
+    await expect(leaveGroup(userIds[0], createdCodes[0])).resolves.toBe(true);
+    const afterLeave = await createGroup(userIds[0], "After leave");
+    expect(afterLeave.group).not.toBeNull();
+    if (afterLeave.group) createdCodes.push(afterLeave.group.code);
+    groupCodes.push(...createdCodes);
+  });
+
+  it("caps groups at 20 people, including the creator, during concurrent joins", async () => {
+    const userIds = Array.from({ length: 21 }, () => randomUUID());
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `member-cap-${index}-${id}` })),
+      {
+        ordered: true,
+      },
+    );
+    const created = await createGroup(userIds[0], "Member cap");
+    if (!created.group) throw new Error("Expected group creation to succeed");
+    const groupCode = created.group.code;
+    groupCodes.push(groupCode);
+
+    for (let index = 1; index < 19; index++) {
+      await expect(joinGroup(userIds[index], groupCode)).resolves.toMatchObject({ reason: null });
+    }
+    const finalJoins = await Promise.all([joinGroup(userIds[19], groupCode), joinGroup(userIds[20], groupCode)]);
+    expect(finalJoins.filter((result) => result.reason === null)).toHaveLength(1);
+    expect(finalJoins.filter((result) => result.reason === "member-limit")).toHaveLength(1);
+    const members = await SharerGroupMember.countDocuments({ groupCode });
+    expect(members).toBe(20);
+
+    const joinedUsers = await SharerGroupMember.find({ groupCode }).select({ userId: 1 }).lean();
+    await Promise.all(joinedUsers.map(({ userId }) => leaveGroup(userId, groupCode)));
   });
 
   it("creates one account for concurrent first OAuth sign-ins", async () => {

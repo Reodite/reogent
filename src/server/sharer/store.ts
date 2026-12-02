@@ -6,6 +6,8 @@ const CODE_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 const CODE_LENGTH = 6;
 const CODE_ATTEMPTS = 8;
 const MEMBERSHIP_ATTEMPTS = 5;
+export const MAX_GROUPS_PER_USER = 50;
+export const MAX_GROUP_MEMBERS = 20;
 
 /** A person as shared inside a group: identity + parsed Workday schedule. */
 export interface SharerPerson {
@@ -30,6 +32,12 @@ export interface GroupDetail {
   createdAt: string;
   members: SharerPerson[];
 }
+
+export type CreateGroupResult =
+  { group: GroupDetail; reason: null } | { group: null; reason: "group-limit" | "allocation-failed" };
+
+export type JoinGroupResult =
+  { group: GroupDetail; reason: null } | { group: null; reason: "unknown-group" | "group-limit" | "member-limit" };
 
 function drawCode(): string {
   let code = "";
@@ -63,17 +71,28 @@ export async function savePerson(userId: string, body: { handle: string; avatar:
 }
 
 /** Creates a group owned and auto-joined by the caller, retrying code collisions. */
-export async function createGroup(ownerId: string, name: string): Promise<GroupDetail | null> {
+export async function createGroup(ownerId: string, name: string): Promise<CreateGroupResult> {
   await connectDatabase();
   for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
     const code = drawCode();
     const session = await SharerGroup.startSession();
+    let groupLimitReached = false;
     try {
       await session.withTransaction(async () => {
+        groupLimitReached = false;
+        const owner = await User.updateOne({ _id: ownerId }, { $inc: { sharerGroupRevision: 1 } }, { session });
+        if (!owner.matchedCount) throw new Error("Group owner not found");
+        const groupCount = await SharerGroupMember.countDocuments({ userId: ownerId }).session(session);
+        if (groupCount >= MAX_GROUPS_PER_USER) {
+          groupLimitReached = true;
+          return;
+        }
         await SharerGroup.create([{ _id: code, name, createdBy: ownerId }], { ordered: true, session });
         await SharerGroupMember.create([{ groupCode: code, userId: ownerId }], { ordered: true, session });
       });
-      return (await getGroup(code)) ?? null;
+      if (groupLimitReached) return { group: null, reason: "group-limit" };
+      const group = await getGroup(code);
+      return group ? { group, reason: null } : { group: null, reason: "allocation-failed" };
     } catch (error) {
       if (isGroupCodeDuplicate(error, code)) continue;
       throw error;
@@ -81,7 +100,7 @@ export async function createGroup(ownerId: string, name: string): Promise<GroupD
       await session.endSession();
     }
   }
-  return null;
+  return { group: null, reason: "allocation-failed" };
 }
 
 function isGroupCodeDuplicate(error: unknown, code: string): boolean {
@@ -158,40 +177,61 @@ export async function getGroupForMember(userId: string, code: string): Promise<G
 }
 
 /** Adds the caller to a group. Null when unknown; rejoining is a no-op. */
-export async function joinGroup(userId: string, code: string): Promise<GroupDetail | null> {
+export async function joinGroup(userId: string, code: string): Promise<JoinGroupResult> {
   await connectDatabase();
-  return (await createMembership(userId, code)) ? getGroup(code) : null;
+  const result = await createMembership(userId, code);
+  if (result !== "joined") return { group: null, reason: result };
+  const group = await getGroup(code);
+  return group ? { group, reason: null } : { group: null, reason: "unknown-group" };
 }
 
-async function createMembership(userId: string, code: string): Promise<boolean> {
+async function createMembership(
+  userId: string,
+  code: string,
+): Promise<"joined" | "unknown-group" | "group-limit" | "member-limit"> {
   for (let attempt = 0; attempt < MEMBERSHIP_ATTEMPTS; attempt++) {
     const session = await SharerGroup.startSession();
-    let groupExists = false;
-    let memberExists = false;
+    let result: "joined" | "unknown-group" | "group-limit" | "member-limit" = "unknown-group";
     try {
       await session.withTransaction(async () => {
-        groupExists = (await SharerGroup.exists({ _id: code }).session(session).lean()) !== null;
-        if (!groupExists) return;
-        memberExists = (await SharerGroupMember.exists({ groupCode: code, userId }).session(session).lean()) !== null;
-        if (memberExists) return;
+        result = "unknown-group";
+        const owner = await User.updateOne({ _id: userId }, { $inc: { sharerGroupRevision: 1 } }, { session });
+        if (!owner.matchedCount) throw new Error("Group member not found");
+        const group = await SharerGroup.updateOne({ _id: code }, { $inc: { membershipRevision: 1 } }, { session });
+        if (!group.matchedCount) return;
+        const memberExists = await SharerGroupMember.exists({ groupCode: code, userId }).session(session).lean();
+        if (memberExists) {
+          result = "joined";
+          return;
+        }
+        const userGroupCount = await SharerGroupMember.countDocuments({ userId }).session(session);
+        if (userGroupCount >= MAX_GROUPS_PER_USER) {
+          result = "group-limit";
+          return;
+        }
+        const memberCount = await SharerGroupMember.countDocuments({ groupCode: code }).session(session);
+        if (memberCount >= MAX_GROUP_MEMBERS) {
+          result = "member-limit";
+          return;
+        }
         await SharerGroupMember.create([{ groupCode: code, userId }], { ordered: true, session });
-        memberExists = true;
+        result = "joined";
       });
-      return groupExists && memberExists;
+      return result;
     } catch (error) {
       if (!isMembershipDuplicate(error, code, userId)) throw error;
       const [group, member] = await Promise.all([
         SharerGroup.exists({ _id: code }),
         SharerGroupMember.exists({ groupCode: code, userId }),
       ]);
-      if (!group) return false;
-      if (member) return true;
+      if (!group) return "unknown-group";
+      if (member) return "joined";
       if (attempt === MEMBERSHIP_ATTEMPTS - 1) throw error;
     } finally {
       await session.endSession();
     }
   }
-  return false;
+  return "unknown-group";
 }
 
 function isMembershipDuplicate(error: unknown, code: string, userId: string): boolean {
@@ -203,6 +243,20 @@ function isMembershipDuplicate(error: unknown, code: string, userId: string): bo
 /** Removes the caller from a group. False when they were not a member. */
 export async function leaveGroup(userId: string, code: string): Promise<boolean> {
   await connectDatabase();
-  const result = await SharerGroupMember.deleteOne({ groupCode: code, userId });
-  return result.deletedCount === 1;
+  const session = await SharerGroup.startSession();
+  try {
+    let deleted = false;
+    await session.withTransaction(async () => {
+      deleted = false;
+      const user = await User.updateOne({ _id: userId }, { $inc: { sharerGroupRevision: 1 } }, { session });
+      if (!user.matchedCount) return;
+      const group = await SharerGroup.updateOne({ _id: code }, { $inc: { membershipRevision: 1 } }, { session });
+      if (!group.matchedCount) return;
+      const result = await SharerGroupMember.deleteOne({ groupCode: code, userId }, { session });
+      deleted = result.deletedCount === 1;
+    });
+    return deleted;
+  } finally {
+    await session.endSession();
+  }
 }

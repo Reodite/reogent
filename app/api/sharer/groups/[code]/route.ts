@@ -32,8 +32,10 @@ export async function POST(request: Request, { params }: Ctx): Promise<Response>
     const limited = rateLimitResponse(`join-group:${user.sub}`, { windowMs: 60_000, maxRequests: 10 });
     if (limited) return limited;
     const group = await joinGroup(user.sub, code);
-    if (!group) return json({ error: "Unknown group" }, 404);
-    return json({ group });
+    if (group.reason === "unknown-group") return json({ error: "Unknown group" }, 404);
+    if (group.reason === "group-limit") return json({ error: "You can belong to at most 50 groups" }, 409);
+    if (group.reason === "member-limit") return json({ error: "This group already has 20 members" }, 409);
+    return json({ group: group.group });
   } catch (e) {
     return serverError(e);
   }

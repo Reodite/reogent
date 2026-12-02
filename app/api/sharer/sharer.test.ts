@@ -15,11 +15,14 @@ const store = vi.hoisted(() => ({
     { code: "aB12cD", name: "Crew", memberCount: 2, updatedAt: "2026-01-01T00:00:00.000Z" },
   ]),
   createGroup: vi.fn(async (_sub: string, name: string) => ({
-    code: "aB12cD",
-    name,
-    createdBy: "u1",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    members: [],
+    group: {
+      code: "aB12cD",
+      name,
+      createdBy: "u1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      members: [],
+    },
+    reason: null,
   })),
   getGroupForMember: vi.fn(async (_sub: string, code: string) => ({
     code,
@@ -29,7 +32,9 @@ const store = vi.hoisted(() => ({
     members: [],
   })),
   joinGroup: vi.fn(async (_sub: string, code: string) =>
-    code === "zzzzzz" ? null : { code, name: "Crew", createdBy: "u1", createdAt: "x", members: [] },
+    code === "zzzzzz"
+      ? { group: null, reason: "unknown-group" as const }
+      : { group: { code, name: "Crew", createdBy: "u1", createdAt: "x", members: [] }, reason: null },
   ),
   leaveGroup: vi.fn(async () => true),
 }));
@@ -117,6 +122,12 @@ describe("sharer group routes", () => {
     expect(store.createGroup).toHaveBeenCalledWith("default", "Weekend crew");
   });
 
+  it("POST reports the per-user group cap", async () => {
+    store.createGroup.mockResolvedValueOnce({ group: null, reason: "group-limit" });
+    const res = await postGroups(json({ name: "Weekend crew" }));
+    expect(res.status).toBe(409);
+  });
+
   it("POST rejects an empty name or null body", async () => {
     expect((await postGroups(json({ name: "   " }))).status).toBe(400);
     expect((await postGroups(json(null))).status).toBe(400);
@@ -134,5 +145,15 @@ describe("sharer group routes", () => {
     expect((await joinGroup(new Request("http://x", { method: "POST" }), ctx("nope!"))).status).toBe(400);
     expect((await leaveGroup(new Request("http://x", { method: "DELETE" }), ctx("aB12cD"))).status).toBe(204);
     expect(store.leaveGroup).toHaveBeenCalledWith("default", "aB12cD");
+  });
+
+  it.each([
+    ["group-limit", "You can belong to at most 50 groups"],
+    ["member-limit", "This group already has 20 members"],
+  ] as const)("join reports the %s quota", async (reason, error) => {
+    store.joinGroup.mockResolvedValueOnce({ group: null, reason });
+    const response = await joinGroup(new Request("http://x", { method: "POST" }), ctx("aB12cD"));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error });
   });
 });

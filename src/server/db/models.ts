@@ -11,6 +11,7 @@ const userSchema = new Schema(
     tokenTrackingStartedAt: { type: Date, default: Date.now },
     chatDay: { type: String, default: null },
     chatMessages: { type: Number, default: 0, min: 0 },
+    sharerGroupRevision: { type: Number, default: 0, min: 0 },
   },
   { versionKey: false },
 );
@@ -148,6 +149,7 @@ const groupSchema = new Schema(
     name: { type: String, required: true },
     createdBy: { type: String, required: true },
     createdAt: { type: Date, default: Date.now },
+    membershipRevision: { type: Number, default: 0, min: 0 },
   },
   { versionKey: false },
 );

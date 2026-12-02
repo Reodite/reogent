@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 
-const { joinGroup } = vi.hoisted(() => ({ joinGroup: vi.fn(async () => null) }));
+const { joinGroup } = vi.hoisted(() => ({
+  joinGroup: vi.fn(async () => ({ group: null, reason: "unknown-group" as const })),
+}));
 vi.mock("@/src/server/auth", () => ({ requireUser: async () => ({ sub: "invitation-probe-user" }) }));
 vi.mock("@/src/server/sharer/store", () => ({ CODE_PATTERN: /^[a-zA-Z0-9]{6}$/, joinGroup }));
 
