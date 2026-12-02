@@ -40,19 +40,12 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
 
    The sample file is [`.env.example`](.env.example). For more details, see the [configuration reference](#configuration-reference).
 
-   For local MongoDB, set:
+   Run `npm run setup:mongo` to configure local MongoDB. It asks for separate root and app credentials and updates only Mongo settings in `.env`. The command initializes a new Mongo volume; it stops if a local Mongo volume already exists. Keep `.env` private. To use external MongoDB, set `MONGODB_URI` to a scoped account’s connection string and add `docker-compose.external.yml` to the Compose command.
 
-   ```dotenv
-   MONGO_ROOT_USERNAME=root
-   MONGO_ROOT_PASSWORD=<a unique secret>
-   ```
-
-   Generate the password with `openssl rand -hex 32`. Keep `.env` private. To use external MongoDB, set `MONGODB_URI` to a scoped account’s connection string and add `docker-compose.external.yml` to the Compose command.
-
-4. Start MongoDB and Meilisearch, then validate and index the campus data:
+4. Start Meilisearch, then validate and index the campus data:
 
    ```bash
-   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo meilisearch
+   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d meilisearch
    npm run validate:documents
    npm run ingest
    ```

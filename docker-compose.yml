@@ -15,8 +15,10 @@ services:
       - ./ubc-unified-data/data:/data:ro
     environment:
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
-      - MONGODB_APP_USERNAME=${MONGODB_APP_USERNAME:-${MONGO_ROOT_USERNAME:-root}}
-      - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:-${MONGO_ROOT_PASSWORD:-}}
+      - MONGODB_APP_USERNAME=${MONGODB_APP_USERNAME:-reodite_app}
+      - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:?Run npm run setup:mongo first}
+      - MONGO_ROOT_USERNAME=
+      - MONGO_ROOT_PASSWORD=
       - DATABASE_URL=
       - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
@@ -50,8 +52,10 @@ services:
       - ./ubc-unified-data/data:/data:ro
     environment:
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
-      - MONGODB_APP_USERNAME=${MONGODB_APP_USERNAME:-${MONGO_ROOT_USERNAME:-root}}
-      - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:-${MONGO_ROOT_PASSWORD:-}}
+      - MONGODB_APP_USERNAME=${MONGODB_APP_USERNAME:-reodite_app}
+      - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:?Run npm run setup:mongo first}
+      - MONGO_ROOT_USERNAME=
+      - MONGO_ROOT_PASSWORD=
       - DATABASE_URL=
       - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
@@ -77,7 +81,6 @@ services:
       - DATA_PATH=/data
 
   backup:
-    profiles: ["ops"]
     image: mongo:8
     depends_on:
       mongo:
@@ -86,7 +89,7 @@ services:
       - ./backups:/backups
     environment:
       MONGO_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
-      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
     command: sh -c 'mongodump --uri="mongodb://$${MONGO_ROOT_USERNAME}:$${MONGO_ROOT_PASSWORD}@mongo:27017/reodite?authSource=admin&replicaSet=rs0" --archive="/backups/reodite-$$(date -u +%Y%m%dT%H%M%SZ).archive" --gzip'
 
   mongo:
@@ -96,7 +99,8 @@ services:
       - "127.0.0.1:${MONGODB_PORT:-27017}:27017"
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Run npm run setup:mongo first}
+      MONGO_INITDB_DATABASE: reodite
     entrypoint: ["/bin/bash", "/usr/local/bin/mongo-entrypoint-with-keyfile"]
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--auth", "--keyFile", "/data/db/.keyfile"]
     volumes:
