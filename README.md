@@ -38,12 +38,19 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
    cp .env.example .env
    ```
 
-   Set the values in the [configuration reference](#configuration-reference). The sample file is [`.env.example`](.env.example).
+   Set `LLM_API_TYPE` and `LLM_API_KEY` for your provider. For local MongoDB, set:
 
-4. Start Postgres and Meilisearch, then validate and index the campus data:
+   ```dotenv
+   MONGO_ROOT_USERNAME=root
+   MONGO_ROOT_PASSWORD=<a unique secret>
+   ```
+
+   Generate the password with `openssl rand -hex 32`. Keep `.env` private. For shared or external MongoDB, set `USE_EXTERNAL_MONGODB=true` and use a scoped account in `MONGODB_URI`.
+
+4. Start MongoDB and Meilisearch, then validate and index the campus data:
 
    ```bash
-   docker compose up -d postgres meilisearch
+   docker compose up -d mongo meilisearch
    npm run validate:documents
    npm run ingest
    ```
@@ -58,71 +65,77 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
 
 ## Configuration reference
 
-Set these environment variables in `.env`. Keep secrets out of version control.
+Set values in `.env` and keep the file out of version control.
 
-| Variable                              | What it controls                                                                                                                                                              |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LLM_API_TYPE`                        | Provider: `openai`, `anthropic`, or `google`. Defaults to `openai`.                                                                                                           |
-| `LLM_MODEL`                           | Model name. Defaults to `llama3.1`, `claude-sonnet-4-20250514`, or `gemini-2.0-flash`, depending on provider.                                                                 |
-| `LLM_API_KEY`                         | Provider API key. Google accepts comma-separated keys and rotates between them.                                                                                               |
-| `LLM_BASE_URL`                        | Optional endpoint for OpenAI-compatible services or an Anthropic-compatible proxy.                                                                                            |
-| `USE_EXTERNAL_MONGODB`                | Defaults to `false`, which uses authenticated local Compose MongoDB. Set to `true` to use `MONGODB_URI`.                                                                      |
-| `MONGODB_URI`                         | External MongoDB connection URI when `USE_EXTERNAL_MONGODB=true`. Use an account scoped to the application database.                                                          |
-| `MONGO_ROOT_USERNAME`                 | Local Compose MongoDB username. Defaults to `root`; the private self-hosted Compose app and backup job use this account.                                                      |
-| `MONGO_ROOT_PASSWORD`                 | Required local Compose MongoDB password. Generate with `openssl rand -hex 32`; keep it private. For external MongoDB, configure `MONGODB_URI` with a scoped app user instead. |
-| `MONGODB_PORT`                        | Optional loopback host port for MongoDB in Compose. Defaults to `27017`.                                                                                                      |
-| `MEILI_URL`                           | Meilisearch address. The example uses `http://localhost:7700`; change this port with `MEILISEARCH_PORT`. Compose sets the container address.                                  |
-| `MEILISEARCH_PORT`                    | Optional loopback host port for Meilisearch in Compose. Defaults to `7700`; update `MEILI_URL` too when changing it for host-run commands.                                    |
-| `MEILI_MASTER_KEY`                    | Meilisearch admin key for ingestion. Generate a unique value with `openssl rand -hex 32`. Compose keeps it out of the app container.                                          |
-| `MEILI_API_KEY`                       | Read-only key used by the app in production. Local development falls back to `MEILI_MASTER_KEY`.                                                                              |
-| `MEILI_ENV`                           | Meilisearch environment for Compose. Defaults to `production`.                                                                                                                |
-| `MONGODB_MAX_POOL_SIZE`               | Maximum MongoDB connections per app process. Defaults to `10`.                                                                                                                |
-| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB server-selection timeout in milliseconds. Defaults to `10000`.                                                                                                        |
-| `DATA_PATH`                           | Campus data folder. Use `./ubc-unified-data/data` in this repository; the default is `./data`.                                                                                |
-| `JWT_SECRET`                          | Session-signing secret. Generate a unique value with `openssl rand -hex 32`; production requires at least 32 bytes.                                                           |
-| `AUTH_ENABLED`                        | Defaults to `true`. Set to `false` to bypass sign-in outside production; production always enforces auth.                                                                     |
-| `USE_OAUTH`                           | Defaults to Google sign-in. Set to `false` for username and password sign-in. Google credentials are listed under deployment.                                                 |
-| `GOOGLE_CLIENT_ID`                    | Google OAuth client ID.                                                                                                                                                       |
-| `GOOGLE_CLIENT_SECRET`                | Google OAuth client secret.                                                                                                                                                   |
-| `APP_URL`                             | Public app origin used to build the Google callback URL.                                                                                                                      |
-| `PORT`                                | Host port exposed by Docker Compose. Defaults to `3000`.                                                                                                                      |
-| `TRUSTED_CLIENT_IP_HEADER`            | Header set by a trusted reverse proxy for rate limiting. Configure only if the proxy overwrites it with one client IP and blocks direct app access.                           |
-| `RATE_LIMIT_PREREQ`                   | Requests per minute allowed for prerequisite lookups. Defaults to `10`.                                                                                                       |
+### Required settings
 
-`NEXT_PUBLIC_REOGENT_VERSION` comes from `package.json`; do not set it yourself.
+| Variable               | Required for                            | Value or guidance                                                                           |
+| ---------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `LLM_API_TYPE`         | Local and deployed app                  | `openai`, `anthropic`, or `google`                                                          |
+| `LLM_API_KEY`          | Local and deployed app                  | API key for the selected provider                                                           |
+| `MEILI_MASTER_KEY`     | Local Compose and ingestion             | Generate with `openssl rand -hex 32`                                                        |
+| `MONGO_ROOT_PASSWORD`  | Local Compose MongoDB                   | Generate with `openssl rand -hex 32`                                                        |
+| `MONGODB_APP_PASSWORD` | Host-run local app with Compose MongoDB | Set to the same value as `MONGO_ROOT_PASSWORD`; Compose sets this inside its app containers |
+| `JWT_SECRET`           | Authenticated deployments               | Generate with `openssl rand -hex 32`; production requires 32 bytes or more                  |
+| `MEILI_API_KEY`        | Production app search                   | Read-only Meilisearch key                                                                   |
+| `GOOGLE_CLIENT_ID`     | Google OAuth                            | Required when `USE_OAUTH=true`                                                              |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth                            | Required when `USE_OAUTH=true`                                                              |
+| `APP_URL`              | Google OAuth                            | Public app origin used for the callback URL                                                 |
 
-The framework sets `NODE_ENV` and `NEXT_RUNTIME`.
+For local development without OAuth, set `AUTH_ENABLED=false`. Production always enforces authentication. For password sign-in, set `USE_OAUTH=false`.
+
+### Optional settings
+
+| Variable                              | Purpose                                                      | Default or guidance                                                         |
+| ------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `LLM_MODEL`                           | Model name                                                   | Provider default; `.env.example` uses `llama3.1`                            |
+| `LLM_BASE_URL`                        | Custom LLM endpoint                                          | Provider default                                                            |
+| `USE_EXTERNAL_MONGODB`                | Use external MongoDB instead of local Compose MongoDB        | `false`                                                                     |
+| `MONGODB_URI`                         | External MongoDB connection URI                              | Required when `USE_EXTERNAL_MONGODB=true`; use a scoped account             |
+| `MONGO_ROOT_USERNAME`                 | Local Compose MongoDB username                               | `root`                                                                      |
+| `MONGODB_PORT`                        | Local MongoDB host port                                      | `27017`                                                                     |
+| `MEILI_URL`                           | Meilisearch address                                          | `http://localhost:7700` for host commands; Compose uses its service address |
+| `MEILISEARCH_PORT`                    | Local Meilisearch host port                                  | `7700`                                                                      |
+| `MEILI_ENV`                           | Meilisearch environment                                      | `production`                                                                |
+| `MONGODB_MAX_POOL_SIZE`               | MongoDB connections per app process                          | `10`                                                                        |
+| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB server-selection timeout                             | `10000` ms                                                                  |
+| `DATA_PATH`                           | Campus data directory                                        | `./ubc-unified-data/data`                                                   |
+| `AUTH_ENABLED`                        | Enable or disable sign-in                                    | `true`; production always enables auth                                      |
+| `USE_OAUTH`                           | Choose Google OAuth or password sign-in                      | `true`                                                                      |
+| `PORT`                                | App host port in Compose                                     | `3000`                                                                      |
+| `TRUSTED_CLIENT_IP_HEADER`            | Proxy header used for client IP rate limits                  | Empty; only set when the proxy overwrites it and blocks direct app access   |
+| `RATE_LIMIT_PREREQ`                   | Requests per minute for course-index and prerequisite routes | `10`                                                                        |
+| `CHAT_MAX_CONCURRENT`                 | Concurrent chat requests per app process                     | `8`                                                                         |
+| `CHAT_TIMEOUT_MS`                     | Chat request timeout                                         | `180000` ms                                                                 |
+| `TITLE_MAX_CONCURRENT`                | Concurrent title-generation requests per app process         | `2`                                                                         |
+| `TITLE_TIMEOUT_MS`                    | Title-generation timeout                                     | `15000` ms                                                                  |
+| `INGEST_BATCH_BYTES`                  | Target size of each Meilisearch ingestion batch              | `8388608` bytes                                                             |
+| `INGEST_MAX_REQUEST_BYTES`            | Maximum Meilisearch ingestion request size                   | `100000000` bytes                                                           |
+| `MONGODB_APP_USERNAME`                | MongoDB user passed to Compose app and backup services       | Compose derives it from `MONGO_ROOT_USERNAME`                               |
+
+`NEXT_PUBLIC_REOGENT_VERSION` comes from `package.json`. Next.js sets `NODE_ENV` and `NEXT_RUNTIME`; don’t set these yourself.
 
 ## Run the app in Docker
 
-The Compose development profile runs Node.js in a container and connects to MongoDB and Meilisearch by service name. On first startup with an empty data volume, MongoDB creates the root account from `.env`. For a private self-hosted instance, the app and backup job use that account for a simpler setup, so an app compromise has database-admin privileges. For externally managed or shared MongoDB, use `USE_EXTERNAL_MONGODB=true` with a least-privilege account in `MONGODB_URI`.
+Compose connects to its `mongo` service by name. The app and backup use the local Mongo root account, so use this setup only for private self-hosting. Use a scoped `MONGODB_URI` for shared or external MongoDB.
 
 If your LLM runs outside Docker, set `LLM_BASE_URL` to an address reachable from the app container. Inside the container, `localhost` refers to the container itself.
 
-Configure the local MongoDB credentials in `.env` before starting the Compose development profile:
+The app is available at [http://localhost:3000](http://localhost:3000) after startup.
 
-```bash
-docker compose --profile dev up
-```
-
-The app is available at [http://localhost:3000](http://localhost:3000).
-
-MongoDB runs with authentication enabled. Keep the root password private. The official Mongo image creates the root account only when `mongodata` is empty.
-
-For an existing unauthenticated `mongodata` volume, create the root user with `mongosh` while the current Mongo service is running without authentication. Then stop Mongo, set `MONGO_ROOT_PASSWORD` in `.env`, and restart with the authenticated Compose configuration. Existing volumes do not run the image's first-start user creation again. Do not delete the volume to apply credentials; that would erase the database.
+MongoDB creates the root account when it first initializes an empty `mongodata` volume. Existing unauthenticated volumes need a root user created with `mongosh` before you enable auth. Don’t delete the volume; that erases the database.
 
 ## Deploying
 
 Set these values in `.env` before deployment:
 
-| Variable                   | Required value              | Notes                                                                                   |
-| -------------------------- | --------------------------- | --------------------------------------------------------------------------------------- |
-| `GOOGLE_CLIENT_ID`         | OAuth client ID.            | Required for Google sign-in.                                                            |
-| `GOOGLE_CLIENT_SECRET`     | OAuth client secret.        | Required for Google sign-in.                                                            |
-| `APP_URL`                  | Public HTTPS origin.        | Register `/api/auth/google/callback` for this origin in Google Cloud Console.           |
-| `MEILI_API_KEY`            | Read-only Meilisearch key.  | Create after Meilisearch starts. Production requires this key.                          |
-| `MONGO_ROOT_PASSWORD`      | Mongo secret.               | Required for local Compose. The app uses root only for private self-hosted deployments. |
-| `TRUSTED_CLIENT_IP_HEADER` | Proxy header name, if used. | Use only if the proxy overwrites it with one client IP and blocks direct app access.    |
+| Variable                   | Required value              | Notes                                                                                |
+| -------------------------- | --------------------------- | ------------------------------------------------------------------------------------ |
+| `GOOGLE_CLIENT_ID`         | OAuth client ID.            | Required for Google sign-in.                                                         |
+| `GOOGLE_CLIENT_SECRET`     | OAuth client secret.        | Required for Google sign-in.                                                         |
+| `APP_URL`                  | Public HTTPS origin.        | Register `/api/auth/google/callback` for this origin in Google Cloud Console.        |
+| `MEILI_API_KEY`            | Read-only Meilisearch key.  | Create after Meilisearch starts. Production requires this key.                       |
+| `TRUSTED_CLIENT_IP_HEADER` | Proxy header name, if used. | Use only if the proxy overwrites it with one client IP and blocks direct app access. |
 
 1. Start MongoDB and Meilisearch. Keep the app stopped:
 
