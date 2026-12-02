@@ -3,7 +3,7 @@ import { connectDatabase } from "../db";
 import { SharerGroup, SharerGroupMember, SharerPerson as SharerPersonModel, User } from "../db/models";
 
 const CODE_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-const CODE_LENGTH = 6;
+const CODE_LENGTH = 8;
 const CODE_ATTEMPTS = 8;
 const MEMBERSHIP_ATTEMPTS = 5;
 export const MAX_GROUPS_PER_USER = 50;
@@ -111,7 +111,7 @@ function isGroupCodeDuplicate(error: unknown, code: string): boolean {
 }
 
 /** Validates code shape before it hits the DB, keeping queries cheap. */
-export const CODE_PATTERN = /^[0-9A-Za-z]{6}$/;
+export const CODE_PATTERN = /^[0-9A-Za-z]{8}$/;
 
 /** Groups the caller belongs to, newest first. */
 export async function listGroups(userId: string): Promise<GroupSummary[]> {

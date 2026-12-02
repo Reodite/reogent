@@ -12,11 +12,11 @@ const store = vi.hoisted(() => ({
     updatedAt: "2026-01-01T00:00:00.000Z",
   })),
   listGroups: vi.fn(async () => [
-    { code: "aB12cD", name: "Crew", memberCount: 2, updatedAt: "2026-01-01T00:00:00.000Z" },
+    { code: "aB12cD34", name: "Crew", memberCount: 2, updatedAt: "2026-01-01T00:00:00.000Z" },
   ]),
   createGroup: vi.fn(async (_sub: string, name: string) => ({
     group: {
-      code: "aB12cD",
+      code: "aB12cD34",
       name,
       createdBy: "u1",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -32,13 +32,13 @@ const store = vi.hoisted(() => ({
     members: [],
   })),
   joinGroup: vi.fn(async (_sub: string, code: string) =>
-    code === "zzzzzz"
+    code === "zzzzzzzz"
       ? { group: null, reason: "unknown-group" as const }
       : { group: { code, name: "Crew", createdBy: "u1", createdAt: "x", members: [] }, reason: null },
   ),
   leaveGroup: vi.fn(async () => true),
 }));
-vi.mock("@/src/server/sharer/store", () => ({ ...store, CODE_PATTERN: /^[0-9A-Za-z]{6}$/ }));
+vi.mock("@/src/server/sharer/store", () => ({ ...store, CODE_PATTERN: /^[0-9A-Za-z]{8}$/ }));
 
 const { GET: getSchedule, PUT: putSchedule } = await import("./schedule/route");
 const { GET: getGroups, POST: postGroups } = await import("./groups/route");
@@ -113,7 +113,7 @@ describe("sharer schedule routes", () => {
 describe("sharer group routes", () => {
   it("GET lists the caller's groups", async () => {
     const res = await getGroups(new Request("http://x"));
-    expect((await res.json()).groups[0].code).toBe("aB12cD");
+    expect((await res.json()).groups[0].code).toBe("aB12cD34");
   });
 
   it("POST creates a group with the given name", async () => {
@@ -134,17 +134,17 @@ describe("sharer group routes", () => {
   });
 
   it("reads an existing membership without joining again", async () => {
-    expect((await readGroup(new Request("http://x"), ctx("aB12cD"))).status).toBe(200);
-    expect(store.getGroupForMember).toHaveBeenCalledWith("default", "aB12cD");
+    expect((await readGroup(new Request("http://x"), ctx("aB12cD34"))).status).toBe(200);
+    expect(store.getGroupForMember).toHaveBeenCalledWith("default", "aB12cD34");
     expect(store.joinGroup).not.toHaveBeenCalled();
   });
 
   it("join and leave hit the store with the caller's id", async () => {
-    expect((await joinGroup(new Request("http://x", { method: "POST" }), ctx("aB12cD"))).status).toBe(200);
-    expect(store.joinGroup).toHaveBeenCalledWith("default", "aB12cD");
+    expect((await joinGroup(new Request("http://x", { method: "POST" }), ctx("aB12cD34"))).status).toBe(200);
+    expect(store.joinGroup).toHaveBeenCalledWith("default", "aB12cD34");
     expect((await joinGroup(new Request("http://x", { method: "POST" }), ctx("nope!"))).status).toBe(400);
-    expect((await leaveGroup(new Request("http://x", { method: "DELETE" }), ctx("aB12cD"))).status).toBe(204);
-    expect(store.leaveGroup).toHaveBeenCalledWith("default", "aB12cD");
+    expect((await leaveGroup(new Request("http://x", { method: "DELETE" }), ctx("aB12cD34"))).status).toBe(204);
+    expect(store.leaveGroup).toHaveBeenCalledWith("default", "aB12cD34");
   });
 
   it.each([
@@ -152,8 +152,12 @@ describe("sharer group routes", () => {
     ["member-limit", "This group already has 20 members"],
   ] as const)("join reports the %s quota", async (reason, error) => {
     store.joinGroup.mockResolvedValueOnce({ group: null, reason });
-    const response = await joinGroup(new Request("http://x", { method: "POST" }), ctx("aB12cD"));
+    const response = await joinGroup(new Request("http://x", { method: "POST" }), ctx("aB12cD34"));
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error });
+  });
+
+  it("rejects six-character legacy codes", async () => {
+    expect((await readGroup(new Request("http://x"), ctx("aB12cD"))).status).toBe(400);
   });
 });

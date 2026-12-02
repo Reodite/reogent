@@ -100,9 +100,11 @@ describe("group creation", () => {
     mocks.memberCountDocuments.mockReturnValue({ session: () => 0 });
     mocks.groupCreate.mockResolvedValue([]);
     mocks.memberCreate.mockResolvedValue([]);
-    mocks.groupFindById.mockReturnValue(lean({ _id: "aB12cD", name: "Crew", createdBy: "u1", createdAt: new Date() }));
+    mocks.groupFindById.mockReturnValue(
+      lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date() }),
+    );
     mocks.memberFind.mockReturnValue({
-      sort: () => lean([{ groupCode: "aB12cD", userId: "u1", joinedAt: new Date() }]),
+      sort: () => lean([{ groupCode: "aB12cD34", userId: "u1", joinedAt: new Date() }]),
     });
     mocks.userFind.mockReturnValue({ select: () => lean([{ _id: "u1", username: "ada" }]) });
     mocks.peopleFind.mockReturnValue(lean([]));
@@ -113,6 +115,7 @@ describe("group creation", () => {
     expect(group.reason).toBeNull();
     const code = mocks.groupCreate.mock.calls[0]?.[0][0]._id;
     expect(code).toMatch(CODE_PATTERN);
+    expect(code).toHaveLength(8);
     expect(mocks.groupCreate).toHaveBeenCalledWith([{ _id: code, name: "Crew", createdBy: "u1" }], {
       ordered: true,
       session: mongoSession,
@@ -157,14 +160,14 @@ describe("group reads", () => {
   it("returns null for an unknown group without loading members", async () => {
     mocks.groupFindById.mockReturnValue(lean(null));
 
-    await expect(getGroup("zzzzzz")).resolves.toBeNull();
+    await expect(getGroup("zzzzzzzz")).resolves.toBeNull();
     expect(mocks.memberFind).not.toHaveBeenCalled();
     expect(mocks.connectDatabase).toHaveBeenCalledOnce();
   });
 
   it("uses uploaded people and falls back to member usernames", async () => {
     mocks.groupFindById.mockReturnValue(
-      lean({ _id: "aB12cD", name: "Crew", createdBy: "u1", createdAt: new Date("2026-01-01") }),
+      lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date("2026-01-01") }),
     );
     mocks.memberFind.mockReturnValue({
       sort: () =>
@@ -182,7 +185,7 @@ describe("group reads", () => {
     });
     mocks.peopleFind.mockReturnValue(lean([{ _id: "u1", person: { id: "u1", handle: "Ada", updatedAt: "x" } }]));
 
-    await expect(getGroup("aB12cD")).resolves.toMatchObject({
+    await expect(getGroup("aB12cD34")).resolves.toMatchObject({
       members: [
         { id: "u1", handle: "Ada" },
         { id: "u2", handle: "grace", schedule: null },
@@ -192,7 +195,7 @@ describe("group reads", () => {
 
   it("checks membership before reading private group detail", async () => {
     mocks.memberExists.mockResolvedValueOnce(null);
-    await expect(getGroupForMember("u2", "aB12cD")).resolves.toBeNull();
+    await expect(getGroupForMember("u2", "aB12cD34")).resolves.toBeNull();
     expect(mocks.groupFindById).not.toHaveBeenCalled();
   });
 });
@@ -201,7 +204,7 @@ describe("group membership", () => {
   it("does not join an unknown group", async () => {
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 0 });
 
-    await expect(joinGroup("u1", "zzzzzz")).resolves.toEqual({ group: null, reason: "unknown-group" });
+    await expect(joinGroup("u1", "zzzzzzzz")).resolves.toEqual({ group: null, reason: "unknown-group" });
     expect(mocks.memberCreate).not.toHaveBeenCalled();
   });
 
@@ -211,16 +214,18 @@ describe("group membership", () => {
     mocks.memberExists.mockReturnValue({ session: () => lean(null) });
     mocks.memberCountDocuments.mockReturnValue({ session: () => 1 });
     mocks.memberCreate.mockResolvedValue([]);
-    mocks.groupFindById.mockReturnValue(lean({ _id: "aB12cD", name: "Crew", createdBy: "u1", createdAt: new Date() }));
+    mocks.groupFindById.mockReturnValue(
+      lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date() }),
+    );
     mocks.memberFind.mockReturnValue({ sort: () => lean([]) });
     mocks.userFind.mockReturnValue({ select: () => lean([]) });
     mocks.peopleFind.mockReturnValue(lean([]));
 
-    await expect(joinGroup("u1", "aB12cD")).resolves.toMatchObject({
-      group: { code: "aB12cD" },
+    await expect(joinGroup("u1", "aB12cD34")).resolves.toMatchObject({
+      group: { code: "aB12cD34" },
       reason: null,
     });
-    expect(mocks.memberCreate).toHaveBeenCalledWith([{ groupCode: "aB12cD", userId: "u1" }], {
+    expect(mocks.memberCreate).toHaveBeenCalledWith([{ groupCode: "aB12cD34", userId: "u1" }], {
       ordered: true,
       session: mongoSession,
     });
@@ -229,13 +234,15 @@ describe("group membership", () => {
   it("allows an existing member to rejoin at the user and member caps", async () => {
     mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
-    mocks.memberExists.mockReturnValue({ session: () => lean({ groupCode: "aB12cD", userId: "u1" }) });
-    mocks.groupFindById.mockReturnValue(lean({ _id: "aB12cD", name: "Crew", createdBy: "u1", createdAt: new Date() }));
+    mocks.memberExists.mockReturnValue({ session: () => lean({ groupCode: "aB12cD34", userId: "u1" }) });
+    mocks.groupFindById.mockReturnValue(
+      lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date() }),
+    );
     mocks.memberFind.mockReturnValue({ sort: () => lean([]) });
     mocks.userFind.mockReturnValue({ select: () => lean([]) });
     mocks.peopleFind.mockReturnValue(lean([]));
 
-    await expect(joinGroup("u1", "aB12cD")).resolves.toMatchObject({ group: { code: "aB12cD" }, reason: null });
+    await expect(joinGroup("u1", "aB12cD34")).resolves.toMatchObject({ group: { code: "aB12cD34" }, reason: null });
     expect(mocks.memberCountDocuments).not.toHaveBeenCalled();
     expect(mocks.memberCreate).not.toHaveBeenCalled();
   });
@@ -246,7 +253,7 @@ describe("group membership", () => {
     mocks.memberExists.mockReturnValue({ session: () => lean(null) });
     mocks.memberCountDocuments.mockReturnValueOnce({ session: () => MAX_GROUPS_PER_USER });
 
-    await expect(joinGroup("u1", "aB12cD")).resolves.toEqual({ group: null, reason: "group-limit" });
+    await expect(joinGroup("u1", "aB12cD34")).resolves.toEqual({ group: null, reason: "group-limit" });
     expect(mocks.memberCreate).not.toHaveBeenCalled();
   });
 
@@ -258,7 +265,7 @@ describe("group membership", () => {
       .mockReturnValueOnce({ session: () => 2 })
       .mockReturnValueOnce({ session: () => MAX_GROUP_MEMBERS });
 
-    await expect(joinGroup("u1", "aB12cD")).resolves.toEqual({ group: null, reason: "member-limit" });
+    await expect(joinGroup("u1", "aB12cD34")).resolves.toEqual({ group: null, reason: "member-limit" });
     expect(mocks.memberCreate).not.toHaveBeenCalled();
   });
 
@@ -270,16 +277,21 @@ describe("group membership", () => {
       return { session: () => lean(null) };
     });
     mocks.memberCreate
-      .mockRejectedValueOnce({ code: 11000, keyValue: { groupCode: "aB12cD", userId: "u1" } })
+      .mockRejectedValueOnce({ code: 11000, keyValue: { groupCode: "aB12cD34", userId: "u1" } })
       .mockResolvedValueOnce([]);
     mocks.memberCountDocuments.mockReturnValue({ session: () => 1 });
-    mocks.groupExists.mockResolvedValue({ _id: "aB12cD" });
-    mocks.groupFindById.mockReturnValue(lean({ _id: "aB12cD", name: "Crew", createdBy: "u1", createdAt: new Date() }));
+    mocks.groupExists.mockResolvedValue({ _id: "aB12cD34" });
+    mocks.groupFindById.mockReturnValue(
+      lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date() }),
+    );
     mocks.memberFind.mockReturnValue({ sort: () => lean([]) });
     mocks.userFind.mockReturnValue({ select: () => lean([]) });
     mocks.peopleFind.mockReturnValue(lean([]));
 
-    await expect(joinGroup("u1", "aB12cD")).resolves.toMatchObject({ group: { code: "aB12cD" }, reason: null });
+    await expect(joinGroup("u1", "aB12cD34")).resolves.toMatchObject({
+      group: { code: "aB12cD34" },
+      reason: null,
+    });
     expect(mocks.memberCreate).toHaveBeenCalledTimes(2);
   });
 
@@ -289,7 +301,7 @@ describe("group membership", () => {
     const conflict = { code: 11000, keyValue: { _id: "unrelated" } };
     mocks.memberCreate.mockRejectedValueOnce(conflict);
 
-    await expect(joinGroup("u1", "aB12cD")).rejects.toBe(conflict);
+    await expect(joinGroup("u1", "aB12cD34")).rejects.toBe(conflict);
   });
 
   it("reports whether membership was removed", async () => {
@@ -297,9 +309,9 @@ describe("group membership", () => {
     mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
 
-    await expect(leaveGroup("u1", "aB12cD")).resolves.toBe(false);
+    await expect(leaveGroup("u1", "aB12cD34")).resolves.toBe(false);
     expect(mocks.memberDeleteOne).toHaveBeenCalledWith(
-      { groupCode: "aB12cD", userId: "u1" },
+      { groupCode: "aB12cD34", userId: "u1" },
       { session: mongoSession },
     );
   });
@@ -309,21 +321,21 @@ describe("group membership", () => {
     mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
 
-    await expect(leaveGroup("u1", "aB12cD")).resolves.toBe(true);
+    await expect(leaveGroup("u1", "aB12cD34")).resolves.toBe(true);
     expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
   });
 });
 
 describe("group lists", () => {
   it("limits results to the caller's memberships", async () => {
-    mocks.memberFind.mockReturnValue({ sort: () => lean([{ groupCode: "aB12cD" }]) });
+    mocks.memberFind.mockReturnValue({ sort: () => lean([{ groupCode: "aB12cD34" }]) });
     mocks.groupFind.mockReturnValue({
-      sort: () => lean([{ _id: "aB12cD", name: "Crew", createdAt: new Date("2026-01-01") }]),
+      sort: () => lean([{ _id: "aB12cD34", name: "Crew", createdAt: new Date("2026-01-01") }]),
     });
-    mocks.memberAggregate.mockResolvedValue([{ _id: "aB12cD", count: 3 }]);
+    mocks.memberAggregate.mockResolvedValue([{ _id: "aB12cD34", count: 3 }]);
 
     await expect(listGroups("u1")).resolves.toEqual([
-      { code: "aB12cD", name: "Crew", memberCount: 3, updatedAt: "2026-01-01T00:00:00.000Z" },
+      { code: "aB12cD34", name: "Crew", memberCount: 3, updatedAt: "2026-01-01T00:00:00.000Z" },
     ]);
     expect(mocks.memberFind).toHaveBeenCalledWith({ userId: "u1" });
   });
