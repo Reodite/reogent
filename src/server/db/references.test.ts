@@ -11,7 +11,7 @@ describe("user references", () => {
   it("accepts an existing user", async () => {
     exists.mockResolvedValue({ _id: "u1" });
     await expect(requireUserReference("u1")).resolves.toBeUndefined();
-    expect(exists).toHaveBeenCalledExactlyOnceWith({ _id: "u1" });
+    expect(exists).toHaveBeenCalledExactlyOnceWith({ _id: "u1", deletionPending: { $ne: true } });
   });
 
   it("rejects empty and missing user references", async () => {

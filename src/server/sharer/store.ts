@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { sharerPersonDataSchema } from "@/src/shared/user-data-schemas";
 import { connectDatabase } from "../db";
 import { SharerGroup, SharerGroupMember, SharerPerson as SharerPersonModel, User } from "../db/models";
-import { requireUserReference, validateUserId } from "../db/references";
+import { lockUserForWrite, validateUserId } from "../db/references";
 
 const CODE_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const CODE_LENGTH = 8;
@@ -51,7 +51,11 @@ async function claimUserGroupChange(
   userId: string,
   session: Awaited<ReturnType<typeof User.startSession>>,
 ): Promise<boolean> {
-  const result = await User.updateOne({ _id: userId }, { $currentDate: { sharerGroupUpdatedAt: true } }, { session });
+  const result = await User.updateOne(
+    { _id: userId, deletionPending: { $ne: true } },
+    { $currentDate: { sharerGroupUpdatedAt: true } },
+    { session },
+  );
   return result.matchedCount > 0;
 }
 
@@ -89,7 +93,6 @@ export async function savePerson(userId: string, body: { handle: string; avatar:
   validateUserId(userId);
   const parsed = sharerPersonDataSchema.parse(body);
   await connectDatabase();
-  await requireUserReference(userId);
   const person: SharerPerson = {
     id: userId,
     handle: parsed.handle,
@@ -97,11 +100,19 @@ export async function savePerson(userId: string, body: { handle: string; avatar:
     schedule: parsed.schedule,
     updatedAt: new Date().toISOString(),
   };
-  await SharerPersonModel.findOneAndUpdate(
-    { _id: userId },
-    { $set: { person, updatedAt: new Date(person.updatedAt) } },
-    { upsert: true, runValidators: true },
-  );
+  const session = await User.startSession();
+  try {
+    await session.withTransaction(async () => {
+      await lockUserForWrite(userId, session);
+      await SharerPersonModel.findOneAndUpdate(
+        { _id: userId },
+        { $set: { person, updatedAt: new Date(person.updatedAt) } },
+        { upsert: true, runValidators: true, session },
+      );
+    });
+  } finally {
+    await session.endSession();
+  }
   return person;
 }
 

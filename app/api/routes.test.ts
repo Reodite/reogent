@@ -8,6 +8,10 @@ vi.mock("jose", () => ({
   SignJWT: vi.fn(),
 }));
 
+const userExists = vi.fn();
+vi.mock("@/src/server/db", () => ({ connectDatabase: vi.fn() }));
+vi.mock("@/src/server/db/models", () => ({ User: { exists: (...args: unknown[]) => userExists(...args) } }));
+
 vi.mock("@/src/server/sessions/store", () => ({
   listSessions: vi.fn(async () => [{ session_id: "s1", title: "t", updatedAt: "2026-08-06T00:00:00Z" }]),
   getSessionMessages: vi.fn(async (_sub: string, id: string) =>
@@ -53,6 +57,7 @@ const req = (init: RequestInit & { auth?: boolean } = {}) =>
 
 beforeEach(() => {
   verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  userExists.mockReset().mockResolvedValue({ _id: "u1" });
   converse.mockReset();
   streamAgent.mockReset();
 });

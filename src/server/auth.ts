@@ -1,4 +1,6 @@
 import * as jose from "jose";
+import { connectDatabase } from "./db";
+import { User } from "./db/models";
 
 interface AuthedUser {
   sub: string;
@@ -86,6 +88,18 @@ export async function readSession(request: Request): Promise<AuthedUser | null> 
  */
 export async function requireUser(request: Request): Promise<AuthedUser | Response> {
   if (authBypassed()) return LOCAL_USER;
+  const user = await readSession(request);
+  if (!user) return unauthorized("Not signed in");
+  if (request.headers.get("x-reodite-user") !== user.sub) return unauthorized("Session changed. Reload the page.");
+  await connectDatabase();
+  if (!(await User.exists({ _id: user.sub, deletionPending: { $ne: true } }))) {
+    return unauthorized("Account is unavailable. Sign in again.");
+  }
+  return user;
+}
+
+export async function requireDeletionUser(request: Request): Promise<AuthedUser | Response> {
+  if (authBypassed()) return unauthorized("Account deletion is unavailable in guest mode.");
   const user = await readSession(request);
   if (!user) return unauthorized("Not signed in");
   if (request.headers.get("x-reodite-user") !== user.sub) return unauthorized("Session changed. Reload the page.");

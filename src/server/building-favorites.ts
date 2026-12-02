@@ -1,6 +1,6 @@
 import { connectDatabase } from "./db";
-import { BuildingFavorite } from "./db/models";
-import { requireUserReference, validateUserId } from "./db/references";
+import { BuildingFavorite, User } from "./db/models";
+import { lockUserForWrite, validateUserId } from "./db/references";
 
 export async function listBuildingFavorites(userId: string): Promise<string[]> {
   await connectDatabase();
@@ -20,19 +20,34 @@ export async function setBuildingFavorite(userId: string, buildingCode: string, 
   }
   if (typeof saved !== "boolean") throw new Error("Invalid favorite state");
   await connectDatabase();
-  await requireUserReference(userId);
   if (saved) {
     try {
-      await BuildingFavorite.updateOne(
-        { userId, buildingCode },
-        { $setOnInsert: { createdAt: new Date() } },
-        { upsert: true },
-      );
+      const session = await User.startSession();
+      try {
+        await session.withTransaction(async () => {
+          await lockUserForWrite(userId, session);
+          await BuildingFavorite.updateOne(
+            { userId, buildingCode },
+            { $setOnInsert: { createdAt: new Date() } },
+            { upsert: true, session },
+          );
+        });
+      } finally {
+        await session.endSession();
+      }
     } catch (error) {
       if (!isFavoriteDuplicate(error, userId, buildingCode)) throw error;
     }
   } else {
-    await BuildingFavorite.deleteOne({ userId, buildingCode });
+    const session = await User.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await lockUserForWrite(userId, session);
+        await BuildingFavorite.deleteOne({ userId, buildingCode }, { session });
+      });
+    } finally {
+      await session.endSession();
+    }
   }
   return readBuildingFavorites(userId);
 }

@@ -2,20 +2,31 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
-  userExists: vi.fn(),
+  userStartSession: vi.fn(),
+  userFindOneAndUpdate: vi.fn(),
   find: vi.fn(),
   updateOne: vi.fn(),
   deleteOne: vi.fn(),
 }));
+const mongoSession = {
+  withTransaction: vi.fn(async (callback: () => Promise<void>) => callback()),
+  endSession: vi.fn(),
+};
 vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
-vi.mock("./db/models", () => ({ User: { exists: mocks.userExists }, BuildingFavorite: mocks }));
+vi.mock("./db/models", () => ({
+  User: { startSession: mocks.userStartSession, findOneAndUpdate: mocks.userFindOneAndUpdate },
+  BuildingFavorite: mocks,
+}));
 
 const { listBuildingFavorites, setBuildingFavorite } = await import("./building-favorites");
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.connectDatabase.mockResolvedValue(undefined);
-  mocks.userExists.mockResolvedValue({ _id: "u1" });
+  mocks.userStartSession.mockResolvedValue(mongoSession);
+  mocks.userFindOneAndUpdate.mockResolvedValue({ _id: "u1" });
+  mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
+  mongoSession.endSession.mockReset().mockResolvedValue(undefined);
 });
 
 describe("building favorites", () => {
@@ -37,7 +48,7 @@ describe("building favorites", () => {
     expect(mocks.updateOne).toHaveBeenCalledWith(
       { userId: "u1", buildingCode: "IBLC" },
       { $setOnInsert: { createdAt: expect.any(Date) } },
-      { upsert: true },
+      { upsert: true, session: mongoSession },
     );
     expect(mocks.connectDatabase).toHaveBeenCalledOnce();
   });
@@ -47,7 +58,7 @@ describe("building favorites", () => {
     mocks.find.mockReturnValue({ sort: () => ({ lean: async () => [] }) });
 
     await expect(setBuildingFavorite("u2", "CHEM", false)).resolves.toEqual([]);
-    expect(mocks.deleteOne).toHaveBeenCalledWith({ userId: "u2", buildingCode: "CHEM" });
+    expect(mocks.deleteOne).toHaveBeenCalledWith({ userId: "u2", buildingCode: "CHEM" }, { session: mongoSession });
   });
 
   it("ignores an exact duplicate favorite but propagates unrelated unique conflicts", async () => {
@@ -73,7 +84,7 @@ describe("building favorites", () => {
   });
 
   it("rejects a missing user reference before writing", async () => {
-    mocks.userExists.mockResolvedValue(null);
+    mocks.userFindOneAndUpdate.mockResolvedValue(null);
     await expect(setBuildingFavorite("missing", "CHEM", true)).rejects.toThrow("User reference does not exist");
     expect(mocks.updateOne).not.toHaveBeenCalled();
   });

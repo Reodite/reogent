@@ -8,6 +8,10 @@ vi.mock("jose", () => ({
   SignJWT: vi.fn(),
 }));
 
+const userExists = vi.fn();
+vi.mock("@/src/server/db", () => ({ connectDatabase: vi.fn() }));
+vi.mock("@/src/server/db/models", () => ({ User: { exists: (...args: unknown[]) => userExists(...args) } }));
+
 const castVote = vi.fn();
 vi.mock("@/src/server/pulse/store", () => ({ castVote: (...args: unknown[]) => castVote(...args) }));
 
@@ -28,6 +32,7 @@ const req = (body: unknown, opts: { auth?: boolean; contentType?: string } = {})
 
 beforeEach(() => {
   verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  userExists.mockReset().mockResolvedValue({ _id: "u1" });
   castVote.mockReset();
 });
 

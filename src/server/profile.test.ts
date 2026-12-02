@@ -3,18 +3,29 @@ import { getProfile, saveProfile } from "./profile";
 
 const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
-  userExists: vi.fn(),
+  userStartSession: vi.fn(),
+  userFindOneAndUpdate: vi.fn(),
   findById: vi.fn(),
   findOneAndUpdate: vi.fn(),
 }));
+const mongoSession = {
+  withTransaction: vi.fn(async (callback: () => Promise<void>) => callback()),
+  endSession: vi.fn(),
+};
 vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
-vi.mock("./db/models", () => ({ User: { exists: mocks.userExists }, UserProfile: mocks }));
+vi.mock("./db/models", () => ({
+  User: { startSession: mocks.userStartSession, findOneAndUpdate: mocks.userFindOneAndUpdate },
+  UserProfile: { findById: mocks.findById, findOneAndUpdate: mocks.findOneAndUpdate },
+}));
 
 beforeEach(() => {
   mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
-  mocks.userExists.mockReset().mockResolvedValue({ _id: "u1" });
+  mocks.userStartSession.mockReset().mockResolvedValue(mongoSession);
+  mocks.userFindOneAndUpdate.mockReset().mockResolvedValue({ _id: "u1" });
   mocks.findById.mockReset();
   mocks.findOneAndUpdate.mockReset().mockResolvedValue(undefined);
+  mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
+  mongoSession.endSession.mockReset().mockResolvedValue(undefined);
 });
 
 describe("profile persistence", () => {
@@ -48,7 +59,7 @@ describe("profile persistence", () => {
     expect(mocks.findOneAndUpdate).toHaveBeenCalledWith(
       { _id: "u1" },
       { $set: { data: profile, updatedAt: expect.any(Date) } },
-      { upsert: true, runValidators: true },
+      { upsert: true, runValidators: true, session: mongoSession },
     );
   });
 
@@ -59,7 +70,7 @@ describe("profile persistence", () => {
   });
 
   it("rejects a missing user reference before upserting", async () => {
-    mocks.userExists.mockResolvedValue(null);
+    mocks.userFindOneAndUpdate.mockResolvedValue(null);
     await expect(saveProfile("missing", { year: 3 })).rejects.toThrow("User reference does not exist");
     expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
   });

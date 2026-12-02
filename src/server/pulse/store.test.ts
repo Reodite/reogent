@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   voteCreate: vi.fn(),
   voteStartSession: vi.fn(),
   counterFindOneAndUpdate: vi.fn(),
+  userFindOneAndUpdate: vi.fn(),
 }));
 
 const mongoSession = {
@@ -45,6 +46,7 @@ vi.mock("../db/models", () => ({
     startSession: mocks.voteStartSession,
   },
   Counter: { findOneAndUpdate: mocks.counterFindOneAndUpdate },
+  User: { findOneAndUpdate: mocks.userFindOneAndUpdate },
 }));
 
 function lean(value: unknown) {
@@ -60,6 +62,7 @@ beforeEach(() => {
   mocks.connectDatabase.mockResolvedValue(undefined);
   mocks.voteStartSession.mockResolvedValue(mongoSession);
   mocks.roundStartSession.mockResolvedValue(mongoSession);
+  mocks.userFindOneAndUpdate.mockResolvedValue({ _id: "u1" });
   mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
   mongoSession.endSession.mockReset().mockResolvedValue(undefined);
 });

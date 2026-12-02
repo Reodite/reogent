@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   userUpdateOne: vi.fn(),
   userFindById: vi.fn(),
   userFindOneAndUpdate: vi.fn(),
+  userStartSession: vi.fn(),
   userExists: vi.fn(),
   userFind: vi.fn(),
   peopleFind: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock("../db/models", () => ({
     updateOne: mocks.userUpdateOne,
     findById: mocks.userFindById,
     findOneAndUpdate: mocks.userFindOneAndUpdate,
+    startSession: mocks.userStartSession,
     exists: mocks.userExists,
   },
 }));
@@ -92,6 +94,7 @@ beforeEach(() => {
   mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
   mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
   mocks.userFindOneAndUpdate.mockResolvedValue({ _id: "u1" });
+  mocks.userStartSession.mockResolvedValue(mongoSession);
   mocks.groupFindOneAndUpdate.mockResolvedValue({ _id: "aB12cD34" });
   mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
   mongoSession.endSession.mockReset().mockResolvedValue(undefined);
@@ -111,8 +114,8 @@ describe("person persistence", () => {
     expect(mocks.connectDatabase).toHaveBeenCalledOnce();
     expect(mocks.personFindOneAndUpdate).toHaveBeenCalledWith(
       { _id: "u1" },
-      { $set: { person: saved, updatedAt: expect.any(Date) } },
-      { upsert: true, runValidators: true },
+      { $set: { person: { ...saved, updatedAt: expect.any(String) }, updatedAt: expect.any(Date) } },
+      { upsert: true, runValidators: true, session: mongoSession },
     );
   });
 
@@ -123,7 +126,7 @@ describe("person persistence", () => {
   });
 
   it("rejects a missing user reference before upserting", async () => {
-    mocks.userExists.mockResolvedValue(null);
+    mocks.userFindOneAndUpdate.mockResolvedValue(null);
     await expect(
       savePerson("missing", {
         handle: "ada",
@@ -166,7 +169,7 @@ describe("group creation", () => {
       session: mongoSession,
     });
     expect(mocks.userUpdateOne).toHaveBeenCalledWith(
-      { _id: "u1" },
+      { _id: "u1", deletionPending: { $ne: true } },
       { $currentDate: { sharerGroupUpdatedAt: true } },
       { session: mongoSession },
     );

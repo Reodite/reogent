@@ -1,11 +1,54 @@
 import type { AccountDetails, StudentProfile } from "@/src/shared/profile";
 import { connectDatabase } from "./db";
-import { OAuthAccount, PulseVote, User, UserProfile } from "./db/models";
+import {
+  BuildingFavorite,
+  DegreePlan,
+  Message,
+  OAuthAccount,
+  PulseVote,
+  Schedule,
+  Session,
+  SharerGroup,
+  SharerGroupMember,
+  SharerPerson,
+  User,
+  UserProfile,
+} from "./db/models";
+
+const DELETE_BATCH_SIZE = 100;
+
+async function preserveOrDeleteGroup(code: string, userId: string, session: import("mongoose").ClientSession) {
+  const group = await SharerGroup.updateOne(
+    { _id: code },
+    { $currentDate: { membershipUpdatedAt: true } },
+    { session },
+  );
+  if (!group.matchedCount) return;
+
+  const candidates = await SharerGroupMember.find({ groupCode: code, userId: { $ne: userId } })
+    .sort({ joinedAt: 1, userId: 1 })
+    .limit(20)
+    .session(session)
+    .lean();
+  for (const candidate of candidates) {
+    const owner = await User.findOneAndUpdate(
+      { _id: candidate.userId, deletionPending: { $ne: true } },
+      { $currentDate: { sharerGroupUpdatedAt: true } },
+      { session, returnDocument: "after" },
+    );
+    if (!owner) continue;
+    await SharerGroup.updateOne({ _id: code }, { $set: { createdBy: candidate.userId } }, { session });
+    return;
+  }
+
+  await SharerGroup.deleteOne({ _id: code }, { session });
+  await SharerGroupMember.deleteMany({ groupCode: code }, { session });
+}
 
 /** Returns account details for the authenticated user, or null if the user no longer exists. */
 export async function getAccount(userId: string): Promise<AccountDetails | null> {
   await connectDatabase();
-  const user = await User.findById(userId).lean();
+  const user = await User.findOne({ _id: userId, deletionPending: { $ne: true } }).lean();
   if (!user) return null;
   const [oauth, profile, pulseQuestionsAnswered] = await Promise.all([
     OAuthAccount.findOne({ userId, isPrimary: true }).sort({ createdAt: 1 }).lean(),
@@ -22,6 +65,109 @@ export async function getAccount(userId: string): Promise<AccountDetails | null>
     tokenTrackingStartedAt: (user.tokenTrackingStartedAt ?? user.createdAt ?? new Date(0)).toISOString(),
     pulseQuestionsAnswered,
   };
+}
+
+export async function deleteAccount(userId: string): Promise<boolean> {
+  if (!userId || userId === "default") throw new Error("This account cannot be deleted");
+  await connectDatabase();
+  const markerSession = await User.startSession();
+  let marked = false;
+  try {
+    await markerSession.withTransaction(async () => {
+      const marker = await User.findOneAndUpdate(
+        { _id: userId },
+        { $set: { deletionPending: true } },
+        { session: markerSession, returnDocument: "after" },
+      );
+      marked = marker !== null;
+    });
+  } finally {
+    await markerSession.endSession();
+  }
+  if (!marked) return false;
+
+  for (;;) {
+    const session = await User.startSession();
+    let complete = false;
+    try {
+      await session.withTransaction(async () => {
+        const user = await User.findOneAndUpdate(
+          { _id: userId, deletionPending: true },
+          { $currentDate: { sharerGroupUpdatedAt: true } },
+          { session, returnDocument: "after" },
+        );
+        if (!user) {
+          complete = true;
+          return;
+        }
+
+        const sessions = await Session.find({ userId })
+          .select({ _id: 1 })
+          .limit(DELETE_BATCH_SIZE)
+          .session(session)
+          .lean();
+        const sessionIds = sessions.map(({ _id }) => _id);
+        if (sessionIds.length) {
+          const messages = await Message.find({ sessionId: { $in: sessionIds } })
+            .select({ _id: 1 })
+            .limit(DELETE_BATCH_SIZE)
+            .session(session)
+            .lean();
+          if (messages.length) {
+            await Message.deleteMany({ _id: { $in: messages.map(({ _id }) => _id) } }, { session });
+            return;
+          }
+          await Session.deleteMany({ _id: { $in: sessionIds }, userId }, { session });
+          return;
+        }
+
+        const memberships = await SharerGroupMember.find({ userId })
+          .sort({ joinedAt: 1, groupCode: 1 })
+          .limit(DELETE_BATCH_SIZE)
+          .session(session)
+          .lean();
+        if (memberships.length) {
+          const groupCodes = [...new Set(memberships.map(({ groupCode }) => groupCode))];
+          for (const code of groupCodes) await preserveOrDeleteGroup(code, userId, session);
+          await SharerGroupMember.deleteMany({ userId, groupCode: { $in: groupCodes } }, { session });
+          return;
+        }
+
+        const groupOwned = await SharerGroup.find({ createdBy: userId })
+          .select({ _id: 1 })
+          .limit(DELETE_BATCH_SIZE)
+          .session(session)
+          .lean();
+        if (groupOwned.length) {
+          for (const { _id: code } of groupOwned) await preserveOrDeleteGroup(code, userId, session);
+          return;
+        }
+
+        const [favorites, oauthAccounts, votes] = await Promise.all([
+          BuildingFavorite.find({ userId }).select({ _id: 1 }).limit(DELETE_BATCH_SIZE).session(session).lean(),
+          OAuthAccount.find({ userId }).select({ _id: 1 }).limit(DELETE_BATCH_SIZE).session(session).lean(),
+          PulseVote.find({ userId }).select({ _id: 1 }).limit(DELETE_BATCH_SIZE).session(session).lean(),
+        ]);
+        await UserProfile.deleteMany({ _id: userId }, { session });
+        await Schedule.deleteMany({ _id: userId }, { session });
+        await DegreePlan.deleteMany({ _id: userId }, { session });
+        await SharerPerson.deleteMany({ _id: userId }, { session });
+        if (favorites.length) {
+          await BuildingFavorite.deleteMany({ _id: { $in: favorites.map(({ _id }) => _id) } }, { session });
+        }
+        if (oauthAccounts.length) {
+          await OAuthAccount.deleteMany({ _id: { $in: oauthAccounts.map(({ _id }) => _id) } }, { session });
+        }
+        if (votes.length) await PulseVote.deleteMany({ _id: { $in: votes.map(({ _id }) => _id) } }, { session });
+        if (favorites.length || oauthAccounts.length || votes.length) return;
+        await User.deleteOne({ _id: userId, deletionPending: true }, { session });
+        complete = true;
+      });
+    } finally {
+      await session.endSession();
+    }
+    if (complete) return true;
+  }
 }
 
 /** Chat messages each account may send per Vancouver calendar day. */
@@ -49,6 +195,7 @@ export async function consumeDailyChatMessage(userId: string): Promise<boolean> 
   const updated = await User.findOneAndUpdate(
     {
       _id: userId,
+      deletionPending: { $ne: true },
       $or: [{ chatDay: { $ne: day } }, { $expr: { $lt: [{ $ifNull: ["$chatMessages", 0] }, DAILY_CHAT_LIMIT] } }],
     },
     [
@@ -71,5 +218,5 @@ export async function recordTokenUsage(userId: string, totalTokens: number | und
   if (totalTokens === undefined || totalTokens === 0) return;
   if (!Number.isSafeInteger(totalTokens) || totalTokens < 0) throw new Error("Invalid token usage");
   await connectDatabase();
-  await User.updateOne({ _id: userId }, { $inc: { tokensSpent: totalTokens } });
+  await User.updateOne({ _id: userId, deletionPending: { $ne: true } }, { $inc: { tokensSpent: totalTokens } });
 }

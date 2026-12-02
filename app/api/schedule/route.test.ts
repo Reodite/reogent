@@ -8,6 +8,10 @@ vi.mock("jose", () => ({
   SignJWT: vi.fn(),
 }));
 
+const userExists = vi.fn();
+vi.mock("@/src/server/db", () => ({ connectDatabase: vi.fn() }));
+vi.mock("@/src/server/db/models", () => ({ User: { exists: (...args: unknown[]) => userExists(...args) } }));
+
 const getSchedule = vi.fn();
 const saveSchedule = vi.fn();
 vi.mock("@/src/server/schedules", () => ({
@@ -34,6 +38,7 @@ const SCHEDULE = {
 
 beforeEach(() => {
   verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  userExists.mockReset().mockResolvedValue({ _id: "u1" });
   getSchedule.mockReset();
   saveSchedule.mockReset().mockResolvedValue(undefined);
 });

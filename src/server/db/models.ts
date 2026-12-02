@@ -12,6 +12,7 @@ const userSchema = new Schema(
     chatDay: { type: String, default: null },
     chatMessages: { type: Number, default: 0, min: 0 },
     sharerGroupUpdatedAt: { type: Date },
+    deletionPending: { type: Boolean, default: false },
   },
   { versionKey: false },
 );

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   oauthFindOne: vi.fn(),
   oauthUpdateOne: vi.fn(),
   oauthCreate: vi.fn(),
+  userFindOneAndUpdate: vi.fn(),
   userFindById: vi.fn(),
   userStartSession: vi.fn(),
   userCreate: vi.fn(),
@@ -22,11 +23,20 @@ const mongoSession = {
 vi.mock("../db", () => ({ connectDatabase: mocks.connectDatabase }));
 vi.mock("../db/models", () => ({
   OAuthAccount: { findOne: mocks.oauthFindOne, updateOne: mocks.oauthUpdateOne, create: mocks.oauthCreate },
-  User: { findById: mocks.userFindById, startSession: mocks.userStartSession, create: mocks.userCreate },
+  User: {
+    findById: mocks.userFindById,
+    findOneAndUpdate: mocks.userFindOneAndUpdate,
+    startSession: mocks.userStartSession,
+    create: mocks.userCreate,
+  },
 }));
 
 function lean(value: unknown) {
   return { lean: async () => value };
+}
+
+function inSession(value: unknown) {
+  return { session: () => lean(value), ...lean(value) };
 }
 
 beforeEach(() => {
@@ -34,6 +44,7 @@ beforeEach(() => {
   mocks.connectDatabase.mockResolvedValue(undefined);
   cryptoMocks.randomInt.mockReset().mockReturnValue(4721);
   mocks.userStartSession.mockResolvedValue(mongoSession);
+  mocks.userFindOneAndUpdate.mockResolvedValue({ _id: "user-1" });
   mocks.userCreate.mockResolvedValue([{ _id: "user-2", username: "adalovelace-4721" }]);
   mocks.oauthCreate.mockResolvedValue([{ _id: "oauth-2" }]);
   mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
@@ -42,8 +53,10 @@ beforeEach(() => {
 
 describe("existing OAuth identity", () => {
   it("updates supplied claims without changing the linked user", async () => {
-    mocks.oauthFindOne.mockReturnValue(lean({ _id: "oauth-1", userId: "user-1" }));
-    mocks.userFindById.mockReturnValue({ select: () => lean({ _id: "user-1", username: "ada-1234" }) });
+    mocks.oauthFindOne
+      .mockReturnValueOnce(lean({ _id: "oauth-1", userId: "user-1" }))
+      .mockReturnValue(inSession({ _id: "oauth-1", userId: "user-1" }));
+    mocks.userFindById.mockReturnValue(inSession({ _id: "user-1", username: "ada-1234" }));
 
     await expect(
       findOrCreateOAuthUser("google", "subject-1", {
@@ -56,13 +69,21 @@ describe("existing OAuth identity", () => {
     expect(mocks.oauthUpdateOne).toHaveBeenCalledWith(
       { _id: "oauth-1" },
       { $set: expect.objectContaining({ email: "ada@example.com", emailVerified: true, displayName: "Ada Lovelace" }) },
+      { session: mongoSession },
     );
-    expect(mongoSession.withTransaction).not.toHaveBeenCalled();
+    expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
+    expect(mocks.userFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: "user-1", deletionPending: { $ne: true } },
+      { $currentDate: { sharerGroupUpdatedAt: true } },
+      { session: mongoSession, returnDocument: "after" },
+    );
   });
 
   it("preserves email claims the provider omits", async () => {
-    mocks.oauthFindOne.mockReturnValue(lean({ _id: "oauth-1", userId: "user-1" }));
-    mocks.userFindById.mockReturnValue({ select: () => lean({ _id: "user-1", username: "ada-1234" }) });
+    mocks.oauthFindOne
+      .mockReturnValueOnce(lean({ _id: "oauth-1", userId: "user-1" }))
+      .mockReturnValue(inSession({ _id: "oauth-1", userId: "user-1" }));
+    mocks.userFindById.mockReturnValue(inSession({ _id: "user-1", username: "ada-1234" }));
 
     await findOrCreateOAuthUser("google", "subject-1", {});
 
@@ -72,8 +93,10 @@ describe("existing OAuth identity", () => {
   });
 
   it("does not update claims when the identity has no linked user", async () => {
-    mocks.oauthFindOne.mockReturnValue(lean({ _id: "oauth-1", userId: "missing" }));
-    mocks.userFindById.mockReturnValue({ select: () => lean(null) });
+    mocks.oauthFindOne
+      .mockReturnValueOnce(lean({ _id: "oauth-1", userId: "missing" }))
+      .mockReturnValue(inSession({ _id: "oauth-1", userId: "missing" }));
+    mocks.userFindById.mockReturnValue(inSession(null));
 
     await expect(findOrCreateOAuthUser("google", "subject-1", { email: "new@example.com" })).rejects.toThrow(
       "OAuth account has no user",
@@ -132,8 +155,8 @@ describe("first OAuth sign-in", () => {
     mocks.oauthFindOne
       .mockReturnValueOnce(lean(null))
       .mockReturnValueOnce({ session: () => lean(null) })
-      .mockReturnValue(lean({ _id: "oauth-winner", userId: "winner" }));
-    mocks.userFindById.mockReturnValue({ select: () => lean({ _id: "winner", username: "student-1234" }) });
+      .mockReturnValue(inSession({ _id: "oauth-winner", userId: "winner" }));
+    mocks.userFindById.mockReturnValue(inSession({ _id: "winner", username: "student-1234" }));
     mocks.oauthCreate.mockRejectedValueOnce({
       code: 11000,
       keyValue: { provider: "google", providerSubject: "subject-1" },
@@ -143,6 +166,16 @@ describe("first OAuth sign-in", () => {
       id: "winner",
       username: "student-1234",
     });
+    expect(mocks.userFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: "winner", deletionPending: { $ne: true } },
+      { $currentDate: { sharerGroupUpdatedAt: true } },
+      { session: mongoSession, returnDocument: "after" },
+    );
+    expect(mocks.oauthUpdateOne).toHaveBeenCalledWith(
+      { _id: "oauth-winner" },
+      { $set: expect.objectContaining({ profileUpdatedAt: expect.any(Date) }) },
+      { session: mongoSession },
+    );
   });
 
   it("does not recover an unrelated duplicate as an identity race", async () => {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { StudentProfile } from "@/src/shared/profile";
 import mongoose, { Schema } from "mongoose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { consumeDailyChatMessage, getAccount } from "../account";
+import { consumeDailyChatMessage, deleteAccount, getAccount } from "../account";
 import { listBuildingFavorites, setBuildingFavorite } from "../building-favorites";
 import { closeDatabase } from "../db";
 import { migrate } from "../db/migrate";
@@ -18,6 +18,7 @@ import {
   Session,
   SharerGroup,
   SharerGroupMember,
+  SharerPerson,
   User,
   UserProfile,
 } from "../db/models";
@@ -33,8 +34,10 @@ import {
   findOrCreateOAuthUser,
   getSessionMessages,
   listSessions,
+  renameSession,
+  updateSessionTitle,
 } from "../sessions/store";
-import { createGroup, joinGroup, leaveGroup } from "../sharer/store";
+import { createGroup, joinGroup, leaveGroup, savePerson } from "../sharer/store";
 
 const testUri = mongoTestUri(process.env.MONGODB_TEST_URI, process.env.REQUIRE_MONGODB_TESTS === "true");
 const runId = randomUUID();
@@ -80,7 +83,9 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
           Message.deleteMany({ sessionId: { $in: sessionIds } }),
           SharerGroupMember.deleteMany({ groupCode: { $in: groupCodes } }),
           SharerGroup.deleteMany({ _id: { $in: groupCodes } }),
-          OAuthAccount.deleteMany({ provider: "google", providerSubject: { $in: oauthSubjects } }),
+          OAuthAccount.deleteMany({
+            $or: [{ provider: "google", providerSubject: { $in: oauthSubjects } }, { userId: { $in: userIds } }],
+          }),
           User.deleteMany({ _id: { $in: userIds } }),
           UserProfile.deleteMany({ _id: { $in: userDataIds } }),
           Schedule.deleteMany({ _id: { $in: userDataIds } }),
@@ -191,6 +196,129 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await expect(saveProfile(randomUUID(), { preferred_name: "Unknown" })).rejects.toThrow(
       "User reference does not exist",
     );
+  });
+
+  it("deletes account data, chats, votes, and personal schedules while preserving shared groups", async () => {
+    const userId = randomUUID();
+    const peerId = randomUUID();
+    importedUsers.push(userId, peerId);
+    userDataIds.push(userId);
+    await User.create(
+      [
+        { _id: userId, username: `delete-target-${userId}` },
+        { _id: peerId, username: `delete-peer-${peerId}` },
+      ],
+      { ordered: true },
+    );
+
+    const [sessionId, linkedGroup, emptyGroup, round] = await Promise.all([
+      createSession(userId),
+      createGroup(userId, "Shared after account deletion"),
+      createGroup(userId, "Removed with account"),
+      publishRound({ title: `${pulseTitlePrefix}delete-account`, questions: ["Deletion test question"] }),
+    ]);
+    sessionIds.push(sessionId);
+    if (!linkedGroup.group || !emptyGroup.group) throw new Error("Expected groups to be created");
+    groupCodes.push(linkedGroup.group.code, emptyGroup.group.code);
+    pulseRoundIds.push(round.roundId);
+    const question = await PulseQuestion.findOne({ roundId: round.roundId }).lean();
+    if (!question) throw new Error("Deletion test question was not published");
+    pulseQuestionIds.push(question._id);
+
+    await joinGroup(peerId, linkedGroup.group.code);
+    await savePerson(peerId, {
+      handle: "Keep me",
+      avatar: { kind: "initials", initials: "KM", color: "#4d9de0" },
+      schedule: { sections: [], importedAt: "2026-01-01T00:00:00.000Z" },
+    });
+    await saveProfile(userId, { preferred_name: "Delete me" });
+    await saveSchedule(userId, { entries: [], activeTerm: "2026W1" });
+    await savePlan(userId, {
+      schemaVersion: 2,
+      years: Array.from({ length: 3 }, (_, index) => ({
+        id: `${userId}-${index}`,
+        label: `Year ${index + 1}`,
+        terms: [
+          { season: "w1", kind: "study", blocks: [] },
+          { season: "w2", kind: "study", blocks: [] },
+        ],
+      })),
+      faculty: null,
+      major: null,
+      minor: null,
+      coop: false,
+      sidebarCollapsed: false,
+      lookupQuery: "",
+      ignoredBlocks: [],
+      checkedRequirements: [],
+    });
+    await savePerson(userId, {
+      handle: "Delete me",
+      avatar: { kind: "initials", initials: "DM", color: "#4d9de0" },
+      schedule: null,
+    });
+    await setBuildingFavorite(userId, "IKB", true);
+    await OAuthAccount.create({
+      userId,
+      provider: "test-provider",
+      providerSubject: `delete-${runId}`,
+      isPrimary: true,
+    });
+    await appendExchange(userId, sessionId, "Delete this chat", "Done");
+    await expect(castVote(userId, question._id, true)).resolves.toMatchObject({ agree: true });
+
+    await expect(deleteAccount(userId)).resolves.toBe(true);
+
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+    await expect(UserProfile.findById(userId).lean()).resolves.toBeNull();
+    await expect(Schedule.findById(userId).lean()).resolves.toBeNull();
+    await expect(DegreePlan.findById(userId).lean()).resolves.toBeNull();
+    await expect(SharerPerson.findById(userId).lean()).resolves.toBeNull();
+    await expect(BuildingFavorite.countDocuments({ userId })).resolves.toBe(0);
+    await expect(OAuthAccount.countDocuments({ userId })).resolves.toBe(0);
+    await expect(PulseVote.countDocuments({ userId })).resolves.toBe(0);
+    await expect(Session.countDocuments({ userId })).resolves.toBe(0);
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(0);
+    await expect(SharerGroupMember.countDocuments({ userId })).resolves.toBe(0);
+    await expect(SharerGroup.findById(linkedGroup.group.code).lean()).resolves.toMatchObject({ createdBy: peerId });
+    await expect(SharerGroupMember.countDocuments({ groupCode: linkedGroup.group.code, userId: peerId })).resolves.toBe(
+      1,
+    );
+    await expect(SharerPerson.findById(peerId).lean()).resolves.toMatchObject({
+      person: { handle: "Keep me", schedule: { sections: [], importedAt: "2026-01-01T00:00:00.000Z" } },
+    });
+    await expect(SharerGroup.findById(emptyGroup.group.code).lean()).resolves.toBeNull();
+  });
+
+  it("rejects pending-account chat writes and resumes cleanup across message batches", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `pending-delete-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
+    await Message.create(
+      Array.from({ length: 101 }, (_, order) => ({
+        sessionId,
+        order,
+        role: order % 2 === 0 ? "user" : "assistant",
+        content: `Existing message ${order}`,
+      })),
+      { ordered: true },
+    );
+    await User.updateOne({ _id: userId }, { $set: { deletionPending: true } });
+
+    await expect(createSession(userId)).rejects.toThrow("Account not found");
+    await expect(appendExchange(userId, sessionId, "Late question", "Late answer")).rejects.toThrow(
+      "User reference does not exist",
+    );
+    await expect(renameSession(userId, sessionId, "Late rename")).resolves.toBe(false);
+    await expect(updateSessionTitle(userId, sessionId, "", "Late title")).resolves.toBeUndefined();
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(101);
+
+    await expect(deleteAccount(userId)).resolves.toBe(true);
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+    await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(0);
   });
 
   it("connects direct session calls and reads existing ordered message documents", async () => {

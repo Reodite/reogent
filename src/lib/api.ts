@@ -100,6 +100,8 @@ export interface ChatApi {
   savePlan(plan: unknown): Promise<void>;
   /** Fetches the caller's account details and recorded activity. */
   getAccount(): Promise<AccountDetails>;
+  /** DELETE /api/account — permanently removes the caller's account data. */
+  deleteAccount(): Promise<void>;
   /** GET /api/profile — the caller's student profile, or null. */
   getProfile(): Promise<{ profile: StudentProfile | null }>;
   /** PUT /api/profile — replaces the caller's student profile. */
@@ -344,6 +346,12 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
     getSchedule: () => request<{ schedule: unknown | null }>("/schedule"),
     saveSchedule: (schedule) => request<void>("/schedule", { method: "PUT", body: JSON.stringify(schedule) }),
     getAccount: () => request<AccountDetails>("/account"),
+    deleteAccount: () =>
+      request<void>("/account", {
+        method: "DELETE",
+        body: JSON.stringify({ confirmation: "DELETE" }),
+        signal: AbortSignal.timeout(180_000),
+      }),
     getProfile: () => request<{ profile: StudentProfile | null }>("/profile"),
     saveProfile: (profile) => request<void>("/profile", { method: "PUT", body: JSON.stringify(profile) }),
   };

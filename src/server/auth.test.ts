@@ -2,6 +2,10 @@ import { SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readCookie, requireUser, sessionCookie, signToken } from "./auth";
 
+const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), userExists: vi.fn() }));
+vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
+vi.mock("./db/models", () => ({ User: { exists: mocks.userExists } }));
+
 const secret = "fixture-signing-secret-with-more-than-32-bytes";
 const key = new TextEncoder().encode(secret);
 const req = (token: string, user = "user-1") =>
@@ -10,6 +14,8 @@ const req = (token: string, user = "user-1") =>
   });
 
 beforeEach(() => {
+  mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
+  mocks.userExists.mockReset().mockResolvedValue({ _id: "user-1" });
   vi.stubEnv("JWT_SECRET", secret);
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("AUTH_ENABLED", "false");
@@ -64,6 +70,14 @@ describe("JWT admission", () => {
   it("refuses weak production signing secrets", async () => {
     vi.stubEnv("JWT_SECRET", "change-me-in-production");
     await expect(signToken("user-1", "alice")).rejects.toThrow(/32/);
+  });
+
+  it("rejects deleted or deletion-pending accounts despite a valid token", async () => {
+    const token = await signToken("user-1", "alice");
+    mocks.userExists.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    expect((await requireUser(req(token))).status).toBe(401);
+    expect((await requireUser(req(token))).status).toBe(401);
+    expect(mocks.userExists).toHaveBeenCalledWith({ _id: "user-1", deletionPending: { $ne: true } });
   });
 });
 

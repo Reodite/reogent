@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   userCreate: vi.fn(),
   userFindOne: vi.fn(),
   userFindById: vi.fn(),
+  userFindOneAndUpdate: vi.fn(),
+  userStartSession: vi.fn(),
 }));
 
 const mongoSession = {
@@ -37,7 +39,13 @@ vi.mock("../db/models", () => ({
     startSession: mocks.sessionStartSession,
   },
   Message: { find: mocks.messageFind, create: mocks.messageCreate, deleteMany: mocks.messageDeleteMany },
-  User: { create: mocks.userCreate, findOne: mocks.userFindOne, findById: mocks.userFindById },
+  User: {
+    create: mocks.userCreate,
+    findOne: mocks.userFindOne,
+    findById: mocks.userFindById,
+    findOneAndUpdate: mocks.userFindOneAndUpdate,
+    startSession: mocks.userStartSession,
+  },
   OAuthAccount: { findOne: vi.fn(), updateOne: vi.fn(), create: vi.fn() },
 }));
 
@@ -49,6 +57,8 @@ beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.connectDatabase.mockResolvedValue(undefined);
   mocks.sessionStartSession.mockResolvedValue(mongoSession);
+  mocks.userStartSession.mockResolvedValue(mongoSession);
+  mocks.userFindOneAndUpdate.mockResolvedValue({ _id: "u1" });
   mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
   mongoSession.endSession.mockReset().mockResolvedValue(undefined);
 });
@@ -101,7 +111,7 @@ describe("session writes", () => {
     const { createSession } = await import("./store");
 
     await expect(createSession("u1")).resolves.toBe("server-id");
-    expect(mocks.sessionCreate).toHaveBeenCalledExactlyOnceWith([{ userId: "u1" }]);
+    expect(mocks.sessionCreate).toHaveBeenCalledExactlyOnceWith([{ userId: "u1" }], { session: mongoSession });
   });
 
   it("writes paired messages in one ordered transaction", async () => {
@@ -113,6 +123,11 @@ describe("session writes", () => {
     await appendExchange("u1", "sid", "question", "answer");
 
     expect(mocks.sessionCreate).not.toHaveBeenCalled();
+    expect(mocks.userFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: "u1", deletionPending: { $ne: true } },
+      { $currentDate: { sharerGroupUpdatedAt: true } },
+      { session: mongoSession, returnDocument: "after" },
+    );
     expect(mocks.messageCreate).toHaveBeenCalledWith(
       [
         { sessionId: "sid", order: 0, role: "user", content: "question" },
@@ -135,6 +150,15 @@ describe("session writes", () => {
       { returnDocument: "after", session: mongoSession },
     );
     expect(mongoSession.endSession).toHaveBeenCalledOnce();
+  });
+
+  it("rejects appends when the owner is pending deletion", async () => {
+    mocks.userFindOneAndUpdate.mockResolvedValue(null);
+    const { appendExchange } = await import("./store");
+
+    await expect(appendExchange("u1", "sid", "question", "answer")).rejects.toThrow("User reference does not exist");
+    expect(mocks.sessionFindOneAndUpdate).not.toHaveBeenCalled();
+    expect(mocks.messageCreate).not.toHaveBeenCalled();
   });
 
   it("rejects malformed message metadata before connecting", async () => {
@@ -174,8 +198,33 @@ describe("session writes", () => {
     expect(mocks.sessionUpdateOne).toHaveBeenCalledWith(
       { _id: "sid", userId: "u1", title: "Initial title", nextMessageOrder: 2 },
       { $set: { title: "Generated title", updatedAt: expect.any(Date) } },
+      { session: mongoSession },
     );
     await expect(renameSession("u1", "sid", "Renamed")).resolves.toBe(true);
+    expect(mocks.sessionUpdateOne).toHaveBeenLastCalledWith(
+      { _id: "sid", userId: "u1" },
+      { $set: { title: "Renamed", updatedAt: expect.any(Date) } },
+      { session: mongoSession },
+    );
+  });
+
+  it("skips generated titles and renames when the owner is pending deletion", async () => {
+    mocks.userFindOneAndUpdate.mockResolvedValue(null);
+    const { updateSessionTitle, renameSession } = await import("./store");
+
+    await expect(updateSessionTitle("u1", "sid", "Initial title", "Generated title")).resolves.toBeUndefined();
+    await expect(renameSession("u1", "sid", "Renamed")).resolves.toBe(false);
+    expect(mocks.sessionUpdateOne).not.toHaveBeenCalled();
+  });
+
+  it("propagates database failures while locking a title update", async () => {
+    mocks.userFindOneAndUpdate.mockRejectedValue(new Error("database unavailable"));
+    const { updateSessionTitle } = await import("./store");
+
+    await expect(updateSessionTitle("u1", "sid", "Initial title", "Generated title")).rejects.toThrow(
+      "database unavailable",
+    );
+    expect(mocks.sessionUpdateOne).not.toHaveBeenCalled();
   });
 
   it("preserves citation payloads without normalizing them", async () => {

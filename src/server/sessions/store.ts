@@ -4,6 +4,7 @@ import { activityBlockListSchema, citationListSchema } from "@/src/shared/user-d
 import type { ActivityBlock, ChatMessage, SessionSummary } from "../core/types";
 import { connectDatabase } from "../db";
 import { Message, OAuthAccount, Session, User } from "../db/models";
+import { lockUserForWrite } from "../db/references";
 
 /** Sessions for this user, most recently updated first. */
 export async function listSessions(userId: string): Promise<SessionSummary[]> {
@@ -49,8 +50,24 @@ export async function canWriteSession(userId: string, sessionId: string): Promis
 /** Creates an empty session with a server-generated ID. */
 export async function createSession(userId: string): Promise<string> {
   await connectDatabase();
-  const [session] = await Session.create([{ userId }]);
-  return session._id;
+  const mongoSession = await Session.startSession();
+  try {
+    let sessionId: string | undefined;
+    await mongoSession.withTransaction(async () => {
+      const user = await User.findOneAndUpdate(
+        { _id: userId, deletionPending: { $ne: true } },
+        { $currentDate: { sharerGroupUpdatedAt: true } },
+        { session: mongoSession, returnDocument: "after" },
+      );
+      if (!user) throw new Error("Account not found");
+      const [session] = await Session.create([{ userId }], { session: mongoSession });
+      sessionId = session._id;
+    });
+    if (!sessionId) throw new Error("Could not create session");
+    return sessionId;
+  } finally {
+    await mongoSession.endSession();
+  }
 }
 
 /** Atomically persists a paired exchange for an existing session owned by the user. */
@@ -135,6 +152,7 @@ async function appendExchangeTransaction(
   const mongoSession = await Session.startSession();
   try {
     await mongoSession.withTransaction(async () => {
+      await lockUserForWrite(userId, mongoSession);
       const now = new Date();
       const owned = await Session.findOneAndUpdate(
         { _id: sessionId, userId },
@@ -170,17 +188,50 @@ export async function updateSessionTitle(
   title: string,
 ): Promise<void> {
   await connectDatabase();
-  await Session.updateOne(
-    { _id: sessionId, userId, title: initialTitle, nextMessageOrder: 2 },
-    { $set: { title, updatedAt: new Date() } },
-  );
+  const mongoSession = await Session.startSession();
+  try {
+    await mongoSession.withTransaction(async () => {
+      try {
+        await lockUserForWrite(userId, mongoSession);
+      } catch (error) {
+        if (error instanceof Error && error.message === "User reference does not exist") return;
+        throw error;
+      }
+      await Session.updateOne(
+        { _id: sessionId, userId, title: initialTitle, nextMessageOrder: 2 },
+        { $set: { title, updatedAt: new Date() } },
+        { session: mongoSession },
+      );
+    });
+  } finally {
+    await mongoSession.endSession();
+  }
 }
 
 /** Renames a session. Returns false if session doesn't belong to user. */
 export async function renameSession(userId: string, sessionId: string, title: string): Promise<boolean> {
   await connectDatabase();
-  const result = await Session.updateOne({ _id: sessionId, userId }, { $set: { title, updatedAt: new Date() } });
-  return result.matchedCount > 0;
+  const mongoSession = await Session.startSession();
+  let renamed = false;
+  try {
+    await mongoSession.withTransaction(async () => {
+      try {
+        await lockUserForWrite(userId, mongoSession);
+      } catch (error) {
+        if (error instanceof Error && error.message === "User reference does not exist") return;
+        throw error;
+      }
+      const result = await Session.updateOne(
+        { _id: sessionId, userId },
+        { $set: { title, updatedAt: new Date() } },
+        { session: mongoSession },
+      );
+      renamed = result.matchedCount > 0;
+    });
+    return renamed;
+  } finally {
+    await mongoSession.endSession();
+  }
 }
 
 /** Deletes an owned session and fences any append that is still in flight. */
@@ -268,10 +319,23 @@ export async function findOrCreateOAuthUser(
   await connectDatabase();
   const existing = await OAuthAccount.findOne({ provider, providerSubject }).lean();
   if (existing) {
-    const user = await User.findById(existing.userId).select({ username: 1 }).lean();
-    if (!user) throw new Error("OAuth account has no user");
-    await updateOAuthClaims(existing._id, profile, email, displayName, avatarUrl);
-    return { id: user._id, username: user.username };
+    const mongoSession = await User.startSession();
+    try {
+      let account: { id: string; username: string } | undefined;
+      await mongoSession.withTransaction(async () => {
+        const current = await OAuthAccount.findOne({ provider, providerSubject }).session(mongoSession).lean();
+        if (!current) throw new Error("OAuth account has no user");
+        const user = await User.findById(current.userId).session(mongoSession).lean();
+        if (!user) throw new Error("OAuth account has no user");
+        await lockUserForWrite(user._id, mongoSession);
+        await updateOAuthClaims(current._id, profile, email, displayName, avatarUrl, mongoSession);
+        account = { id: user._id, username: user.username };
+      });
+      if (!account) throw new Error("OAuth account has no user");
+      return account;
+    } finally {
+      await mongoSession.endSession();
+    }
   }
 
   const base =
@@ -290,6 +354,7 @@ export async function findOrCreateOAuthUser(
         if (duplicate) {
           const user = await User.findById(duplicate.userId).session(mongoSession).lean();
           if (!user) throw new Error("OAuth account has no user");
+          await lockUserForWrite(user._id, mongoSession);
           await updateOAuthClaims(duplicate._id, profile, email, displayName, avatarUrl, mongoSession);
           created = { id: user._id, username: user.username };
           return;
@@ -317,10 +382,21 @@ export async function findOrCreateOAuthUser(
     } catch (error) {
       if (isDuplicateKey(error) && duplicateKeyValue(error)?.username === username) continue;
       if (isOAuthIdentityDuplicate(error, provider, providerSubject)) {
-        const winner = await findOAuthWinner(provider, providerSubject);
-        if (winner) {
-          await updateOAuthClaims(winner.accountId, profile, email, displayName, avatarUrl);
-          return winner.user;
+        const recoverySession = await User.startSession();
+        try {
+          let account: { id: string; username: string } | undefined;
+          await recoverySession.withTransaction(async () => {
+            const current = await OAuthAccount.findOne({ provider, providerSubject }).session(recoverySession).lean();
+            if (!current) return;
+            const user = await User.findById(current.userId).session(recoverySession).lean();
+            if (!user) return;
+            await lockUserForWrite(user._id, recoverySession);
+            await updateOAuthClaims(current._id, profile, email, displayName, avatarUrl, recoverySession);
+            account = { id: user._id, username: user.username };
+          });
+          if (account) return account;
+        } finally {
+          await recoverySession.endSession();
         }
       }
       if (isRetryableSessionTransactionConflict(error) && attempt < 4) {
@@ -341,7 +417,7 @@ async function updateOAuthClaims(
   email: string | undefined,
   displayName: string | undefined,
   avatarUrl: string | undefined,
-  session?: import("mongoose").ClientSession,
+  session: import("mongoose").ClientSession,
 ): Promise<void> {
   const update = {
     $set: {
@@ -351,21 +427,5 @@ async function updateOAuthClaims(
       profileUpdatedAt: new Date(),
     },
   };
-  if (session) await OAuthAccount.updateOne({ _id: accountId }, update, { session });
-  else await OAuthAccount.updateOne({ _id: accountId }, update);
-}
-
-async function findOAuthWinner(
-  provider: string,
-  providerSubject: string,
-): Promise<{ accountId: string; user: { id: string; username: string } } | null> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const winner = await OAuthAccount.findOne({ provider, providerSubject }).lean();
-    if (winner) {
-      const user = await User.findById(winner.userId).select({ username: 1 }).lean();
-      if (user) return { accountId: winner._id, user: { id: user._id, username: user.username } };
-    }
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
-  }
-  return null;
+  await OAuthAccount.updateOne({ _id: accountId }, update, { session });
 }

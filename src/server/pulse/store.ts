@@ -1,6 +1,6 @@
 import type { ClientSession } from "mongoose";
 import { connectDatabase } from "../db";
-import { Counter, PulseQuestion, PulseRound as PulseRoundModel, PulseVote } from "../db/models";
+import { Counter, PulseQuestion, PulseRound as PulseRoundModel, PulseVote, User } from "../db/models";
 
 /** Metadata for the round currently accepting votes. */
 export interface PulseRound {
@@ -123,6 +123,12 @@ export async function castVote(userId: string, questionId: number, agree: boolea
     try {
       await session.withTransaction(async () => {
         result = null;
+        const user = await User.findOneAndUpdate(
+          { _id: userId, deletionPending: { $ne: true } },
+          { $currentDate: { sharerGroupUpdatedAt: true } },
+          { session, returnDocument: "after" },
+        );
+        if (!user) return;
         const question = await PulseQuestion.findById(questionId).session(session).lean();
         if (!question) return;
         const existing = await PulseVote.findOne({ questionId, userId }).session(session).lean();
