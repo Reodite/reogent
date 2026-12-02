@@ -191,6 +191,21 @@ describe("chat resource limits", () => {
     await next.text();
   });
 
+  it("releases capacity when server-side session creation fails", async () => {
+    mocks.createSession.mockRejectedValueOnce(new Error("MongoDB unavailable"));
+    mocks.streamAgent.mockImplementation(async function* () {
+      yield { type: "done", message: "recovered", tool_calls: [], citations: [] };
+    });
+    const { POST } = await import("./route");
+
+    const failed = await POST(request());
+    expect(failed.status).toBe(500);
+
+    const next = await POST(request());
+    expect(next.status).toBe(200);
+    await next.text();
+  });
+
   it("holds capacity while loading the profile and releases it after completion", async () => {
     let resolveProfile!: (profile: null) => void;
     const profileRequest = new Promise<null>((resolve) => {

@@ -54,7 +54,15 @@ export async function POST(request: Request): Promise<Response> {
       return response;
     }
 
-    const sessionId = parsed.value.session_id ?? (await createSession(user.sub));
+    let sessionId = parsed.value.session_id;
+    if (!sessionId) {
+      try {
+        sessionId = await createSession(user.sub);
+      } catch (error) {
+        releaseCapacity();
+        throw error;
+      }
+    }
     const lastUser = parsed.value.messages.findLast((m) => m.role === "user");
     const owner = new AbortController();
     const deadline = setTimeout(() => owner.abort(new Error("Chat deadline exceeded")), CHAT_TIMEOUT_MS);
