@@ -63,6 +63,29 @@ describe("MongoDB connection", () => {
     );
   });
 
+  it("uses the Compose URI when configured without external Mongo mode", async () => {
+    vi.stubEnv("MONGODB_IN_DOCKER", "true");
+    vi.stubEnv("MONGODB_DOCKER_URI", "mongodb://mongo:27017/reodite?replicaSet=rs0");
+    vi.stubEnv("MONGODB_APP_PASSWORD", "");
+    const { connectDatabase } = await import("./db");
+
+    await connectDatabase();
+
+    expect(mocks.connect.mock.calls[0]?.[0]).toBe("mongodb://mongo:27017/reodite?replicaSet=rs0");
+  });
+
+  it("prefers the external URI over the Compose URI when external mode is enabled", async () => {
+    vi.stubEnv("USE_EXTERNAL_MONGODB", "true");
+    vi.stubEnv("MONGODB_URI", "mongodb+srv://user:secret@cluster.example/reodite");
+    vi.stubEnv("MONGODB_IN_DOCKER", "true");
+    vi.stubEnv("MONGODB_DOCKER_URI", "mongodb://mongo:27017/reodite?replicaSet=rs0");
+    const { connectDatabase } = await import("./db");
+
+    await connectDatabase();
+
+    expect(mocks.connect.mock.calls[0]?.[0]).toBe("mongodb+srv://user:secret@cluster.example/reodite");
+  });
+
   it("requires and uses the external Mongo URI only when enabled", async () => {
     vi.stubEnv("USE_EXTERNAL_MONGODB", "true");
     vi.stubEnv("MONGODB_URI", "mongodb+srv://user:secret@cluster.example/reodite");

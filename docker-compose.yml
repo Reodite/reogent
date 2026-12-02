@@ -16,6 +16,8 @@ services:
     environment:
       - USE_EXTERNAL_MONGODB=${USE_EXTERNAL_MONGODB:-false}
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
+      - MONGODB_IN_DOCKER=true
+      - MONGODB_DOCKER_URI=${MONGODB_DOCKER_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
       - DATABASE_URL=
       - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
@@ -50,6 +52,8 @@ services:
     environment:
       - USE_EXTERNAL_MONGODB=${USE_EXTERNAL_MONGODB:-false}
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
+      - MONGODB_IN_DOCKER=true
+      - MONGODB_DOCKER_URI=${MONGODB_DOCKER_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
       - DATABASE_URL=
       - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
