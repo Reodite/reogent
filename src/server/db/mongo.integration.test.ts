@@ -49,13 +49,11 @@ const oauthSubjects: string[] = [];
 const pulseRoundIds: number[] = [];
 const pulseQuestionIds: number[] = [];
 const pulseTitlePrefix = `integration-${runId}:`;
-const originalExternalToggle = process.env.USE_EXTERNAL_MONGODB;
 const originalMongoUri = process.env.MONGODB_URI;
 const originalAuthEnabled = process.env.AUTH_ENABLED;
 
 describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
   beforeAll(async () => {
-    process.env.USE_EXTERNAL_MONGODB = "true";
     process.env.MONGODB_URI = testUri ?? undefined;
     process.env.AUTH_ENABLED = "false";
     await migrate();
@@ -95,8 +93,6 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
       }
     } finally {
       await closeDatabase().catch(() => {});
-      if (originalExternalToggle === undefined) delete process.env.USE_EXTERNAL_MONGODB;
-      else process.env.USE_EXTERNAL_MONGODB = originalExternalToggle;
       if (originalMongoUri === undefined) delete process.env.MONGODB_URI;
       else process.env.MONGODB_URI = originalMongoUri;
       if (originalAuthEnabled === undefined) delete process.env.AUTH_ENABLED;

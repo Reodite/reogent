@@ -15,9 +15,10 @@ const composeAvailable = (() => {
 
 function renderCompose(
   env: NodeJS.ProcessEnv,
+  files = ["docker-compose.yml"],
 ): Record<string, { ports: { host_ip: string; published: string; target: number }[] }> {
   return JSON.parse(
-    execFileSync("docker", ["compose", "-f", "docker-compose.yml", "config", "--format", "json"], {
+    execFileSync("docker", ["compose", ...files.flatMap((file) => ["-f", file]), "config", "--format", "json"], {
       cwd: new URL("..", import.meta.url),
       env,
       encoding: "utf8",
@@ -83,6 +84,20 @@ describe("deployment security defaults", () => {
       published: "17700",
       target: 7700,
     });
+  });
+
+  it.skipIf(!composeAvailable)("uses the configured URI and omits local Mongo in external mode", () => {
+    const services = renderCompose(
+      {
+        ...process.env,
+        USE_EXTERNAL_MONGODB: "true",
+        MONGODB_URI: "mongodb+srv://app:secret@cluster.example/reodite",
+      },
+      ["docker-compose.yml", "docker-compose.external.yml"],
+    );
+
+    expect(services.app.depends_on).not.toHaveProperty("mongo");
+    expect(services.app.environment.MONGODB_URI).toBe("mongodb+srv://app:secret@cluster.example/reodite");
   });
 
   it("runs the application container without root privileges", () => {

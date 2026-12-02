@@ -7,7 +7,6 @@ describe("MongoDB connection", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.unstubAllEnvs();
-    vi.stubEnv("USE_EXTERNAL_MONGODB", "false");
     vi.stubEnv("MONGODB_APP_USERNAME", "reodite");
     vi.stubEnv("MONGODB_APP_PASSWORD", "secret");
     mocks.connect.mockReset().mockResolvedValue({});
@@ -42,58 +41,41 @@ describe("MongoDB connection", () => {
     );
   });
 
-  it("requires a local password unless explicit Docker mode is enabled", async () => {
+  it("requires a local password when no Mongo URI is configured", async () => {
     vi.stubEnv("MONGODB_APP_PASSWORD", "");
-    vi.stubEnv("MONGODB_DOCKER_URI", "mongodb://stale:stale@mongo/reodite");
     const { connectDatabase } = await import("./db");
     expect(() => connectDatabase()).toThrow("MONGODB_APP_PASSWORD is required for local MongoDB");
     expect(mocks.connect).not.toHaveBeenCalled();
   });
 
-  it("uses the Docker URI only when Docker mode is explicit", async () => {
-    vi.stubEnv("MONGODB_IN_DOCKER", "true");
-    vi.stubEnv("MONGODB_DOCKER_URI", "mongodb://reodite:secret@mongo:27017/reodite?authSource=reodite&replicaSet=rs0");
+  it("uses a configured Mongo URI without a mode flag or local credentials", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb://mongo:27017/reodite?replicaSet=rs0");
     vi.stubEnv("MONGODB_APP_PASSWORD", "");
     const { connectDatabase } = await import("./db");
 
     await connectDatabase();
 
-    expect(mocks.connect.mock.calls[0]?.[0]).toBe(
-      "mongodb://reodite:secret@mongo:27017/reodite?authSource=reodite&replicaSet=rs0",
-    );
+    expect(mocks.connect).toHaveBeenCalledExactlyOnceWith("mongodb://mongo:27017/reodite?replicaSet=rs0", {
+      maxPoolSize: 10,
+      serverSelectionTimeoutMS: 10_000,
+    });
   });
 
-  it("uses the Compose URI when configured without external Mongo mode", async () => {
-    vi.stubEnv("MONGODB_IN_DOCKER", "true");
-    vi.stubEnv("MONGODB_DOCKER_URI", "mongodb://mongo:27017/reodite?replicaSet=rs0");
-    vi.stubEnv("MONGODB_APP_PASSWORD", "");
-    const { connectDatabase } = await import("./db");
-
-    await connectDatabase();
-
-    expect(mocks.connect.mock.calls[0]?.[0]).toBe("mongodb://mongo:27017/reodite?replicaSet=rs0");
-  });
-
-  it("prefers the external URI over the Compose URI when external mode is enabled", async () => {
-    vi.stubEnv("USE_EXTERNAL_MONGODB", "true");
-    vi.stubEnv("MONGODB_URI", "mongodb+srv://user:secret@cluster.example/reodite");
-    vi.stubEnv("MONGODB_IN_DOCKER", "true");
-    vi.stubEnv("MONGODB_DOCKER_URI", "mongodb://mongo:27017/reodite?replicaSet=rs0");
-    const { connectDatabase } = await import("./db");
-
-    await connectDatabase();
-
-    expect(mocks.connect.mock.calls[0]?.[0]).toBe("mongodb+srv://user:secret@cluster.example/reodite");
-  });
-
-  it("requires and uses the external Mongo URI only when enabled", async () => {
-    vi.stubEnv("USE_EXTERNAL_MONGODB", "true");
+  it("uses the configured URI even when local credentials are also present", async () => {
     vi.stubEnv("MONGODB_URI", "mongodb+srv://user:secret@cluster.example/reodite");
     const { connectDatabase } = await import("./db");
 
     await connectDatabase();
 
     expect(mocks.connect.mock.calls[0]?.[0]).toBe("mongodb+srv://user:secret@cluster.example/reodite");
+  });
+
+  it("requires a URI or local credentials", async () => {
+    vi.stubEnv("MONGODB_URI", "");
+    vi.stubEnv("MONGODB_APP_PASSWORD", "");
+    const { connectDatabase } = await import("./db");
+    expect(() => connectDatabase()).toThrow("MONGODB_APP_PASSWORD is required for local MongoDB");
+    expect(mocks.connect).not.toHaveBeenCalled();
   });
 
   it.each(["0", "1.5", "2147483648"])('rejects invalid local port "%s"', async (port) => {

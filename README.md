@@ -47,12 +47,12 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
    MONGO_ROOT_PASSWORD=<a unique secret>
    ```
 
-   Generate the password with `openssl rand -hex 32`. Keep `.env` private. For shared or external MongoDB, set `USE_EXTERNAL_MONGODB=true` and use a scoped account in `MONGODB_URI`.
+   Generate the password with `openssl rand -hex 32`. Keep `.env` private. To use external MongoDB, set `MONGODB_URI` to a scoped account’s connection string and add `docker-compose.external.yml` to the Compose command.
 
 4. Start MongoDB and Meilisearch, then validate and index the campus data:
 
    ```bash
-   docker compose up -d mongo meilisearch
+   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo meilisearch
    npm run validate:documents
    npm run ingest
    ```
@@ -92,8 +92,7 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 | ------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | `LLM_MODEL`                           | Model name                                                   | Provider default                                                            |
 | `LLM_BASE_URL`                        | Custom LLM endpoint                                          | Provider default                                                            |
-| `USE_EXTERNAL_MONGODB`                | Use external MongoDB instead of local Compose MongoDB        | `false`                                                                     |
-| `MONGODB_URI`                         | External MongoDB connection URI                              | Required when `USE_EXTERNAL_MONGODB=true`; use a scoped account             |
+| `MONGODB_URI`                         | MongoDB connection URI                                       | Leave empty for local Compose; set to a scoped URI for external MongoDB     |
 | `MONGO_ROOT_USERNAME`                 | Local Compose MongoDB username                               | `root`                                                                      |
 | `MONGODB_PORT`                        | Local MongoDB host port                                      | `27017`                                                                     |
 | `MEILI_URL`                           | Meilisearch address                                          | `http://localhost:7700` for host commands; Compose uses its service address |
@@ -119,7 +118,7 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 
 ## Run the app in Docker
 
-Compose connects to its `mongo` service by name. The app and backup use the local Mongo root account, so use this setup only for private self-hosting. Use a scoped `MONGODB_URI` for shared or external MongoDB.
+Compose connects to its `mongo` service by name when `MONGODB_URI` is empty. The app and backup use the local Mongo root account, so use this setup only for private self-hosting. Set `MONGODB_URI` to a scoped account for shared or external MongoDB; add `-f docker-compose.external.yml` to skip the local Mongo service.
 
 If your LLM runs outside Docker, set `LLM_BASE_URL` to an address reachable from the app container. Inside the container, `localhost` refers to the container itself.
 
@@ -139,10 +138,10 @@ Set these values in `.env` before deployment:
 | `MEILI_API_KEY`            | Read-only Meilisearch key.  | Create after Meilisearch starts. Production requires this key.                       |
 | `TRUSTED_CLIENT_IP_HEADER` | Proxy header name, if used. | Use only if the proxy overwrites it with one client IP and blocks direct app access. |
 
-1. Start MongoDB and Meilisearch. Keep the app stopped:
+1. Start MongoDB and Meilisearch. Keep the app stopped. For local Compose MongoDB, add `-f docker-compose.local.yml`. For external MongoDB, use `-f docker-compose.external.yml` and set `MONGODB_URI`.
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.production.yml up -d mongo meilisearch
+docker compose -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.production.yml --profile local-mongo up -d mongo meilisearch
 ```
 
 2. Create the read-only `MEILI_API_KEY`. Run this command from a shell where `MEILI_MASTER_KEY` is set:
@@ -177,10 +176,10 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --bu
 
 Use the Compose operations profile for these tasks:
 
-| Task                   | Command                                                                                               | Result                                         |
-| ---------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Rebuild search indexes | `docker compose -f docker-compose.yml -f docker-compose.production.yml --profile ops run --rm ingest` | Reads campus data and updates Meilisearch.     |
-| Back up MongoDB        | `docker compose -f docker-compose.yml -f docker-compose.production.yml --profile ops run --rm backup` | Writes a compressed archive under `./backups`. |
+| Task                   | Command                                                                                                                                                 | Result                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Rebuild search indexes | `docker compose -f docker-compose.yml -f docker-compose.production.yml --profile ops run --rm ingest`                                                   | Reads campus data and updates Meilisearch.     |
+| Back up MongoDB        | `docker compose -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.production.yml --profile ops --profile local-mongo run --rm backup` | Writes a compressed archive under `./backups`. |
 
 Copy backups off the server. Protect them like the live database because they contain accounts and conversations.
 
