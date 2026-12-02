@@ -47,7 +47,11 @@ export function generateSessionTitle(
       owner.signal.throwIfAborted();
       clearTimeout(deadline);
       release();
-      await recordTokenUsage(userId, result.totalTokens);
+      try {
+        await recordTokenUsage(userId, result.totalTokens);
+      } catch (error) {
+        console.error("[title-gen] Failed to record token usage:", error instanceof Error ? error.message : error);
+      }
       const raw = (result.message.content ?? [])
         .map((b) => b.text)
         .filter(Boolean)
@@ -56,7 +60,7 @@ export function generateSessionTitle(
         .replace(/^["']|["']$/g, "") // strip wrapping quotes
         .slice(0, 60);
       if (raw) {
-        await updateSessionTitle(userId, sessionId, userMessage.slice(0, 80), raw);
+        await updateSessionTitle(userId, sessionId, raw);
       }
     } catch (e) {
       console.error("[title-gen] Failed to generate session title:", e);

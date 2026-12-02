@@ -312,7 +312,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
       "User reference does not exist",
     );
     await expect(renameSession(userId, sessionId, "Late rename")).resolves.toBe(false);
-    await expect(updateSessionTitle(userId, sessionId, "", "Late title")).resolves.toBeUndefined();
+    await expect(updateSessionTitle(userId, sessionId, "Late title")).resolves.toBeUndefined();
     await expect(Message.countDocuments({ sessionId })).resolves.toBe(101);
 
     await expect(deleteAccount(userId)).resolves.toBe(true);
@@ -330,6 +330,8 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
 
     await expect(listSessions(userId)).resolves.toMatchObject([{ session_id: sessionId, title: "" }]);
     await appendExchange(userId, sessionId, "Question", "Answer");
+    await updateSessionTitle(userId, sessionId, "Course planning");
+    await expect(Session.findById(sessionId).lean()).resolves.toMatchObject({ title: "Course planning" });
     await expect(getSessionMessages(userId, sessionId)).resolves.toEqual([
       { role: "user", content: "Question", citations: null },
       { role: "assistant", content: "Answer", citations: null },

@@ -22,7 +22,7 @@ describe("generated session titles", () => {
     generateSessionTitle("u1", "sid", "question", "answer");
 
     await vi.waitFor(() => {
-      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "sid", "question", "Course planning");
+      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "sid", "Course planning");
     });
   });
 
@@ -30,17 +30,26 @@ describe("generated session titles", () => {
     mocks.converse.mockResolvedValue({ message: { content: [{ text: "Course planning" }] }, totalTokens: 42 });
     generateSessionTitle("u1", "s1", "Plan my courses", "Your plan");
     await vi.waitFor(() =>
-      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith(
-        "u1",
-        "s1",
-        "Plan my courses",
-        "Course planning",
-      ),
+      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "s1", "Course planning"),
     );
     expect(mocks.recordTokenUsage).toHaveBeenCalledExactlyOnceWith("u1", 42);
     expect(mocks.recordTokenUsage.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.updateSessionTitle.mock.invocationCallOrder[0],
     );
+  });
+
+  it("saves the generated title when usage recording fails", async () => {
+    mocks.converse.mockResolvedValue({ message: { content: [{ text: "Course planning" }] }, totalTokens: 42 });
+    mocks.recordTokenUsage.mockRejectedValueOnce(new Error("usage write failed"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    generateSessionTitle("u1", "s1", "Plan my courses", "Your plan");
+
+    await vi.waitFor(() =>
+      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "s1", "Course planning"),
+    );
+    expect(log).toHaveBeenCalledWith("[title-gen] Failed to record token usage:", "usage write failed");
+    log.mockRestore();
   });
 
   it("limits concurrent title requests and aborts work at its deadline", async () => {

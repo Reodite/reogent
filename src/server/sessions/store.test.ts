@@ -194,9 +194,9 @@ describe("session writes", () => {
     mocks.sessionUpdateOne.mockResolvedValue({ matchedCount: 1 });
     const { updateSessionTitle, renameSession } = await import("./store");
 
-    await updateSessionTitle("u1", "sid", "Initial title", "Generated title");
+    await updateSessionTitle("u1", "sid", "Generated title");
     expect(mocks.sessionUpdateOne).toHaveBeenCalledWith(
-      { _id: "sid", userId: "u1", title: "Initial title", nextMessageOrder: 2 },
+      { _id: "sid", userId: "u1", title: null, nextMessageOrder: 2 },
       { $set: { title: "Generated title", updatedAt: expect.any(Date) } },
       { session: mongoSession },
     );
@@ -212,7 +212,7 @@ describe("session writes", () => {
     mocks.userFindOneAndUpdate.mockResolvedValue(null);
     const { updateSessionTitle, renameSession } = await import("./store");
 
-    await expect(updateSessionTitle("u1", "sid", "Initial title", "Generated title")).resolves.toBeUndefined();
+    await expect(updateSessionTitle("u1", "sid", "Generated title")).resolves.toBeUndefined();
     await expect(renameSession("u1", "sid", "Renamed")).resolves.toBe(false);
     expect(mocks.sessionUpdateOne).not.toHaveBeenCalled();
   });
@@ -221,9 +221,7 @@ describe("session writes", () => {
     mocks.userFindOneAndUpdate.mockRejectedValue(new Error("database unavailable"));
     const { updateSessionTitle } = await import("./store");
 
-    await expect(updateSessionTitle("u1", "sid", "Initial title", "Generated title")).rejects.toThrow(
-      "database unavailable",
-    );
+    await expect(updateSessionTitle("u1", "sid", "Generated title")).rejects.toThrow("database unavailable");
     expect(mocks.sessionUpdateOne).not.toHaveBeenCalled();
   });
 

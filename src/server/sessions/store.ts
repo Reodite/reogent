@@ -181,12 +181,7 @@ async function appendExchangeTransaction(
 }
 
 /** Updates the first-exchange title and recency only before another exchange or rename. */
-export async function updateSessionTitle(
-  userId: string,
-  sessionId: string,
-  initialTitle: string,
-  title: string,
-): Promise<void> {
+export async function updateSessionTitle(userId: string, sessionId: string, title: string): Promise<void> {
   await connectDatabase();
   const mongoSession = await Session.startSession();
   try {
@@ -198,7 +193,7 @@ export async function updateSessionTitle(
         throw error;
       }
       await Session.updateOne(
-        { _id: sessionId, userId, title: initialTitle, nextMessageOrder: 2 },
+        { _id: sessionId, userId, title: null, nextMessageOrder: 2 },
         { $set: { title, updatedAt: new Date() } },
         { session: mongoSession },
       );
