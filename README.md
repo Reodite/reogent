@@ -16,7 +16,7 @@ Reodite can answer both parts in one conversation. Some answers include a map or
 
 ## Run Reodite on your computer
 
-Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports OpenAI-compatible services, Anthropic, and Google; configure the provider in the [configuration reference](#configuration-reference).
+Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports OpenAI-compatible services, Anthropic, and Google.
 
 1. Clone the repository:
 
@@ -38,7 +38,9 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
    cp .env.example .env
    ```
 
-   Set `LLM_API_TYPE` and `LLM_API_KEY` for your provider. For local MongoDB, set:
+   The sample file is [`.env.example`](.env.example). For more details, see the [configuration reference](#configuration-reference).
+
+   For local MongoDB, set:
 
    ```dotenv
    MONGO_ROOT_USERNAME=root
@@ -88,7 +90,7 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 
 | Variable                              | Purpose                                                      | Default or guidance                                                         |
 | ------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `LLM_MODEL`                           | Model name                                                   | Provider default; `.env.example` uses `llama3.1`                            |
+| `LLM_MODEL`                           | Model name                                                   | Provider default                                                            |
 | `LLM_BASE_URL`                        | Custom LLM endpoint                                          | Provider default                                                            |
 | `USE_EXTERNAL_MONGODB`                | Use external MongoDB instead of local Compose MongoDB        | `false`                                                                     |
 | `MONGODB_URI`                         | External MongoDB connection URI                              | Required when `USE_EXTERNAL_MONGODB=true`; use a scoped account             |
