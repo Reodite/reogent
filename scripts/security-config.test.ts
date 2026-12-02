@@ -50,7 +50,7 @@ describe("deployment security defaults", () => {
   });
 
   it.skipIf(!composeAvailable)("resolves default and overridden host ports in Compose config", () => {
-    const defaults = { ...process.env };
+    const defaults = { ...process.env, MONGO_ROOT_PASSWORD: "compose-test-password" };
     delete defaults.MONGODB_PORT;
     delete defaults.MEILISEARCH_PORT;
     const defaultServices = renderCompose(defaults);

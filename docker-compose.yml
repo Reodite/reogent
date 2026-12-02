@@ -16,8 +16,8 @@ services:
     environment:
       - USE_EXTERNAL_MONGODB=${USE_EXTERNAL_MONGODB:-false}
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
-      - MONGODB_IN_DOCKER=true
-      - MONGODB_DOCKER_URI=${MONGODB_DOCKER_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
+      - MONGODB_APP_USERNAME=${MONGO_ROOT_USERNAME:-root}
+      - MONGODB_APP_PASSWORD=${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
       - DATABASE_URL=
       - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
@@ -52,8 +52,8 @@ services:
     environment:
       - USE_EXTERNAL_MONGODB=${USE_EXTERNAL_MONGODB:-false}
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
-      - MONGODB_IN_DOCKER=true
-      - MONGODB_DOCKER_URI=${MONGODB_DOCKER_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
+      - MONGODB_APP_USERNAME=${MONGO_ROOT_USERNAME:-root}
+      - MONGODB_APP_PASSWORD=${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
       - DATABASE_URL=
       - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
@@ -86,21 +86,30 @@ services:
         condition: service_healthy
     volumes:
       - ./backups:/backups
-    command: sh -c 'mongodump --uri="mongodb://mongo:27017/reodite?replicaSet=rs0" --archive="/backups/reodite-$$(date -u +%Y%m%dT%H%M%SZ).archive" --gzip'
+    environment:
+      MONGO_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
+    command: sh -c 'mongodump --uri="mongodb://$${MONGO_ROOT_USERNAME}:$${MONGO_ROOT_PASSWORD}@mongo:27017/reodite?authSource=admin&replicaSet=rs0" --archive="/backups/reodite-$$(date -u +%Y%m%dT%H%M%SZ).archive" --gzip'
 
   mongo:
     image: mongo:8
     restart: unless-stopped
     ports:
       - "127.0.0.1:${MONGODB_PORT:-27017}:27017"
-    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
+    entrypoint: ["/bin/bash", "/usr/local/bin/mongo-entrypoint-with-keyfile"]
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--auth", "--keyFile", "/data/db/.keyfile"]
     volumes:
       - mongodata:/data/db
+      - ./scripts/mongo-entrypoint.sh:/usr/local/bin/mongo-entrypoint-with-keyfile:ro
     healthcheck:
       test:
         - CMD-SHELL
         - >-
-          mongosh --quiet --eval 'try { rs.status().ok ? quit(0) : quit(1) }
+          mongosh --quiet "mongodb://$${MONGO_INITDB_ROOT_USERNAME}:$${MONGO_INITDB_ROOT_PASSWORD}@localhost:27017/admin?authSource=admin&directConnection=true"
+          --eval 'try { rs.status().ok ? quit(0) : quit(1) }
           catch (error) { rs.initiate({_id:"rs0",members:[{_id:0,host:"mongo:27017"}]}); quit(1) }'
       interval: 5s
       timeout: 5s
