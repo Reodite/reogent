@@ -1,14 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), find: vi.fn(), updateOne: vi.fn(), deleteOne: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  connectDatabase: vi.fn(),
+  userExists: vi.fn(),
+  find: vi.fn(),
+  updateOne: vi.fn(),
+  deleteOne: vi.fn(),
+}));
 vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
-vi.mock("./db/models", () => ({ BuildingFavorite: mocks }));
+vi.mock("./db/models", () => ({ User: { exists: mocks.userExists }, BuildingFavorite: mocks }));
 
 const { listBuildingFavorites, setBuildingFavorite } = await import("./building-favorites");
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.connectDatabase.mockResolvedValue(undefined);
+  mocks.userExists.mockResolvedValue({ _id: "u1" });
 });
 
 describe("building favorites", () => {
@@ -52,5 +59,22 @@ describe("building favorites", () => {
     const conflict = { code: 11000, keyValue: { _id: "other" } };
     mocks.updateOne.mockRejectedValueOnce(conflict);
     await expect(setBuildingFavorite("u1", "IBLC", true)).rejects.toBe(conflict);
+  });
+
+  it("rejects malformed favorite values before writing", async () => {
+    await expect(setBuildingFavorite("u1", "bad code", true)).rejects.toThrow("Invalid building code");
+    await expect(setBuildingFavorite("u1", "CHEM", "yes" as never)).rejects.toThrow("Invalid favorite state");
+    expect(mocks.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("rejects an empty user ID before connecting", async () => {
+    await expect(setBuildingFavorite("", "CHEM", true)).rejects.toThrow("Invalid user reference");
+    expect(mocks.connectDatabase).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing user reference before writing", async () => {
+    mocks.userExists.mockResolvedValue(null);
+    await expect(setBuildingFavorite("missing", "CHEM", true)).rejects.toThrow("User reference does not exist");
+    expect(mocks.updateOne).not.toHaveBeenCalled();
   });
 });

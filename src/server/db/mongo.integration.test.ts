@@ -140,9 +140,38 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
   it("persists per-user profile, schedule, plan, and favorite records", async () => {
     const userIds = [randomUUID(), randomUUID()];
     userDataIds.push(...userIds);
+    importedUsers.push(...userIds);
     const profiles: StudentProfile[] = [{ preferred_name: "Ada" }, { preferred_name: "Grace" }];
-    const schedules = [{ entries: ["CPSC 110"] }, { entries: ["MATH 100"] }];
-    const plans = [{ years: [{ id: "ada-year" }] }, { years: [{ id: "grace-year" }] }];
+    const schedules = ["CPSC 110", "MATH 100"].map((code) => ({
+      entries: [{ code, section: "101", term: "2026W1" }],
+      activeTerm: "2026W1",
+    }));
+    const plans = userIds.map((id) => ({
+      schemaVersion: 2 as const,
+      years: Array.from({ length: 3 }, (_, index) => ({
+        id: `${id}-year-${index + 1}`,
+        label: `Year ${index + 1}`,
+        terms: [
+          { season: "w1" as const, kind: "study" as const, blocks: [] },
+          { season: "w2" as const, kind: "study" as const, blocks: [] },
+        ],
+      })),
+      faculty: null,
+      major: null,
+      minor: null,
+      coop: false,
+      sidebarCollapsed: false,
+      lookupQuery: "",
+      ignoredBlocks: [],
+      checkedRequirements: [],
+    }));
+
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `user-data-${index}-${id}` })),
+      {
+        ordered: true,
+      },
+    );
 
     await Promise.all([
       saveProfile(userIds[0], profiles[0]),
@@ -159,6 +188,9 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await expect(setBuildingFavorite(userIds[0], "IKB", true)).resolves.toEqual(["IKB"]);
     await expect(listBuildingFavorites(userIds[1])).resolves.toEqual([]);
     await expect(setBuildingFavorite(userIds[0], "IKB", false)).resolves.toEqual([]);
+    await expect(saveProfile(randomUUID(), { preferred_name: "Unknown" })).rejects.toThrow(
+      "User reference does not exist",
+    );
   });
 
   it("connects direct session calls and reads existing ordered message documents", async () => {

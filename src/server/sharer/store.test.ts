@@ -87,6 +87,7 @@ const {
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.connectDatabase.mockResolvedValue(undefined);
+  mocks.userExists.mockResolvedValue({ _id: "u1" });
   mocks.groupStartSession.mockResolvedValue(mongoSession);
   mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
   mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
@@ -99,15 +100,38 @@ beforeEach(() => {
 describe("person persistence", () => {
   it("stores caller data with server-owned identity and timestamp", async () => {
     mocks.personFindOneAndUpdate.mockResolvedValue(undefined);
-    const saved = await savePerson("u1", { handle: "ada", avatar: { kind: "emoji" }, schedule: { sections: [] } });
+    const schedule = { sections: [], importedAt: "2026-01-01T00:00:00.000Z" };
+    const saved = await savePerson("u1", {
+      handle: "ada",
+      avatar: { kind: "emoji", emoji: "🦊", color: "#4d9de0" },
+      schedule,
+    });
 
-    expect(saved).toMatchObject({ id: "u1", handle: "ada", schedule: { sections: [] } });
+    expect(saved).toMatchObject({ id: "u1", handle: "ada", schedule });
     expect(mocks.connectDatabase).toHaveBeenCalledOnce();
     expect(mocks.personFindOneAndUpdate).toHaveBeenCalledWith(
       { _id: "u1" },
       { $set: { person: saved, updatedAt: expect.any(Date) } },
       { upsert: true, runValidators: true },
     );
+  });
+
+  it("rejects malformed person data before connecting or writing", async () => {
+    await expect(savePerson("u1", { handle: "ada", avatar: {}, schedule: null })).rejects.toThrow("value.avatar.kind");
+    expect(mocks.connectDatabase).not.toHaveBeenCalled();
+    expect(mocks.personFindOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing user reference before upserting", async () => {
+    mocks.userExists.mockResolvedValue(null);
+    await expect(
+      savePerson("missing", {
+        handle: "ada",
+        avatar: { kind: "initials", initials: "AD", color: "#4d9de0" },
+        schedule: null,
+      }),
+    ).rejects.toThrow("User reference does not exist");
+    expect(mocks.personFindOneAndUpdate).not.toHaveBeenCalled();
   });
 });
 

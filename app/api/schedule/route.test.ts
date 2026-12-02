@@ -84,6 +84,14 @@ describe("PUT /api/schedule", () => {
     expect(saveSchedule).not.toHaveBeenCalled();
   });
 
+  it("rejects an overlong active term before saving", async () => {
+    const response = await PUT(
+      req({ method: "PUT", body: JSON.stringify({ entries: [], activeTerm: "x".repeat(101) }) }),
+    );
+    expect(response.status).toBe(400);
+    expect(saveSchedule).not.toHaveBeenCalled();
+  });
+
   it("requires JSON and rejects invalid JSON", async () => {
     const plain = req({ method: "PUT", body: JSON.stringify(SCHEDULE), headers: { "content-type": "text/plain" } });
     expect((await PUT(plain)).status).toBe(415);

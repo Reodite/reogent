@@ -1,5 +1,6 @@
 import { connectDatabase } from "./db";
 import { BuildingFavorite } from "./db/models";
+import { requireUserReference, validateUserId } from "./db/references";
 
 export async function listBuildingFavorites(userId: string): Promise<string[]> {
   await connectDatabase();
@@ -13,7 +14,13 @@ async function readBuildingFavorites(userId: string): Promise<string[]> {
 
 /** Applies the requested saved state idempotently and returns the account's ordered codes. */
 export async function setBuildingFavorite(userId: string, buildingCode: string, saved: boolean): Promise<string[]> {
+  validateUserId(userId);
+  if (typeof buildingCode !== "string" || !/^[A-Z0-9_-]{1,8}$/.test(buildingCode)) {
+    throw new Error("Invalid building code");
+  }
+  if (typeof saved !== "boolean") throw new Error("Invalid favorite state");
   await connectDatabase();
+  await requireUserReference(userId);
   if (saved) {
     try {
       await BuildingFavorite.updateOne(

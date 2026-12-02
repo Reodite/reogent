@@ -1,6 +1,7 @@
-import type { StudentProfile } from "@/src/shared/profile";
+import { parseProfile, type StudentProfile } from "@/src/shared/profile";
 import { connectDatabase } from "./db";
 import { UserProfile } from "./db/models";
+import { requireUserReference, validateUserId } from "./db/references";
 
 /** Returns the saved profile without unsupported appearance values, or null when none exists. */
 export async function getProfile(userId: string): Promise<StudentProfile | null> {
@@ -13,10 +14,14 @@ export async function getProfile(userId: string): Promise<StudentProfile | null>
 
 /** Upserts the caller's profile. */
 export async function saveProfile(userId: string, data: StudentProfile): Promise<void> {
+  validateUserId(userId);
+  const parsed = parseProfile(data);
+  if (!parsed.ok) throw new Error(parsed.error);
   await connectDatabase();
+  await requireUserReference(userId);
   await UserProfile.findOneAndUpdate(
     { _id: userId },
-    { $set: { data, updatedAt: new Date() } },
+    { $set: { data: parsed.value, updatedAt: new Date() } },
     { upsert: true, runValidators: true },
   );
 }

@@ -56,7 +56,31 @@ const { POST: vote } = await import("./pulse/vote/route");
 const routes = [
   { name: "chat", run: chat, max: 262_144, body: { messages: [{ role: "user", content: "hi" }] }, status: 200 },
   { name: "favorite", run: favorite, max: 256, body: { code: "CHEM", saved: true }, status: 200 },
-  { name: "plan", run: plan, max: 262_144, body: { years: [] }, status: 204 },
+  {
+    name: "plan",
+    run: plan,
+    max: 262_144,
+    body: {
+      schemaVersion: 2,
+      years: Array.from({ length: 3 }, (_, index) => ({
+        id: `year-${index + 1}`,
+        label: `Year ${index + 1}`,
+        terms: [
+          { season: "w1", kind: "study", blocks: [] },
+          { season: "w2", kind: "study", blocks: [] },
+        ],
+      })),
+      faculty: null,
+      major: null,
+      minor: null,
+      coop: false,
+      sidebarCollapsed: false,
+      lookupQuery: "",
+      ignoredBlocks: [],
+      checkedRequirements: [],
+    },
+    status: 204,
+  },
   { name: "profile", run: profile, max: 4096, body: {}, status: 204 },
   { name: "schedule", run: schedule, max: 262_144, body: { entries: [] }, status: 204 },
   {

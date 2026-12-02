@@ -103,6 +103,10 @@ describe("sharer schedule routes", () => {
 
   it("PUT rejects null and malformed schedules", async () => {
     expect((await putSchedule(json(null))).status).toBe(400);
+    expect(
+      (await putSchedule(json({ ...validPerson, avatar: { kind: "emoji", emoji: "x".repeat(17), color: "#4d9de0" } })))
+        .status,
+    ).toBe(400);
     expect((await putSchedule(json({ ...validPerson, schedule: { sections: [{}], importedAt: "x" } }))).status).toBe(
       400,
     );

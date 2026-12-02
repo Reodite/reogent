@@ -1,6 +1,8 @@
 import { randomInt } from "node:crypto";
+import { sharerPersonDataSchema } from "@/src/shared/user-data-schemas";
 import { connectDatabase } from "../db";
 import { SharerGroup, SharerGroupMember, SharerPerson as SharerPersonModel, User } from "../db/models";
+import { requireUserReference, validateUserId } from "../db/references";
 
 const CODE_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const CODE_LENGTH = 8;
@@ -84,12 +86,15 @@ export async function getPerson(userId: string): Promise<SharerPerson | null> {
 
 /** Upserts the caller's person record. The server owns id/updatedAt. */
 export async function savePerson(userId: string, body: { handle: string; avatar: unknown; schedule: unknown }) {
+  validateUserId(userId);
+  const parsed = sharerPersonDataSchema.parse(body);
   await connectDatabase();
+  await requireUserReference(userId);
   const person: SharerPerson = {
     id: userId,
-    handle: body.handle,
-    avatar: body.avatar,
-    schedule: body.schedule,
+    handle: parsed.handle,
+    avatar: parsed.avatar,
+    schedule: parsed.schedule,
     updatedAt: new Date().toISOString(),
   };
   await SharerPersonModel.findOneAndUpdate(

@@ -1,12 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getProfile, saveProfile } from "./profile";
 
-const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), findById: vi.fn(), findOneAndUpdate: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  connectDatabase: vi.fn(),
+  userExists: vi.fn(),
+  findById: vi.fn(),
+  findOneAndUpdate: vi.fn(),
+}));
 vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
-vi.mock("./db/models", () => ({ UserProfile: mocks }));
+vi.mock("./db/models", () => ({ User: { exists: mocks.userExists }, UserProfile: mocks }));
 
 beforeEach(() => {
   mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
+  mocks.userExists.mockReset().mockResolvedValue({ _id: "u1" });
   mocks.findById.mockReset();
   mocks.findOneAndUpdate.mockReset().mockResolvedValue(undefined);
 });
@@ -44,5 +50,17 @@ describe("profile persistence", () => {
       { $set: { data: profile, updatedAt: expect.any(Date) } },
       { upsert: true, runValidators: true },
     );
+  });
+
+  it("rejects malformed profiles before connecting or writing", async () => {
+    await expect(saveProfile("u1", { year: 11 })).rejects.toThrow("year must be an integer from 1 to 10");
+    expect(mocks.connectDatabase).not.toHaveBeenCalled();
+    expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing user reference before upserting", async () => {
+    mocks.userExists.mockResolvedValue(null);
+    await expect(saveProfile("missing", { year: 3 })).rejects.toThrow("User reference does not exist");
+    expect(mocks.findOneAndUpdate).not.toHaveBeenCalled();
   });
 });

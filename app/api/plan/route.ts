@@ -1,5 +1,7 @@
 import { requireUser } from "@/src/server/auth";
 import { getPlan, savePlan } from "@/src/server/plans";
+import { parseWith } from "@/src/shared/schema";
+import { degreePlanSchema } from "@/src/shared/user-data-schemas";
 import { json, readJson, serverError } from "../http";
 
 // Generous ceiling for a serialized plan (a full 6-year board is a few KB);
@@ -25,12 +27,10 @@ export async function PUT(request: Request): Promise<Response> {
     const result = await readJson(request, MAX_PLAN_BYTES);
     if (result instanceof Response) return result;
     const { body } = result;
-    // Minimal shape check — the plan is otherwise opaque client state.
-    if (!body || typeof body !== "object" || !Array.isArray((body as { years?: unknown }).years)) {
-      return json({ error: "Body must be a plan object with a years array" }, 400);
-    }
+    const parsed = parseWith(degreePlanSchema, body);
+    if (!parsed.ok) return json({ error: parsed.error }, 400);
 
-    await savePlan(user.sub, body);
+    await savePlan(user.sub, parsed.value);
     return new Response(null, { status: 204 });
   } catch (e) {
     return serverError(e);

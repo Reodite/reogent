@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import type { Citation } from "@/src/shared/citations/citation";
+import { activityBlockListSchema, citationListSchema } from "@/src/shared/user-data-schemas";
 import type { ActivityBlock, ChatMessage, SessionSummary } from "../core/types";
 import { connectDatabase } from "../db";
 import { Message, OAuthAccount, Session, User } from "../db/models";
@@ -61,10 +62,27 @@ export async function appendExchange(
   activity?: ActivityBlock[],
   citations?: Citation[] | null,
 ): Promise<void> {
+  if (typeof userMessage !== "string" || userMessage.length > 32_000) throw new Error("Invalid user message");
+  if (typeof assistantMessage !== "string" || assistantMessage.length > 32_000) {
+    throw new Error("Invalid assistant message");
+  }
+  const parsedActivity = activity === undefined ? undefined : activityBlockListSchema.parse(activity);
+  const parsedCitations = citations == null ? null : citationListSchema.parse(citations);
+  const extraBytes = Buffer.byteLength(
+    JSON.stringify({ activity: parsedActivity ?? null, citations: parsedCitations }),
+  );
+  if (extraBytes > 262_144) throw new Error("Message metadata exceeds the size limit");
   await connectDatabase();
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await appendExchangeTransaction(userId, sessionId, userMessage, assistantMessage, activity, citations);
+      await appendExchangeTransaction(
+        userId,
+        sessionId,
+        userMessage,
+        assistantMessage,
+        parsedActivity,
+        parsedCitations,
+      );
       return;
     } catch (error) {
       if (isDuplicateKey(error)) {

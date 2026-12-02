@@ -137,6 +137,27 @@ describe("session writes", () => {
     expect(mongoSession.endSession).toHaveBeenCalledOnce();
   });
 
+  it("rejects malformed message metadata before connecting", async () => {
+    const { appendExchange } = await import("./store");
+    await expect(
+      appendExchange("u1", "sid", "question", "answer", [{ type: "invalid" as never, content: "x" }]),
+    ).rejects.toThrow("value[0].type");
+    await expect(appendExchange("u1", "sid", "question", "answer", undefined, [{ index: 0 } as never])).rejects.toThrow(
+      "value[0].index",
+    );
+    expect(mocks.connectDatabase).not.toHaveBeenCalled();
+    expect(mocks.messageCreate).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized metadata before connecting", async () => {
+    const { appendExchange } = await import("./store");
+    const activity = [{ type: "thinking" as const, content: "x", result: "x".repeat(262_145) }];
+    await expect(appendExchange("u1", "sid", "question", "answer", activity)).rejects.toThrow(
+      "Message metadata exceeds the size limit",
+    );
+    expect(mocks.connectDatabase).not.toHaveBeenCalled();
+  });
+
   it("does not delete a missing session ID", async () => {
     mocks.sessionExists.mockReturnValue({ session: () => lean(null) });
     const { deleteSession } = await import("./store");
