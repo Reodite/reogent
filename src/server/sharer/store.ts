@@ -39,6 +39,36 @@ export type CreateGroupResult =
 export type JoinGroupResult =
   { group: GroupDetail; reason: null } | { group: null; reason: "unknown-group" | "group-limit" | "member-limit" };
 
+function isRetryableMembershipError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const mongoError = error as { code?: number; hasErrorLabel?: (label: string) => boolean };
+  return mongoError.code === 112 || mongoError.hasErrorLabel?.("TransientTransactionError") === true;
+}
+
+async function claimUserGroupChange(
+  userId: string,
+  session: Awaited<ReturnType<typeof User.startSession>>,
+): Promise<boolean> {
+  const result = await User.updateOne({ _id: userId }, { $currentDate: { sharerGroupUpdatedAt: true } }, { session });
+  return result.matchedCount > 0;
+}
+
+async function claimGroupMembershipChange(
+  code: string,
+  session: Awaited<ReturnType<typeof SharerGroup.startSession>>,
+): Promise<boolean> {
+  const result = await SharerGroup.updateOne(
+    { _id: code },
+    { $currentDate: { membershipUpdatedAt: true } },
+    { session },
+  );
+  return result.matchedCount > 0;
+}
+
+function waitForMembershipRetry(attempt: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+}
+
 function drawCode(): string {
   let code = "";
   for (let i = 0; i < CODE_LENGTH; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
@@ -80,8 +110,8 @@ export async function createGroup(ownerId: string, name: string): Promise<Create
     try {
       await session.withTransaction(async () => {
         groupLimitReached = false;
-        const owner = await User.updateOne({ _id: ownerId }, { $inc: { sharerGroupRevision: 1 } }, { session });
-        if (!owner.matchedCount) throw new Error("Group owner not found");
+        const ownerExists = await claimUserGroupChange(ownerId, session);
+        if (!ownerExists) throw new Error("Group owner not found");
         const groupCount = await SharerGroupMember.countDocuments({ userId: ownerId }).session(session);
         if (groupCount >= MAX_GROUPS_PER_USER) {
           groupLimitReached = true;
@@ -95,6 +125,10 @@ export async function createGroup(ownerId: string, name: string): Promise<Create
       return group ? { group, reason: null } : { group: null, reason: "allocation-failed" };
     } catch (error) {
       if (isGroupCodeDuplicate(error, code)) continue;
+      if (isRetryableMembershipError(error) && attempt < CODE_ATTEMPTS - 1) {
+        await waitForMembershipRetry(attempt);
+        continue;
+      }
       throw error;
     } finally {
       await session.endSession();
@@ -195,15 +229,15 @@ async function createMembership(
     try {
       await session.withTransaction(async () => {
         result = "unknown-group";
-        const owner = await User.updateOne({ _id: userId }, { $inc: { sharerGroupRevision: 1 } }, { session });
-        if (!owner.matchedCount) throw new Error("Group member not found");
-        const group = await SharerGroup.updateOne({ _id: code }, { $inc: { membershipRevision: 1 } }, { session });
-        if (!group.matchedCount) return;
         const memberExists = await SharerGroupMember.exists({ groupCode: code, userId }).session(session).lean();
         if (memberExists) {
           result = "joined";
           return;
         }
+        const ownerExists = await claimUserGroupChange(userId, session);
+        if (!ownerExists) throw new Error("Group member not found");
+        const groupExists = await claimGroupMembershipChange(code, session);
+        if (!groupExists) return;
         const userGroupCount = await SharerGroupMember.countDocuments({ userId }).session(session);
         if (userGroupCount >= MAX_GROUPS_PER_USER) {
           result = "group-limit";
@@ -219,6 +253,11 @@ async function createMembership(
       });
       return result;
     } catch (error) {
+      if (isRetryableMembershipError(error)) {
+        if (attempt === MEMBERSHIP_ATTEMPTS - 1) throw error;
+        await waitForMembershipRetry(attempt);
+        continue;
+      }
       if (!isMembershipDuplicate(error, code, userId)) throw error;
       const [group, member] = await Promise.all([
         SharerGroup.exists({ _id: code }),
@@ -248,12 +287,13 @@ export async function leaveGroup(userId: string, code: string): Promise<boolean>
     let deleted = false;
     await session.withTransaction(async () => {
       deleted = false;
-      const user = await User.updateOne({ _id: userId }, { $inc: { sharerGroupRevision: 1 } }, { session });
-      if (!user.matchedCount) return;
-      const group = await SharerGroup.updateOne({ _id: code }, { $inc: { membershipRevision: 1 } }, { session });
-      if (!group.matchedCount) return;
+      const userExists = await claimUserGroupChange(userId, session);
+      if (!userExists) return;
+      const groupExists = await claimGroupMembershipChange(code, session);
+      if (!groupExists) return;
       const result = await SharerGroupMember.deleteOne({ groupCode: code, userId }, { session });
-      deleted = result.deletedCount === 1;
+      if (result.deletedCount !== 1) return;
+      deleted = true;
     });
     return deleted;
   } finally {

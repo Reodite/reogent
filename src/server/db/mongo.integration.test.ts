@@ -314,6 +314,40 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await Promise.all(joinedUsers.map(({ userId }) => leaveGroup(userId, groupCode)));
   });
 
+  it("uses membership records for quota checks under concurrent requests", async () => {
+    const userIds = Array.from({ length: 53 }, () => randomUUID());
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `legacy-count-${index}-${id}` })),
+      { ordered: true },
+    );
+    const groups = [];
+    for (let index = 0; index < 51; index++) {
+      groups.push(await createGroup(userIds[index], `Quota group ${index}`));
+    }
+    const groupCodesCreated = groups.map((result) => result.group?.code);
+    if (groupCodesCreated.some((code) => !code)) throw new Error("Expected quota groups to be created");
+    groupCodes.push(...(groupCodesCreated as string[]));
+    const targetCode = groupCodesCreated[0] as string;
+
+    await Promise.all([
+      ...Array.from({ length: 18 }, (_, index) =>
+        SharerGroupMember.create({ groupCode: targetCode, userId: userIds[index + 1] }),
+      ),
+      ...Array.from({ length: 49 }, (_, index) =>
+        SharerGroupMember.create({ groupCode: groupCodesCreated[index + 1], userId: userIds[0] }),
+      ),
+    ]);
+
+    const groupJoins = await Promise.all([joinGroup(userIds[50], targetCode), joinGroup(userIds[51], targetCode)]);
+    expect(groupJoins.filter((result) => result.reason === null)).toHaveLength(1);
+    expect(groupJoins.filter((result) => result.reason === "member-limit")).toHaveLength(1);
+    const userJoin = await joinGroup(userIds[0], groupCodesCreated[50] as string);
+    expect(userJoin.reason).toBe("group-limit");
+    await expect(SharerGroupMember.countDocuments({ groupCode: targetCode })).resolves.toBe(20);
+    await expect(SharerGroupMember.countDocuments({ userId: userIds[0] })).resolves.toBe(50);
+  });
+
   it("creates one account for concurrent first OAuth sign-ins", async () => {
     const providerSubject = `integration-${runId}`;
     oauthSubjects.push(providerSubject);

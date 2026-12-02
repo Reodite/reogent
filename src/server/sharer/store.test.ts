@@ -6,10 +6,11 @@ const mocks = vi.hoisted(() => ({
   personFindOneAndUpdate: vi.fn(),
   groupStartSession: vi.fn(),
   groupCreate: vi.fn(),
-  groupFindById: vi.fn(),
   groupFind: vi.fn(),
   groupExists: vi.fn(),
   groupUpdateOne: vi.fn(),
+  groupFindOneAndUpdate: vi.fn(),
+  groupFindById: vi.fn(),
   memberCreate: vi.fn(),
   memberFind: vi.fn(),
   memberAggregate: vi.fn(),
@@ -17,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   memberDeleteOne: vi.fn(),
   memberCountDocuments: vi.fn(),
   userUpdateOne: vi.fn(),
+  userFindById: vi.fn(),
+  userFindOneAndUpdate: vi.fn(),
+  userExists: vi.fn(),
   userFind: vi.fn(),
   peopleFind: vi.fn(),
 }));
@@ -37,6 +41,7 @@ vi.mock("../db/models", () => ({
     startSession: mocks.groupStartSession,
     create: mocks.groupCreate,
     findById: mocks.groupFindById,
+    findOneAndUpdate: mocks.groupFindOneAndUpdate,
     find: mocks.groupFind,
     exists: mocks.groupExists,
     updateOne: mocks.groupUpdateOne,
@@ -49,11 +54,21 @@ vi.mock("../db/models", () => ({
     deleteOne: mocks.memberDeleteOne,
     countDocuments: mocks.memberCountDocuments,
   },
-  User: { find: mocks.userFind, updateOne: mocks.userUpdateOne },
+  User: {
+    find: mocks.userFind,
+    updateOne: mocks.userUpdateOne,
+    findById: mocks.userFindById,
+    findOneAndUpdate: mocks.userFindOneAndUpdate,
+    exists: mocks.userExists,
+  },
 }));
 
 function lean(value: unknown) {
   return { lean: async () => value };
+}
+
+function existsInSession(value: unknown) {
+  return { session: async () => value };
 }
 
 const {
@@ -75,6 +90,8 @@ beforeEach(() => {
   mocks.groupStartSession.mockResolvedValue(mongoSession);
   mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
   mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
+  mocks.userFindOneAndUpdate.mockResolvedValue({ _id: "u1" });
+  mocks.groupFindOneAndUpdate.mockResolvedValue({ _id: "aB12cD34" });
   mongoSession.withTransaction.mockReset().mockImplementation(async (callback) => callback());
   mongoSession.endSession.mockReset().mockResolvedValue(undefined);
 });
@@ -126,13 +143,12 @@ describe("group creation", () => {
     });
     expect(mocks.userUpdateOne).toHaveBeenCalledWith(
       { _id: "u1" },
-      { $inc: { sharerGroupRevision: 1 } },
+      { $currentDate: { sharerGroupUpdatedAt: true } },
       { session: mongoSession },
     );
   });
 
   it("rejects group creation at the 50-group user cap", async () => {
-    mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.memberCountDocuments.mockReturnValue({ session: () => MAX_GROUPS_PER_USER });
 
     await expect(createGroup("u1", "Crew")).resolves.toEqual({ group: null, reason: "group-limit" });
@@ -202,21 +218,25 @@ describe("group reads", () => {
 
 describe("group membership", () => {
   it("does not join an unknown group", async () => {
+    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
+    mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 0 });
+    mocks.groupExists.mockReturnValue(existsInSession(null));
 
     await expect(joinGroup("u1", "zzzzzzzz")).resolves.toEqual({ group: null, reason: "unknown-group" });
     expect(mocks.memberCreate).not.toHaveBeenCalled();
   });
 
   it("creates membership transactionally and returns the group", async () => {
+    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
     mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
-    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
-    mocks.memberCountDocuments.mockReturnValue({ session: () => 1 });
-    mocks.memberCreate.mockResolvedValue([]);
+    mocks.memberCountDocuments.mockReturnValueOnce({ session: () => 1 }).mockReturnValueOnce({ session: () => 1 });
     mocks.groupFindById.mockReturnValue(
       lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date() }),
     );
+    mocks.groupExists.mockReturnValue(existsInSession({ _id: "aB12cD34" }));
+    mocks.memberCreate.mockResolvedValue([]);
     mocks.memberFind.mockReturnValue({ sort: () => lean([]) });
     mocks.userFind.mockReturnValue({ select: () => lean([]) });
     mocks.peopleFind.mockReturnValue(lean([]));
@@ -232,8 +252,6 @@ describe("group membership", () => {
   });
 
   it("allows an existing member to rejoin at the user and member caps", async () => {
-    mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
-    mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.memberExists.mockReturnValue({ session: () => lean({ groupCode: "aB12cD34", userId: "u1" }) });
     mocks.groupFindById.mockReturnValue(
       lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date() }),
@@ -243,14 +261,13 @@ describe("group membership", () => {
     mocks.peopleFind.mockReturnValue(lean([]));
 
     await expect(joinGroup("u1", "aB12cD34")).resolves.toMatchObject({ group: { code: "aB12cD34" }, reason: null });
-    expect(mocks.memberCountDocuments).not.toHaveBeenCalled();
     expect(mocks.memberCreate).not.toHaveBeenCalled();
   });
 
   it("rejects a join when the user already belongs to 50 groups", async () => {
+    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
     mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
-    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
     mocks.memberCountDocuments.mockReturnValueOnce({ session: () => MAX_GROUPS_PER_USER });
 
     await expect(joinGroup("u1", "aB12cD34")).resolves.toEqual({ group: null, reason: "group-limit" });
@@ -258,13 +275,12 @@ describe("group membership", () => {
   });
 
   it("rejects a join when the group already has 20 members", async () => {
+    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
     mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
-    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
     mocks.memberCountDocuments
       .mockReturnValueOnce({ session: () => 2 })
       .mockReturnValueOnce({ session: () => MAX_GROUP_MEMBERS });
-
     await expect(joinGroup("u1", "aB12cD34")).resolves.toEqual({ group: null, reason: "member-limit" });
     expect(mocks.memberCreate).not.toHaveBeenCalled();
   });
@@ -279,6 +295,8 @@ describe("group membership", () => {
     mocks.memberCreate
       .mockRejectedValueOnce({ code: 11000, keyValue: { groupCode: "aB12cD34", userId: "u1" } })
       .mockResolvedValueOnce([]);
+    mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.memberCountDocuments.mockReturnValue({ session: () => 1 });
     mocks.groupExists.mockResolvedValue({ _id: "aB12cD34" });
     mocks.groupFindById.mockReturnValue(
@@ -297,7 +315,10 @@ describe("group membership", () => {
 
   it("propagates unrelated unique constraints", async () => {
     mocks.memberExists.mockReturnValue({ session: () => lean(null) });
+    mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
     mocks.memberCountDocuments.mockReturnValue({ session: () => 1 });
+    mocks.groupExists.mockReturnValue(existsInSession({ _id: "aB12cD34" }));
     const conflict = { code: 11000, keyValue: { _id: "unrelated" } };
     mocks.memberCreate.mockRejectedValueOnce(conflict);
 
@@ -306,8 +327,6 @@ describe("group membership", () => {
 
   it("reports whether membership was removed", async () => {
     mocks.memberDeleteOne.mockResolvedValue({ deletedCount: 0 });
-    mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
-    mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
 
     await expect(leaveGroup("u1", "aB12cD34")).resolves.toBe(false);
     expect(mocks.memberDeleteOne).toHaveBeenCalledWith(
@@ -323,6 +342,26 @@ describe("group membership", () => {
 
     await expect(leaveGroup("u1", "aB12cD34")).resolves.toBe(true);
     expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
+  });
+
+  it("uses memberships as the source of truth for quota checks", async () => {
+    mocks.memberExists.mockReturnValue({ session: () => lean(null) });
+    mocks.userUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    mocks.groupUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    mocks.memberCountDocuments.mockReturnValueOnce({ session: () => 49 }).mockReturnValueOnce({ session: () => 19 });
+    mocks.memberCreate.mockResolvedValue([]);
+    mocks.groupExists.mockReturnValue(existsInSession({ _id: "aB12cD34" }));
+    mocks.groupFindById.mockReturnValue(
+      lean({ _id: "aB12cD34", name: "Crew", createdBy: "u1", createdAt: new Date() }),
+    );
+    mocks.memberFind.mockReturnValue({ sort: () => lean([]) });
+    mocks.userFind.mockReturnValue({ select: () => lean([]) });
+    mocks.peopleFind.mockReturnValue(lean([]));
+
+    await joinGroup("u1", "aB12cD34");
+
+    expect(mocks.memberCountDocuments).toHaveBeenNthCalledWith(1, { userId: "u1" });
+    expect(mocks.memberCountDocuments).toHaveBeenNthCalledWith(2, { groupCode: "aB12cD34" });
   });
 });
 
