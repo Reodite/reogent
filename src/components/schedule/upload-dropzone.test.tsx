@@ -30,7 +30,7 @@ describe("UploadDropzone", () => {
         <UploadDropzone onParsed={onParsed} />
       </ToastProvider>,
     );
-    const bytes = readFileSync("__fixtures__/workday/saved-schedule-spring.xlsx");
+    const bytes = readFileSync("src/test/fixtures/workday/saved-schedule-spring.xlsx");
     const file = new File([new Uint8Array(bytes)], "schedule.XLSX");
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     const dropzone = screen.getByRole("button", { name: /Import Workday schedule/ });

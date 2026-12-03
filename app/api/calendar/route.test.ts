@@ -1,4 +1,4 @@
-import fixture from "@/__fixtures__/calendar-events.json";
+import fixture from "@/src/test/fixtures/calendar-events.json";
 import { GET } from "@/app/api/calendar/route";
 import { projectCalendarEvents, projectCampusEvents } from "@/src/server/calendar-events";
 import type { KeyDateDoc } from "@/src/server/modules/calendar";

@@ -15,7 +15,7 @@ const COGS = "Research Methods in Cognitive Systems";
 const PHIL = "Enriched Symbolic Logic";
 
 function loadExample(name: string): ArrayBuffer {
-  const buf = readFileSync(join(__dirname, "../../../../__fixtures__/workday", name));
+  const buf = readFileSync(join(__dirname, "../../../test/fixtures/workday", name));
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
 }
 

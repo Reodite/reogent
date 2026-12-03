@@ -1,4 +1,4 @@
-import fixture from "@/__fixtures__/people-profiles.json";
+import fixture from "@/src/test/fixtures/people-profiles.json";
 import { describe, expect, it } from "vitest";
 import { transformPerson } from "./people";
 

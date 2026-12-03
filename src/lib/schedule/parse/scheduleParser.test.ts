@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parseScheduleXlsx } from "./scheduleParser";
 
 function loadExample(name: string): ArrayBuffer {
-  const buf = readFileSync(join(__dirname, "../../../../__fixtures__/workday", name));
+  const buf = readFileSync(join(__dirname, "../../../test/fixtures/workday", name));
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
 }
 
