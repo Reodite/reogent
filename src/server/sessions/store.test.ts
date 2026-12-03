@@ -26,6 +26,7 @@ const mongoSession = {
   endSession: vi.fn(),
 };
 
+vi.mock("../auth", () => ({ getSecret: () => new TextEncoder().encode("test-secret-for-pagination-cursors") }));
 vi.mock("../db", () => ({ connectDatabase: mocks.connectDatabase }));
 vi.mock("../db/models", () => ({
   Session: {
@@ -67,14 +68,108 @@ describe("session reads", () => {
   it("connects before listing sessions and returns summaries", async () => {
     const updatedAt = new Date("2026-10-01T12:00:00.000Z");
     mocks.sessionFind.mockReturnValue({
-      sort: () => lean([{ _id: "sid", title: null, updatedAt }]),
+      sort: () => ({ limit: () => lean([{ _id: "sid", title: null, updatedAt }]) }),
     });
     const { listSessions } = await import("./store");
 
-    await expect(listSessions("u1")).resolves.toEqual([
-      { session_id: "sid", title: "", updatedAt: updatedAt.toISOString() },
-    ]);
+    await expect(listSessions("u1")).resolves.toEqual({
+      sessions: [{ session_id: "sid", title: "", updatedAt: updatedAt.toISOString() }],
+      next_cursor: null,
+    });
     expect(mocks.connectDatabase).toHaveBeenCalledOnce();
+    expect(mocks.sessionFind).toHaveBeenCalledWith({ userId: "u1" });
+  });
+
+  it("limits each session query and builds a stable continuation cursor", async () => {
+    const updatedAt = new Date("2026-10-01T12:00:00.000Z");
+    let queryLimit = 0;
+    mocks.sessionFind.mockReturnValue({
+      sort: (sort: unknown) => {
+        expect(sort).toEqual({ updatedAt: -1, _id: -1 });
+        return {
+          limit: (limit: number) => {
+            queryLimit = limit;
+            return lean([
+              { _id: "sid-b", title: "B", updatedAt },
+              { _id: "sid-a", title: "A", updatedAt },
+              { _id: "sentinel", title: "ignored", updatedAt },
+            ]);
+          },
+        };
+      },
+    });
+    const { listSessions } = await import("./store");
+
+    const firstPage = await listSessions("u1", { limit: 2 });
+
+    expect(queryLimit).toBe(3);
+    expect(firstPage.sessions.map(({ session_id }) => session_id)).toEqual(["sid-b", "sid-a"]);
+    expect(firstPage.next_cursor).toBeTruthy();
+    const [payload] = firstPage.next_cursor!.split(".");
+    const cursor = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    expect(cursor).toEqual({ v: 1, updatedAt: updatedAt.getTime(), sessionId: "sid-a" });
+  });
+
+  it("rejects a session cursor with a modified signature", async () => {
+    mocks.sessionFind.mockReturnValue({
+      sort: () => ({
+        limit: () =>
+          lean([
+            { _id: "sid-a", title: "A", updatedAt: new Date("2026-10-01T00:00:00Z") },
+            { _id: "sid-b", title: "B", updatedAt: new Date("2026-09-30T00:00:00Z") },
+          ]),
+      }),
+    });
+    const { listSessions } = await import("./store");
+    const page = await listSessions("u1", { limit: 1 });
+    const [payload, signature] = page.next_cursor!.split(".");
+    const tampered = `${payload}.${signature.startsWith("A") ? "B" : "A"}${signature.slice(1)}`;
+
+    await expect(listSessions("u1", { cursor: tampered })).rejects.toThrow("Invalid session cursor");
+  });
+
+  it("applies the cursor seek with the authenticated user's filter", async () => {
+    mocks.sessionFind
+      .mockReturnValueOnce({
+        sort: () => ({
+          limit: () =>
+            lean([
+              { _id: "sid-a", title: "A", updatedAt: new Date("2026-10-01T00:00:00Z") },
+              { _id: "sid-b", title: "B", updatedAt: new Date("2026-09-30T00:00:00Z") },
+              { _id: "sentinel", title: "ignored", updatedAt: new Date("2026-09-29T00:00:00Z") },
+            ]),
+        }),
+      })
+      .mockReturnValueOnce({ sort: () => ({ limit: () => lean([]) }) });
+    const { listSessions } = await import("./store");
+
+    const firstPage = await listSessions("u1", { limit: 2 });
+    await listSessions("u1", { limit: 2, cursor: firstPage.next_cursor! });
+
+    expect(mocks.sessionFind).toHaveBeenNthCalledWith(2, {
+      userId: "u1",
+      $or: [
+        { updatedAt: { $lt: new Date("2026-09-30T00:00:00Z") } },
+        { updatedAt: new Date("2026-09-30T00:00:00Z"), _id: { $lt: "sid-b" } },
+      ],
+    });
+  });
+
+  it.each([0, -1, 1.5, 101, Number.MAX_SAFE_INTEGER])("rejects invalid session page limit %s", async (limit) => {
+    const { listSessions } = await import("./store");
+    await expect(listSessions("u1", { limit })).rejects.toThrow("Session page limit is out of range");
+    expect(mocks.sessionFind).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "%%invalid%%",
+    Buffer.from(JSON.stringify({ v: 1, updatedAt: -1, sessionId: "sid" })).toString("base64url"),
+    Buffer.from(JSON.stringify({ v: 1, updatedAt: 1, sessionId: "sid", extra: true })).toString("base64url"),
+    `${Buffer.from(JSON.stringify({ v: 1, updatedAt: 1, sessionId: "sid" })).toString("base64url")}.${"A".repeat(43)}`,
+  ])("rejects malformed cursors before querying the database", async (cursor) => {
+    const { listSessions } = await import("./store");
+    await expect(listSessions("u1", { cursor })).rejects.toThrow("Invalid session cursor");
+    expect(mocks.sessionFind).not.toHaveBeenCalled();
   });
 
   it("checks ownership and reads messages in the same snapshot transaction", async () => {

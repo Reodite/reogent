@@ -400,7 +400,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     const sessionId = await createSession(userId);
     sessionIds.push(sessionId);
 
-    await expect(listSessions(userId)).resolves.toMatchObject([{ session_id: sessionId, title: "" }]);
+    await expect(listSessions(userId)).resolves.toMatchObject({ sessions: [{ session_id: sessionId, title: "" }] });
     await appendExchange(userId, sessionId, "Question", "Answer");
     await updateSessionTitle(userId, sessionId, "Course planning");
     await expect(Session.findById(sessionId).lean()).resolves.toMatchObject({ title: "Course planning" });

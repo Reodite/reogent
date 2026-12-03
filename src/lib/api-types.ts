@@ -4,6 +4,7 @@
 export {
   type ChatMessage,
   type ChatResponse,
+  type SessionPage,
   type SessionSummary,
   type ToolCall,
   isToolError,

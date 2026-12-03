@@ -4,7 +4,7 @@ import type { ChatMessage } from "@/src/shared/types";
 import type { FeatureCollection } from "geojson";
 import type { Meilisearch } from "meilisearch";
 
-export type { ActivityBlock, ChatMessage, SessionSummary, ToolCall } from "@/src/shared/types";
+export type { ActivityBlock, ChatMessage, SessionPage, SessionSummary, ToolCall } from "@/src/shared/types";
 
 export interface ChatRequest {
   session_id?: string;

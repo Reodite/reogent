@@ -64,6 +64,57 @@ describe("public map API client", () => {
     });
   });
 
+  it("fetches every session page in order", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sessions: [{ session_id: "s1", title: "First", updatedAt: "2026-10-02T00:00:00.000Z" }],
+            next_cursor: "cursor one",
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sessions: [{ session_id: "s2", title: "Second", updatedAt: "2026-10-01T00:00:00.000Z" }],
+            next_cursor: null,
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createChatApi({ getUserId: async () => "jwt" });
+
+    await expect(api.listSessions()).resolves.toMatchObject([{ session_id: "s1" }, { session_id: "s2" }]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/sessions?limit=100");
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/sessions?limit=100&cursor=cursor+one");
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ "X-Reodite-User": "jwt" });
+  });
+
+  it("returns an empty session list without fetching another page", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ sessions: [], next_cursor: null })));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createChatApi({ getUserId: async () => "jwt" });
+
+    await expect(api.listSessions()).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a session response that repeats its continuation cursor", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ sessions: [], next_cursor: "same-cursor" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createChatApi({ getUserId: async () => "jwt" });
+
+    await expect(api.listSessions()).rejects.toMatchObject({
+      status: 500,
+      message: "Session pagination did not advance",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps private account requests authenticated", async () => {
     const getUserId = vi.fn(async () => null);
     const onUnauthorized = vi.fn();
