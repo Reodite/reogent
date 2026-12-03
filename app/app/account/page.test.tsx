@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AccountPage from "./page";
 
-const api = vi.hoisted(() => ({ getAccount: vi.fn(), saveProfile: vi.fn() }));
+const api = vi.hoisted(() => ({ getAccount: vi.fn(), saveProfile: vi.fn(), deleteAccount: vi.fn() }));
 const auth = vi.hoisted(() => ({ isGuest: false, user: { username: "ada", userId: "u1" }, signOut: vi.fn() }));
 vi.mock("@/src/components/providers", () => ({
   useApi: () => api,
@@ -36,6 +36,7 @@ beforeEach(() => {
   auth.isGuest = false;
   api.getAccount.mockResolvedValue(details);
   api.saveProfile.mockResolvedValue(undefined);
+  api.deleteAccount.mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 
@@ -62,6 +63,27 @@ describe("Account", () => {
     expect(container.querySelectorAll("main")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(auth.signOut).toHaveBeenCalledOnce();
+  });
+
+  it("requires the exact confirmation phrase, retries failures, and signs out after deletion", async () => {
+    api.deleteAccount.mockRejectedValueOnce(new Error("partial cleanup"));
+    render(<AccountPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete account…" }));
+    const submit = screen.getByRole("button", { name: "Permanently delete account" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(screen.getByText(/Shared groups with other members/)).not.toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Type DELETE to confirm"), { target: { value: "delete" } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Type DELETE to confirm"), { target: { value: "DELETE" } });
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Deletion is incomplete/);
+    expect(auth.signOut).not.toHaveBeenCalled();
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(auth.signOut).toHaveBeenCalledOnce());
+    expect(api.deleteAccount).toHaveBeenCalledTimes(2);
   });
 
   it("uses the Google display name when no preferred name exists", async () => {
@@ -208,6 +230,14 @@ describe("Account", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Computer Science")).not.toBeNull();
     expect(api.getAccount).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps account deletion available after account details fail to load", async () => {
+    api.getAccount.mockRejectedValue(new Error("pending deletion"));
+    render(<AccountPage />);
+    expect(await screen.findByText("Account details unavailable")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete account…" }));
+    expect(screen.getByLabelText("Type DELETE to confirm")).not.toBeNull();
   });
 
   it("shows empty saved fields and genuine zero usage without inventing a creation date", async () => {

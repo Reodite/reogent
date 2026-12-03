@@ -1,0 +1,618 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { StudentProfile } from "@/src/shared/profile";
+import mongoose, { Schema } from "mongoose";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { consumeDailyChatMessage, deleteAccount, getAccount, hasAccountDeletionReceipt } from "../account";
+import { listBuildingFavorites, setBuildingFavorite } from "../building-favorites";
+import { closeDatabase } from "../db";
+import { migrate } from "../db/migrate";
+import {
+  AccountDeletionReceipt,
+  BuildingFavorite,
+  DegreePlan,
+  Message,
+  OAuthAccount,
+  PulseQuestion,
+  PulseRound,
+  PulseVote,
+  Schedule,
+  Session,
+  SharerGroup,
+  SharerGroupMember,
+  SharerPerson,
+  User,
+  UserProfile,
+} from "../db/models";
+import { mongoTestUri } from "../db/test-uri";
+import { getPlan, savePlan } from "../plans";
+import { getProfile, saveProfile } from "../profile";
+import { castVote, getRoundHistory, publishRound } from "../pulse/store";
+import { getSchedule, saveSchedule } from "../schedules";
+import {
+  appendExchange,
+  createSession,
+  deleteSession,
+  findOrCreateOAuthUser,
+  getSessionMessages,
+  listSessions,
+  renameSession,
+  updateSessionTitle,
+} from "../sessions/store";
+import { createGroup, joinGroup, leaveGroup, savePerson } from "../sharer/store";
+
+const testUri = mongoTestUri(process.env.MONGODB_TEST_URI, process.env.REQUIRE_MONGODB_TESTS === "true");
+const runId = randomUUID();
+const collectionName = `reodite_integration_${process.pid}_${runId.replaceAll("-", "")}`;
+const recordSchema = new Schema({ value: { type: Number, required: true } }, { collection: collectionName });
+const Record = mongoose.model(`ReoditeIntegration_${process.pid}_${runId.replaceAll("-", "")}`, recordSchema);
+const importedUsers: string[] = [];
+const userDataIds: string[] = [];
+const deletionReceiptIds: string[] = [];
+const sessionIds: string[] = [];
+const groupCodes: string[] = [];
+const oauthSubjects: string[] = [];
+const pulseRoundIds: number[] = [];
+const pulseQuestionIds: number[] = [];
+const pulseTitlePrefix = `integration-${runId}:`;
+const originalMongoUri = process.env.MONGODB_URI;
+const originalAuthEnabled = process.env.AUTH_ENABLED;
+
+describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
+  beforeAll(async () => {
+    process.env.MONGODB_URI = testUri ?? undefined;
+    process.env.AUTH_ENABLED = "false";
+    await migrate();
+  });
+
+  afterAll(async () => {
+    try {
+      if (mongoose.connection.readyState === 1) {
+        const rounds = await PulseRound.find({ title: { $regex: `^${pulseTitlePrefix}` } })
+          .select({ _id: 1 })
+          .lean();
+        const roundIds = [...new Set([...pulseRoundIds, ...rounds.map(({ _id }) => _id)])];
+        const questions = await PulseQuestion.find({ roundId: { $in: roundIds } })
+          .select({ _id: 1 })
+          .lean();
+        const questionIds = [...new Set([...pulseQuestionIds, ...questions.map(({ _id }) => _id)])];
+        const oauthAccounts = await OAuthAccount.find({ provider: "google", providerSubject: { $in: oauthSubjects } })
+          .select({ userId: 1 })
+          .lean();
+        const userIds = [...new Set([...importedUsers, ...oauthAccounts.map(({ userId }) => userId)])];
+        await Promise.all([
+          Record.collection.drop().catch(() => {}),
+          AccountDeletionReceipt.deleteMany({ _id: { $in: deletionReceiptIds } }),
+          Session.deleteMany({ _id: { $in: sessionIds } }),
+          Message.deleteMany({ sessionId: { $in: sessionIds } }),
+          SharerGroupMember.deleteMany({ groupCode: { $in: groupCodes } }),
+          SharerGroup.deleteMany({ _id: { $in: groupCodes } }),
+          OAuthAccount.deleteMany({
+            $or: [{ provider: "google", providerSubject: { $in: oauthSubjects } }, { userId: { $in: userIds } }],
+          }),
+          User.deleteMany({ _id: { $in: userIds } }),
+          UserProfile.deleteMany({ _id: { $in: userDataIds } }),
+          Schedule.deleteMany({ _id: { $in: userDataIds } }),
+          DegreePlan.deleteMany({ _id: { $in: userDataIds } }),
+          BuildingFavorite.deleteMany({ userId: { $in: userDataIds } }),
+          PulseVote.deleteMany({ questionId: { $in: questionIds } }),
+          PulseQuestion.deleteMany({ _id: { $in: questionIds } }),
+          PulseRound.deleteMany({ _id: { $in: roundIds } }),
+        ]);
+      }
+    } finally {
+      await closeDatabase().catch(() => {});
+      if (originalMongoUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = originalMongoUri;
+      if (originalAuthEnabled === undefined) delete process.env.AUTH_ENABLED;
+      else process.env.AUTH_ENABLED = originalAuthEnabled;
+    }
+  });
+
+  it("commits and aborts multi-document transactions", async () => {
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await Record.create([{ value: 1 }, { value: 2 }], { ordered: true, session });
+      });
+      await expect(Record.find().sort({ value: 1 }).lean()).resolves.toMatchObject([{ value: 1 }, { value: 2 }]);
+      await expect(
+        session.withTransaction(async () => {
+          await Record.create([{ value: 3 }], { ordered: true, session });
+          throw new Error("abort transaction");
+        }),
+      ).rejects.toThrow("abort transaction");
+      await expect(Record.countDocuments()).resolves.toBe(2);
+    } finally {
+      await session.endSession();
+    }
+  });
+
+  it("seeds the local bypass account and increments a daily quota with a missing count", async () => {
+    await expect(User.findById("default").lean()).resolves.toMatchObject({ username: "local" });
+    await expect(getAccount("default")).resolves.toMatchObject({ username: "local" });
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `quota-${userId}` });
+    await expect(consumeDailyChatMessage(userId)).resolves.toBe(true);
+    await User.updateOne({ _id: userId }, { $unset: { chatMessages: 1 } });
+    await expect(consumeDailyChatMessage(userId)).resolves.toBe(true);
+    await expect(User.findById(userId).lean()).resolves.toMatchObject({ chatMessages: 1 });
+  });
+
+  it("enforces a unique index on the connected Mongo server", async () => {
+    await Record.collection.createIndex({ value: 1 }, { unique: true });
+    await Record.create({ value: 4 });
+    await expect(Record.create({ value: 4 })).rejects.toMatchObject({ code: 11000 });
+  });
+
+  it("creates the deletion receipt TTL index", async () => {
+    const indexes = await AccountDeletionReceipt.collection.indexes();
+    expect(indexes).toContainEqual(expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 0 }));
+  });
+
+  it("persists per-user profile, schedule, plan, and favorite records", async () => {
+    const userIds = [randomUUID(), randomUUID()];
+    userDataIds.push(...userIds);
+    importedUsers.push(...userIds);
+    const profiles: StudentProfile[] = [{ preferred_name: "Ada" }, { preferred_name: "Grace" }];
+    const schedules = ["CPSC 110", "MATH 100"].map((code) => ({
+      entries: [{ code, section: "101", term: "2026W1" }],
+      activeTerm: "2026W1",
+    }));
+    const plans = userIds.map((id) => ({
+      schemaVersion: 2 as const,
+      years: Array.from({ length: 3 }, (_, index) => ({
+        id: `${id}-year-${index + 1}`,
+        label: `Year ${index + 1}`,
+        terms: [
+          { season: "w1" as const, kind: "study" as const, blocks: [] },
+          { season: "w2" as const, kind: "study" as const, blocks: [] },
+        ],
+      })),
+      faculty: null,
+      major: null,
+      minor: null,
+      coop: false,
+      sidebarCollapsed: false,
+      lookupQuery: "",
+      ignoredBlocks: [],
+      checkedRequirements: [],
+    }));
+
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `user-data-${index}-${id}` })),
+      {
+        ordered: true,
+      },
+    );
+
+    await Promise.all([
+      saveProfile(userIds[0], profiles[0]),
+      saveProfile(userIds[1], profiles[1]),
+      saveSchedule(userIds[0], schedules[0]),
+      saveSchedule(userIds[1], schedules[1]),
+      savePlan(userIds[0], plans[0]),
+      savePlan(userIds[1], plans[1]),
+    ]);
+    await expect(getProfile(userIds[0])).resolves.toEqual(profiles[0]);
+    await expect(getSchedule(userIds[1])).resolves.toEqual(schedules[1]);
+    await expect(getPlan(userIds[0])).resolves.toEqual(plans[0]);
+    await expect(setBuildingFavorite(userIds[0], "IKB", true)).resolves.toEqual(["IKB"]);
+    await expect(setBuildingFavorite(userIds[0], "IKB", true)).resolves.toEqual(["IKB"]);
+    await expect(listBuildingFavorites(userIds[1])).resolves.toEqual([]);
+    await expect(setBuildingFavorite(userIds[0], "IKB", false)).resolves.toEqual([]);
+    await expect(saveProfile(randomUUID(), { preferred_name: "Unknown" })).rejects.toThrow(
+      "User reference does not exist",
+    );
+  });
+
+  it("deletes account data, chats, votes, and personal schedules while preserving shared groups", async () => {
+    const userId = randomUUID();
+    const peerId = randomUUID();
+    importedUsers.push(userId, peerId);
+    userDataIds.push(userId);
+    await User.create(
+      [
+        { _id: userId, username: `delete-target-${userId}` },
+        { _id: peerId, username: `delete-peer-${peerId}` },
+      ],
+      { ordered: true },
+    );
+
+    const [sessionId, linkedGroup, emptyGroup, round] = await Promise.all([
+      createSession(userId),
+      createGroup(userId, "Shared after account deletion"),
+      createGroup(userId, "Removed with account"),
+      publishRound({ title: `${pulseTitlePrefix}delete-account`, questions: ["Deletion test question"] }),
+    ]);
+    sessionIds.push(sessionId);
+    if (!linkedGroup.group || !emptyGroup.group) throw new Error("Expected groups to be created");
+    groupCodes.push(linkedGroup.group.code, emptyGroup.group.code);
+    pulseRoundIds.push(round.roundId);
+    const question = await PulseQuestion.findOne({ roundId: round.roundId }).lean();
+    if (!question) throw new Error("Deletion test question was not published");
+    pulseQuestionIds.push(question._id);
+
+    await joinGroup(peerId, linkedGroup.group.code);
+    await savePerson(peerId, {
+      handle: "Keep me",
+      avatar: { kind: "initials", initials: "KM", color: "#4d9de0" },
+      schedule: { sections: [], importedAt: "2026-01-01T00:00:00.000Z" },
+    });
+    await saveProfile(userId, { preferred_name: "Delete me" });
+    await saveSchedule(userId, { entries: [], activeTerm: "2026W1" });
+    await savePlan(userId, {
+      schemaVersion: 2,
+      years: Array.from({ length: 3 }, (_, index) => ({
+        id: `${userId}-${index}`,
+        label: `Year ${index + 1}`,
+        terms: [
+          { season: "w1", kind: "study", blocks: [] },
+          { season: "w2", kind: "study", blocks: [] },
+        ],
+      })),
+      faculty: null,
+      major: null,
+      minor: null,
+      coop: false,
+      sidebarCollapsed: false,
+      lookupQuery: "",
+      ignoredBlocks: [],
+      checkedRequirements: [],
+    });
+    await savePerson(userId, {
+      handle: "Delete me",
+      avatar: { kind: "initials", initials: "DM", color: "#4d9de0" },
+      schedule: null,
+    });
+    await setBuildingFavorite(userId, "IKB", true);
+    await OAuthAccount.create({
+      userId,
+      provider: "test-provider",
+      providerSubject: `delete-${runId}`,
+      isPrimary: true,
+    });
+    await appendExchange(userId, sessionId, "Delete this chat", "Done");
+    await expect(castVote(userId, question._id, true)).resolves.toMatchObject({ agree: true });
+
+    const tokenDigest = createHash("sha256").update(`delete-receipt-${userId}`).digest("hex");
+    const otherTokenDigest = createHash("sha256").update(`other-delete-receipt-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("deleted");
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("already-deleted");
+    await expect(deleteAccount(userId, otherTokenDigest, tokenExpiresAt)).resolves.toBe("missing");
+    await expect(hasAccountDeletionReceipt(userId, tokenDigest)).resolves.toBe(true);
+    await expect(hasAccountDeletionReceipt(userId, otherTokenDigest)).resolves.toBe(false);
+    await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toMatchObject({
+      userId,
+      expiresAt: tokenExpiresAt,
+    });
+
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+    await expect(UserProfile.findById(userId).lean()).resolves.toBeNull();
+    await expect(Schedule.findById(userId).lean()).resolves.toBeNull();
+    await expect(DegreePlan.findById(userId).lean()).resolves.toBeNull();
+    await expect(SharerPerson.findById(userId).lean()).resolves.toBeNull();
+    await expect(BuildingFavorite.countDocuments({ userId })).resolves.toBe(0);
+    await expect(OAuthAccount.countDocuments({ userId })).resolves.toBe(0);
+    await expect(PulseVote.countDocuments({ userId })).resolves.toBe(0);
+    await expect(Session.countDocuments({ userId })).resolves.toBe(0);
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(0);
+    await expect(SharerGroupMember.countDocuments({ userId })).resolves.toBe(0);
+    await expect(SharerGroup.findById(linkedGroup.group.code).lean()).resolves.toMatchObject({ createdBy: peerId });
+    await expect(SharerGroupMember.countDocuments({ groupCode: linkedGroup.group.code, userId: peerId })).resolves.toBe(
+      1,
+    );
+    await expect(SharerPerson.findById(peerId).lean()).resolves.toMatchObject({
+      person: { handle: "Keep me", schedule: { sections: [], importedAt: "2026-01-01T00:00:00.000Z" } },
+    });
+    await expect(SharerGroup.findById(emptyGroup.group.code).lean()).resolves.toBeNull();
+  });
+
+  it("rejects pending-account chat writes and resumes cleanup across message batches", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `pending-delete-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
+    await Message.create(
+      Array.from({ length: 101 }, (_, order) => ({
+        sessionId,
+        order,
+        role: order % 2 === 0 ? "user" : "assistant",
+        content: `Existing message ${order}`,
+      })),
+      { ordered: true },
+    );
+    await User.updateOne({ _id: userId }, { $set: { deletionPending: true } });
+
+    await expect(createSession(userId)).rejects.toThrow("Account not found");
+    await expect(appendExchange(userId, sessionId, "Late question", "Late answer")).rejects.toThrow(
+      "User reference does not exist",
+    );
+    await expect(renameSession(userId, sessionId, "Late rename")).resolves.toBe(false);
+    await expect(updateSessionTitle(userId, sessionId, "Late title")).resolves.toBeUndefined();
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(101);
+
+    const tokenDigest = createHash("sha256").update(`pending-delete-receipt-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("deleted");
+    await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toMatchObject({ userId });
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+    await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(0);
+  });
+
+  it("serializes concurrent deletion retries for the same token", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `concurrent-delete-${userId}` });
+    const tokenDigest = createHash("sha256").update(`concurrent-delete-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+
+    const results = await Promise.all([
+      deleteAccount(userId, tokenDigest, tokenExpiresAt),
+      deleteAccount(userId, tokenDigest, tokenExpiresAt),
+    ]);
+
+    expect(results.sort()).toEqual(["already-deleted", "deleted"]);
+    await expect(AccountDeletionReceipt.countDocuments({ _id: tokenDigest, userId })).resolves.toBe(1);
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+  });
+
+  it("rolls back account deletion when the receipt write fails", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `receipt-failure-${userId}` });
+    const tokenDigest = createHash("sha256").update(`receipt-failure-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+    const database = mongoose.connection.db;
+    if (!database) throw new Error("MongoDB test connection is unavailable");
+    const receiptCollection = AccountDeletionReceipt.collection.name;
+
+    try {
+      await database.command({
+        collMod: receiptCollection,
+        validator: { $jsonSchema: { bsonType: "object", required: ["testOnlyRequiredField"] } },
+        validationLevel: "strict",
+        validationAction: "error",
+      });
+      await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).rejects.toThrow();
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({ deletionPending: true });
+      await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toBeNull();
+    } finally {
+      await database.command({ collMod: receiptCollection, validator: {}, validationLevel: "strict" });
+    }
+
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("deleted");
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+    await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toMatchObject({ userId });
+  });
+
+  it("connects direct session calls and reads existing ordered message documents", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `session-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
+
+    await expect(listSessions(userId)).resolves.toMatchObject([{ session_id: sessionId, title: "" }]);
+    await appendExchange(userId, sessionId, "Question", "Answer");
+    await updateSessionTitle(userId, sessionId, "Course planning");
+    await expect(Session.findById(sessionId).lean()).resolves.toMatchObject({ title: "Course planning" });
+    await expect(getSessionMessages(userId, sessionId)).resolves.toEqual([
+      { role: "user", content: "Question", citations: null },
+      { role: "assistant", content: "Answer", citations: null },
+    ]);
+    await expect(getSessionMessages(randomUUID(), sessionId)).resolves.toBeNull();
+    const messages = await Message.find({ sessionId }).sort({ order: 1 }).lean();
+    expect(messages).toHaveLength(2);
+    await Message.create({ sessionId, order: 2, role: "user", content: "Legacy-shaped message" });
+    await expect(getSessionMessages(userId, sessionId)).resolves.toHaveLength(3);
+  });
+
+  it("serializes concurrent first exchanges for one session ID", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `race-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
+
+    await Promise.all([
+      appendExchange(userId, sessionId, "Question one", "Answer one"),
+      appendExchange(userId, sessionId, "Question two", "Answer two"),
+    ]);
+    const messages = await Message.find({ sessionId }).sort({ order: 1 }).lean();
+    expect(messages.map(({ order }) => order)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("keeps concurrent session deletion atomic against append", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `delete-race-${userId}` });
+    const sessionIdsForRace = await Promise.all(Array.from({ length: 16 }, () => createSession(userId)));
+    sessionIds.push(...sessionIdsForRace);
+
+    await Promise.all(
+      sessionIdsForRace.map(async (sessionId, index) => {
+        const [append, deletion] = await Promise.allSettled([
+          appendExchange(userId, sessionId, `Question ${index}`, `Answer ${index}`),
+          deleteSession(userId, sessionId),
+        ]);
+        expect(deletion).toMatchObject({ status: "fulfilled", value: true });
+        await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+        await expect(Message.find({ sessionId }).lean()).resolves.toEqual([]);
+        if (append.status === "rejected") expect(append.reason).toMatchObject({ message: "Session not found" });
+        await expect(appendExchange(userId, sessionId, "After delete", "Answer")).rejects.toThrow("Session not found");
+      }),
+    );
+  });
+
+  it("deletes a completed append and rejects a delayed append after deletion", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `ordered-delete-${userId}` });
+    const sessionId = await createSession(userId);
+    sessionIds.push(sessionId);
+
+    await appendExchange(userId, sessionId, "Before delete", "Saved answer");
+    await expect(Message.countDocuments({ sessionId })).resolves.toBe(2);
+    await expect(deleteSession(userId, sessionId)).resolves.toBe(true);
+
+    await expect(appendExchange(userId, sessionId, "Delayed append", "Late answer")).rejects.toThrow(
+      "Session not found",
+    );
+    await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+    await expect(Message.find({ sessionId }).lean()).resolves.toEqual([]);
+  });
+
+  it("does not create records for an unissued session ID", async () => {
+    const userId = randomUUID();
+    const sessionId = randomUUID();
+    importedUsers.push(userId);
+    sessionIds.push(sessionId);
+    await User.create({ _id: userId, username: `unknown-session-${userId}` });
+
+    await expect(appendExchange(userId, sessionId, "Question", "Answer")).rejects.toThrow("Session not found");
+    await expect(deleteSession(userId, sessionId)).resolves.toBe(false);
+    await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
+  });
+
+  it("caps each user's group memberships at 50 and allows slots after leaving", async () => {
+    const userIds = Array.from({ length: 51 }, () => randomUUID());
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `group-cap-${index}-${id}` })),
+      {
+        ordered: true,
+      },
+    );
+
+    const createdCodes: string[] = [];
+    for (let index = 0; index < 49; index++) {
+      const created = await createGroup(userIds[0], `Group ${index}`);
+      expect(created.reason).toBeNull();
+      if (!created.group) throw new Error("Expected group creation to succeed");
+      createdCodes.push(created.group.code);
+    }
+    const competing = await Promise.all([
+      createGroup(userIds[0], "Concurrent A"),
+      createGroup(userIds[0], "Concurrent B"),
+    ]);
+    const successes = competing.filter((result) => result.group !== null);
+    const rejected = competing.filter((result) => result.reason === "group-limit");
+    expect(successes).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    createdCodes.push(successes[0].group!.code);
+    await expect(createGroup(userIds[0], "At cap")).resolves.toMatchObject({ reason: "group-limit", group: null });
+
+    await expect(leaveGroup(userIds[0], createdCodes[0])).resolves.toBe(true);
+    const afterLeave = await createGroup(userIds[0], "After leave");
+    expect(afterLeave.group).not.toBeNull();
+    if (afterLeave.group) createdCodes.push(afterLeave.group.code);
+    groupCodes.push(...createdCodes);
+  });
+
+  it("caps groups at 20 people, including the creator, during concurrent joins", async () => {
+    const userIds = Array.from({ length: 21 }, () => randomUUID());
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `member-cap-${index}-${id}` })),
+      {
+        ordered: true,
+      },
+    );
+    const created = await createGroup(userIds[0], "Member cap");
+    if (!created.group) throw new Error("Expected group creation to succeed");
+    const groupCode = created.group.code;
+    groupCodes.push(groupCode);
+
+    for (let index = 1; index < 19; index++) {
+      await expect(joinGroup(userIds[index], groupCode)).resolves.toMatchObject({ reason: null });
+    }
+    const finalJoins = await Promise.all([joinGroup(userIds[19], groupCode), joinGroup(userIds[20], groupCode)]);
+    expect(finalJoins.filter((result) => result.reason === null)).toHaveLength(1);
+    expect(finalJoins.filter((result) => result.reason === "member-limit")).toHaveLength(1);
+    const members = await SharerGroupMember.countDocuments({ groupCode });
+    expect(members).toBe(20);
+
+    const joinedUsers = await SharerGroupMember.find({ groupCode }).select({ userId: 1 }).lean();
+    await Promise.all(joinedUsers.map(({ userId }) => leaveGroup(userId, groupCode)));
+  });
+
+  it("uses membership records for quota checks under concurrent requests", async () => {
+    const userIds = Array.from({ length: 53 }, () => randomUUID());
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id, index) => ({ _id: id, username: `legacy-count-${index}-${id}` })),
+      { ordered: true },
+    );
+    const groups = [];
+    for (let index = 0; index < 51; index++) {
+      groups.push(await createGroup(userIds[index], `Quota group ${index}`));
+    }
+    const groupCodesCreated = groups.map((result) => result.group?.code);
+    if (groupCodesCreated.some((code) => !code)) throw new Error("Expected quota groups to be created");
+    groupCodes.push(...(groupCodesCreated as string[]));
+    const targetCode = groupCodesCreated[0] as string;
+
+    await Promise.all([
+      ...Array.from({ length: 18 }, (_, index) =>
+        SharerGroupMember.create({ groupCode: targetCode, userId: userIds[index + 1] }),
+      ),
+      ...Array.from({ length: 49 }, (_, index) =>
+        SharerGroupMember.create({ groupCode: groupCodesCreated[index + 1], userId: userIds[0] }),
+      ),
+    ]);
+
+    const groupJoins = await Promise.all([joinGroup(userIds[50], targetCode), joinGroup(userIds[51], targetCode)]);
+    expect(groupJoins.filter((result) => result.reason === null)).toHaveLength(1);
+    expect(groupJoins.filter((result) => result.reason === "member-limit")).toHaveLength(1);
+    const userJoin = await joinGroup(userIds[0], groupCodesCreated[50] as string);
+    expect(userJoin.reason).toBe("group-limit");
+    await expect(SharerGroupMember.countDocuments({ groupCode: targetCode })).resolves.toBe(20);
+    await expect(SharerGroupMember.countDocuments({ userId: userIds[0] })).resolves.toBe(50);
+  });
+
+  it("creates one account for concurrent first OAuth sign-ins", async () => {
+    const providerSubject = `integration-${runId}`;
+    oauthSubjects.push(providerSubject);
+    const [first, second] = await Promise.all([
+      findOrCreateOAuthUser("google", providerSubject, { displayName: "Integration User" }),
+      findOrCreateOAuthUser("google", providerSubject, { displayName: "Integration User" }),
+    ]);
+    importedUsers.push(first.id);
+    expect(second).toEqual(first);
+    await expect(OAuthAccount.countDocuments({ provider: "google", providerSubject })).resolves.toBe(1);
+  });
+
+  it("freezes Pulse history after locking and returns stored votes", async () => {
+    const userIds = [randomUUID(), randomUUID()];
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id) => ({ _id: id, username: `pulse-${id}` })),
+      { ordered: true },
+    );
+    const first = await publishRound({ title: `${pulseTitlePrefix}first`, questions: ["Statement"] });
+    pulseRoundIds.push(first.roundId);
+    const question = await PulseQuestion.findOne({ roundId: first.roundId }).lean();
+    if (!question) throw new Error("Published Pulse question not found");
+    pulseQuestionIds.push(question._id);
+    await expect(castVote(userIds[0], question._id, true)).resolves.toMatchObject({ agree: true, agreeCount: 1 });
+
+    await publishRound({ title: `${pulseTitlePrefix}next`, questions: [] });
+    const before = await getRoundHistory(userIds[1]);
+    expect(before[0]?.questions[0]?.agreeCount).toBe(1);
+    await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
+    await expect(getRoundHistory(userIds[1])).resolves.toEqual(before);
+    await expect(castVote(userIds[0], question._id, false)).resolves.toMatchObject({
+      agree: true,
+      agreeCount: 1,
+      disagreeCount: 0,
+    });
+  });
+});

@@ -26,8 +26,9 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const group = await createGroup(user.sub, name.trim());
-    if (!group) return json({ error: "Could not allocate a share code; try again" }, 500);
-    return json({ group }, 201);
+    if (group.reason === "group-limit") return json({ error: "You can belong to at most 50 groups" }, 409);
+    if (!group.group) return json({ error: "Could not allocate a share code; try again" }, 500);
+    return json({ group: group.group }, 201);
   } catch (e) {
     return serverError(e);
   }

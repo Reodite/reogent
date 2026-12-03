@@ -38,6 +38,20 @@ describe("generated session titles", () => {
     );
   });
 
+  it("saves the generated title when usage recording fails", async () => {
+    mocks.converse.mockResolvedValue({ message: { content: [{ text: "Course planning" }] }, totalTokens: 42 });
+    mocks.recordTokenUsage.mockRejectedValueOnce(new Error("usage write failed"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    generateSessionTitle("u1", "s1", "Plan my courses", "Your plan");
+
+    await vi.waitFor(() =>
+      expect(mocks.updateSessionTitle).toHaveBeenCalledExactlyOnceWith("u1", "s1", "Course planning"),
+    );
+    expect(log).toHaveBeenCalledWith("[title-gen] Failed to record token usage:", "usage write failed");
+    log.mockRestore();
+  });
+
   it("limits concurrent title requests and aborts work at its deadline", async () => {
     vi.useFakeTimers();
     const signals: AbortSignal[] = [];

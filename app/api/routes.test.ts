@@ -8,12 +8,17 @@ vi.mock("jose", () => ({
   SignJWT: vi.fn(),
 }));
 
+const userExists = vi.fn();
+vi.mock("@/src/server/db", () => ({ connectDatabase: vi.fn() }));
+vi.mock("@/src/server/db/models", () => ({ User: { exists: (...args: unknown[]) => userExists(...args) } }));
+
 vi.mock("@/src/server/sessions/store", () => ({
   listSessions: vi.fn(async () => [{ session_id: "s1", title: "t", updatedAt: "2026-08-06T00:00:00Z" }]),
   getSessionMessages: vi.fn(async (_sub: string, id: string) =>
     id === "mine" ? [{ role: "user", content: "q" }] : null,
   ),
   canWriteSession: vi.fn(async () => true),
+  createSession: vi.fn(async () => "550e8400-e29b-41d4-a716-446655440000"),
   appendExchange: vi.fn(async () => {}),
   updateSessionTitle: vi.fn(async () => {}),
 }));
@@ -51,7 +56,15 @@ const req = (init: RequestInit & { auth?: boolean } = {}) =>
   });
 
 beforeEach(() => {
-  verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  verify.mockReset().mockResolvedValue({
+    payload: {
+      sub: "u1",
+      username: "testuser",
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    },
+  });
+  userExists.mockReset().mockResolvedValue({ _id: "u1" });
   converse.mockReset();
   streamAgent.mockReset();
 });
@@ -109,7 +122,14 @@ describe("POST /api/chat", () => {
     expect(res.status).toBe(200);
     const events = await readStream(res);
     expect(events).toContainEqual({ type: "text", delta: "hello" });
-    expect(events).toContainEqual({ type: "done", message: "hello", tool_calls: [] });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "done",
+        message: "hello",
+        tool_calls: [],
+        session_id: "550e8400-e29b-41d4-a716-446655440000",
+      }),
+    );
   });
 
   it("emits an error event when the stream fails", async () => {

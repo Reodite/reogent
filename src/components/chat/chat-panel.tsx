@@ -29,7 +29,6 @@ import { Heading } from "@/src/components/ui/heading";
 import { SkeletonGroup } from "@/src/components/ui/skeleton";
 import { ApiError, isToolError, type ChatMessage } from "@/src/lib/api-types";
 import { siteAudio } from "@/src/lib/audio";
-import { uuid } from "@/src/lib/uuid";
 import { toolCallToCanvasView } from "@/src/lib/walking";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -166,8 +165,8 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
   const api = useApi();
   const navigation = useShellNavigation();
   const [sessionId, setSessionId] = useState<string>(() => initialSessionId ?? "");
-  // Tracks whether the session ID was minted locally (skip history fetch)
-  const mintedLocally = useRef(!initialSessionId);
+  const sessionIdRef = useRef(initialSessionId ?? "");
+  const serverSessionReceived = useRef(false);
   const prefersReducedMotion = useReducedMotion();
   const {
     setActiveChannel,
@@ -265,10 +264,12 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
   useEffect(() => {
     if (newChatNonce === lastNewChatNonce.current) return;
     lastNewChatNonce.current = newChatNonce;
-    mintedLocally.current = true;
+    serverSessionReceived.current = false;
     pendingRetry.current = null;
     setSendError(null);
     setSessionId("");
+    sessionIdRef.current = "";
+    window.history.replaceState(null, "", "/app/chat");
     if (abortRef.current) {
       discardingRef.current = true;
       abortRef.current.abort();
@@ -289,8 +290,8 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
       setHistoryState("ready");
       return;
     }
-    // Session was minted locally during send — messages are already in state
-    if (mintedLocally.current) {
+    // Session ID arrived from the server during this panel's first exchange.
+    if (serverSessionReceived.current) {
       setHistoryState("ready");
       return;
     }
@@ -418,9 +419,20 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
 
       api
         .chat(
-          activeId,
+          activeId || null,
           conversation,
           {
+            onSession(id) {
+              if (!alive.current) return;
+              if (!sessionIdRef.current) {
+                serverSessionReceived.current = true;
+                sessionIdRef.current = id;
+                setSessionId(id);
+                const firstUserMessage = messagesRef.current.find((message) => message.role === "user");
+                addOptimisticSession(id, firstUserMessage?.content.slice(0, 80) || "New chat");
+                window.history.replaceState(null, "", `/app/chat/${id}`);
+              }
+            },
             onThinking(delta) {
               if (!alive.current) return;
               agentAudio("thinking");
@@ -549,34 +561,31 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
           }
         });
     },
-    [api, sessionId, activateCanvasView, setWorkspaceView, userDismissedPane, refreshSessions, announce],
+    [
+      api,
+      sessionId,
+      activateCanvasView,
+      setWorkspaceView,
+      userDismissedPane,
+      refreshSessions,
+      announce,
+      addOptimisticSession,
+    ],
   );
 
   const send = useCallback(
     (text: string, attachment?: { title: string; content: string }) => {
       if (sending) return;
       if (abortRef.current) return;
-      // Mint session ID on first message if this is a new chat
-      let activeSessionId = sessionId;
-      if (!activeSessionId) {
-        activeSessionId = uuid();
-        mintedLocally.current = true;
-        setSessionId(activeSessionId);
-        // Update URL without triggering a navigation/remount
-        window.history.replaceState(null, "", `/app/chat/${activeSessionId}`);
-      }
       // The agent sees one string: the prompt with the attachment's text
       // appended. The UI splits it back apart for display (see message.tsx).
       const userMessage: DisplayMessage = { id: nextId(), role: "user", content: buildUserContent(text, attachment) };
       const conversation = toConversation([...messagesRef.current, userMessage]);
       setMessages((current) => [...current, userMessage]);
-      if (messagesRef.current.length === 0) {
-        addOptimisticSession(activeSessionId, text.slice(0, 80) || "New chat");
-      }
       announce("Message sent");
-      runExchange(conversation, activeSessionId);
+      runExchange(conversation, sessionIdRef.current);
     },
-    [sending, runExchange, announce, addOptimisticSession, sessionId],
+    [sending, runExchange, announce],
   );
 
   // Consume a queued "Ask AI" request (e.g. a course card's context menu) —
@@ -602,7 +611,7 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
       if (last?.role === "assistant" && last.stopped) return current.slice(0, -1);
       return current;
     });
-    runExchange(pending.conversation);
+    runExchange(pending.conversation, sessionIdRef.current);
   }, [runExchange]);
 
   const stopGenerating = useCallback(() => {

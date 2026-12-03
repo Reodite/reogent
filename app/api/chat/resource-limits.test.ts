@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   streamAgent: vi.fn(),
   canWriteSession: vi.fn(),
+  createSession: vi.fn(),
   consumeDailyChatMessage: vi.fn(),
   appendExchange: vi.fn(),
   getSearch: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("@/src/server/account", () => ({
 vi.mock("@/src/server/rate-limit", () => ({ rateLimitResponse: () => null }));
 vi.mock("@/src/server/sessions/store", () => ({
   canWriteSession: mocks.canWriteSession,
+  createSession: mocks.createSession,
   appendExchange: mocks.appendExchange,
 }));
 vi.mock("@/src/server/sessions/title", () => ({ generateSessionTitle: vi.fn() }));
@@ -46,6 +48,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv("CHAT_MAX_CONCURRENT", "1");
   mocks.canWriteSession.mockResolvedValue(true);
+  mocks.createSession.mockResolvedValue("server-session");
   mocks.consumeDailyChatMessage.mockResolvedValue(true);
   mocks.appendExchange.mockResolvedValue(undefined);
   mocks.getSearch.mockReturnValue({});
@@ -175,6 +178,21 @@ describe("chat resource limits", () => {
     mocks.getSearch.mockImplementationOnce(() => {
       throw new Error("MEILI_API_KEY is not set");
     });
+    mocks.streamAgent.mockImplementation(async function* () {
+      yield { type: "done", message: "recovered", tool_calls: [], citations: [] };
+    });
+    const { POST } = await import("./route");
+
+    const failed = await POST(request());
+    expect(failed.status).toBe(500);
+
+    const next = await POST(request());
+    expect(next.status).toBe(200);
+    await next.text();
+  });
+
+  it("releases capacity when server-side session creation fails", async () => {
+    mocks.createSession.mockRejectedValueOnce(new Error("MongoDB unavailable"));
     mocks.streamAgent.mockImplementation(async function* () {
       yield { type: "done", message: "recovered", tool_calls: [], citations: [] };
     });

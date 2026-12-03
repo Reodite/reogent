@@ -1,30 +1,43 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPasswordUser, getPasswordUser } from "./store";
 
-const query = vi.hoisted(() => vi.fn());
-vi.mock("../db", () => ({ getPool: () => ({ query }) }));
+const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), userCreate: vi.fn(), userFindOne: vi.fn() }));
+vi.mock("../db", () => ({ connectDatabase: mocks.connectDatabase }));
+vi.mock("../db/models", () => ({ User: { create: mocks.userCreate, findOne: mocks.userFindOne } }));
 
-beforeEach(() => query.mockReset());
+beforeEach(() => {
+  mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
+  mocks.userCreate.mockReset();
+  mocks.userFindOne.mockReset();
+});
 
 describe("password account persistence", () => {
-  it("stores a supplied hash without retaining the plaintext password", async () => {
-    query.mockResolvedValue({ rows: [{ id: "user-1" }] });
+  it("stores the supplied hash and connects before writing", async () => {
+    mocks.userCreate.mockResolvedValue([{ _id: "user-1" }]);
 
     await expect(createPasswordUser("student", "bcrypt-hash")).resolves.toBe("user-1");
-    expect(query).toHaveBeenCalledExactlyOnceWith(
-      "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
-      ["student", "bcrypt-hash"],
-    );
+    expect(mocks.connectDatabase).toHaveBeenCalledOnce();
+    expect(mocks.userCreate).toHaveBeenCalledExactlyOnceWith([{ username: "student", passwordHash: "bcrypt-hash" }]);
   });
 
-  it("returns a null hash for an unknown username", async () => {
-    query.mockResolvedValue({ rows: [] });
+  it("returns null for an unknown username", async () => {
+    mocks.userFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
 
     await expect(getPasswordUser("missing")).resolves.toBeNull();
+    expect(mocks.userFindOne).toHaveBeenCalledWith({ username: "missing", deletionPending: { $ne: true } });
   });
 
-  it("returns an OAuth-only account with a null password hash", async () => {
-    query.mockResolvedValue({ rows: [{ id: "user-2", password_hash: null }] });
+  it("does not return deletion-pending users for sign-in", async () => {
+    mocks.userFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+
+    await expect(getPasswordUser("deleting-user")).resolves.toBeNull();
+    expect(mocks.userFindOne).toHaveBeenCalledWith({ username: "deleting-user", deletionPending: { $ne: true } });
+  });
+
+  it("returns OAuth-only users with a null password hash", async () => {
+    mocks.userFindOne.mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: "user-2", username: "oauth-user", passwordHash: null }) }),
+    });
 
     await expect(getPasswordUser("oauth-user")).resolves.toEqual({ id: "user-2", passwordHash: null });
   });

@@ -16,7 +16,7 @@ Reodite can answer both parts in one conversation. Some answers include a map or
 
 ## Run Reodite on your computer
 
-Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports OpenAI-compatible services, Anthropic, and Google; configure the provider in the [configuration reference](#configuration-reference).
+Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports OpenAI-compatible services, Anthropic, and Google.
 
 1. Clone the repository:
 
@@ -38,72 +38,92 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
    cp .env.example .env
    ```
 
-   Set the values in the [configuration reference](#configuration-reference). The sample file is [`.env.example`](.env.example).
+   The sample file is [`.env.example`](.env.example). For more details, see the [configuration reference](#configuration-reference).
 
-4. Start Postgres and Meilisearch, then validate and index the campus data:
+4. If you want to use MongoDB locally, run:
 
    ```bash
-   docker compose up -d postgres meilisearch
+   npm run setup:mongo
+   ```
+
+   For external MongoDB, set `MONGODB_URI` to a scoped account URI and add `docker-compose.external.yml` to Compose.
+
+5. Start Meilisearch, then validate and index the campus data:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d meilisearch
    npm run validate:documents
    npm run ingest
    ```
 
-5. Start Reodite:
+6. Start Reodite:
 
    ```bash
    npm run dev
    ```
 
-6. Open [http://localhost:3000](http://localhost:3000). The server applies the database schema at startup.
+7. Open [http://localhost:3000](http://localhost:3000). The server creates the required MongoDB indexes at startup.
 
 ## Configuration reference
 
-Set these environment variables in `.env`. Keep secrets out of version control.
+Set values in `.env` and keep the file out of version control.
 
-| Variable                   | What it controls                                                                                                                                                                                                     |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LLM_API_TYPE`             | Provider: `openai`, `anthropic`, or `google`. Defaults to `openai`.                                                                                                                                                  |
-| `LLM_MODEL`                | Model name. Defaults to `llama3.1`, `claude-sonnet-4-20250514`, or `gemini-2.0-flash`, depending on provider.                                                                                                        |
-| `LLM_API_KEY`              | Provider API key. Google accepts comma-separated keys and rotates between them.                                                                                                                                      |
-| `LLM_BASE_URL`             | Optional endpoint for OpenAI-compatible services or an Anthropic-compatible proxy.                                                                                                                                   |
-| `DATABASE_URL`             | Postgres URL for host-run commands. The example uses `localhost:5432`; change this port with `POSTGRES_PORT`. Compose sets the container address. Its password must match `POSTGRES_PASSWORD`.                       |
-| `POSTGRES_PASSWORD`        | Postgres password. Generate a unique value with `openssl rand -hex 32` and use it in `DATABASE_URL`. To change it for an existing database, update the password inside Postgres; editing `.env` alone is not enough. |
-| `POSTGRES_PORT`            | Optional loopback host port for Postgres in Compose. Defaults to `5432`; update the port in `DATABASE_URL` too when changing it for host-run commands.                                                               |
-| `MEILI_URL`                | Meilisearch address. The example uses `http://localhost:7700`; change this port with `MEILISEARCH_PORT`. Compose sets the container address.                                                                         |
-| `MEILISEARCH_PORT`         | Optional loopback host port for Meilisearch in Compose. Defaults to `7700`; update `MEILI_URL` too when changing it for host-run commands.                                                                           |
-| `MEILI_MASTER_KEY`         | Meilisearch admin key for ingestion. Generate a unique value with `openssl rand -hex 32`. Compose keeps it out of the app container.                                                                                 |
-| `MEILI_API_KEY`            | Read-only key used by the app in production. Local development falls back to `MEILI_MASTER_KEY`.                                                                                                                     |
-| `MEILI_ENV`                | Meilisearch environment for Compose. Defaults to `production`.                                                                                                                                                       |
-| `DB_POOL_MAX`              | Maximum Postgres connections per app process. Defaults to `10`.                                                                                                                                                      |
-| `DB_POOL_TIMEOUT_MS`       | Postgres connection timeout in milliseconds. Defaults to `10000`.                                                                                                                                                    |
-| `DATA_PATH`                | Campus data folder. Use `./ubc-unified-data/data` in this repository; the default is `./data`.                                                                                                                       |
-| `JWT_SECRET`               | Session-signing secret. Generate a unique value with `openssl rand -hex 32`; production requires at least 32 bytes.                                                                                                  |
-| `AUTH_ENABLED`             | Defaults to `true`. Set to `false` to bypass sign-in outside production; production always enforces auth.                                                                                                            |
-| `USE_OAUTH`                | Defaults to Google sign-in. Set to `false` for username and password sign-in. Google credentials are listed under deployment.                                                                                        |
-| `GOOGLE_CLIENT_ID`         | Google OAuth client ID.                                                                                                                                                                                              |
-| `GOOGLE_CLIENT_SECRET`     | Google OAuth client secret.                                                                                                                                                                                          |
-| `APP_URL`                  | Public app origin used to build the Google callback URL.                                                                                                                                                             |
-| `PORT`                     | Host port exposed by Docker Compose. Defaults to `3000`.                                                                                                                                                             |
-| `TRUSTED_CLIENT_IP_HEADER` | Header set by a trusted reverse proxy for rate limiting. Configure only if the proxy overwrites it with one client IP and blocks direct app access.                                                                  |
-| `RATE_LIMIT_PREREQ`        | Requests per minute allowed for prerequisite lookups. Defaults to `10`.                                                                                                                                              |
+### Required settings
 
-`NEXT_PUBLIC_REOGENT_VERSION` comes from `package.json`; do not set it yourself.
+| Variable               | Required for                   | Value or guidance                                                                       |
+| ---------------------- | ------------------------------ | --------------------------------------------------------------------------------------- |
+| `LLM_API_TYPE`         | Local and deployed app         | `openai`, `anthropic`, or `google`                                                      |
+| `LLM_API_KEY`          | Local and deployed app         | API key for the selected provider                                                       |
+| `MEILI_MASTER_KEY`     | Local Compose and ingestion    | Generate with `openssl rand -hex 32`                                                    |
+| `MONGO_ROOT_PASSWORD`  | Local Compose MongoDB          | Generate with `openssl rand -hex 32`                                                    |
+| `MONGODB_APP_PASSWORD` | Local app with Compose MongoDB | Use a separate password from `MONGO_ROOT_PASSWORD`; Compose passes it to app containers |
+| `JWT_SECRET`           | Authenticated deployments      | Generate with `openssl rand -hex 32`; production requires 32 bytes or more              |
+| `MEILI_API_KEY`        | Production app search          | Read-only Meilisearch key                                                               |
+| `GOOGLE_CLIENT_ID`     | Google OAuth                   | Required when `USE_OAUTH=true`                                                          |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth                   | Required when `USE_OAUTH=true`                                                          |
+| `APP_URL`              | Google OAuth                   | Public app origin used for the callback URL                                             |
 
-The framework sets `NODE_ENV` and `NEXT_RUNTIME`.
+For local development without OAuth, set `AUTH_ENABLED=false`. Production always enforces authentication. For password sign-in, set `USE_OAUTH=false`.
+
+### Optional settings
+
+| Variable                              | Purpose                                                      | Default or guidance                                                       |
+| ------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `LLM_MODEL`                           | Model name                                                   | Provider default                                                            |
+| `LLM_BASE_URL`                        | Custom LLM endpoint                                          | Provider default                                                            |
+| `MONGODB_URI`                         | MongoDB connection URI                                       | Leave empty for local Compose; set to a scoped URI for external MongoDB   |
+| `MONGO_ROOT_USERNAME`                 | Local Compose MongoDB username                               | `root`                                                                    |
+| `MONGODB_PORT`                        | Local MongoDB host port                                      | `27017`                                                                   |
+| `MEILI_URL`                           | Meilisearch address                                          | `http://localhost:7700` for host commands such as `npm run ingest`        |
+| `MEILISEARCH_PORT`                    | Local Meilisearch host port                                  | `7700`                                                                    |
+| `MEILI_ENV`                           | Meilisearch environment                                      | `production`                                                              |
+| `MONGODB_MAX_POOL_SIZE`               | MongoDB connections per app process                          | `10`                                                                      |
+| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB server-selection timeout                             | `10000` ms                                                                |
+| `DATA_PATH`                           | Campus data directory                                        | `./ubc-unified-data/data`                                                 |
+| `AUTH_ENABLED`                        | Enable or disable sign-in                                    | `true`; production always enables auth                                    |
+| `USE_OAUTH`                           | Choose Google OAuth or password sign-in                      | `true`                                                                    |
+| `PORT`                                | App host port in Compose                                     | `3000`                                                                    |
+| `TRUSTED_CLIENT_IP_HEADER`            | Proxy header used for client IP rate limits                  | Empty; only set when the proxy overwrites it and blocks direct app access |
+| `RATE_LIMIT_PREREQ`                   | Requests per minute for course-index and prerequisite routes | `10`                                                                      |
+| `CHAT_MAX_CONCURRENT`                 | Concurrent chat requests per app process                     | `8`                                                                       |
+| `CHAT_TIMEOUT_MS`                     | Chat request timeout                                         | `180000` ms                                                               |
+| `TITLE_MAX_CONCURRENT`                | Concurrent title-generation requests per app process         | `2`                                                                       |
+| `TITLE_TIMEOUT_MS`                    | Title-generation timeout                                     | `15000` ms                                                                |
+| `INGEST_BATCH_BYTES`                  | Target size of each Meilisearch ingestion batch              | `8388608` bytes                                                           |
+| `INGEST_MAX_REQUEST_BYTES`            | Maximum Meilisearch ingestion request size                   | `100000000` bytes                                                         |
+| `MONGODB_APP_USERNAME`                | MongoDB user for the Compose app                             | `reodite_app`; setup creates it with `readWrite` access to `reodite`      |
+
+`NEXT_PUBLIC_REOGENT_VERSION` comes from `package.json`. Next.js sets `NODE_ENV` and `NEXT_RUNTIME`; don’t set these yourself.
 
 ## Run the app in Docker
 
-The Compose development profile runs Node.js in a container and connects to Postgres and Meilisearch by service name.
+With an empty `MONGODB_URI`, Compose connects app containers to `mongo`; host-run apps use `localhost` and `MONGODB_PORT`. The app uses `MONGODB_APP_USERNAME` with `readWrite` access to `reodite`. Backups use the root account. For external MongoDB, set `MONGODB_URI` to a scoped account URI and add `-f docker-compose.external.yml`.
 
 If your LLM runs outside Docker, set `LLM_BASE_URL` to an address reachable from the app container. Inside the container, `localhost` refers to the container itself.
 
-Create `.env` using the configuration reference, then run:
+The app is available at [http://localhost:3000](http://localhost:3000) after startup.
 
-```bash
-docker compose --profile dev up
-```
-
-The app is available at [http://localhost:3000](http://localhost:3000).
+MongoDB creates the root account when it first initializes an empty `mongodata` volume. Existing unauthenticated volumes need a root user created with `mongosh` before you enable auth. Don’t delete the volume; that erases the database.
 
 ## Deploying
 
@@ -117,10 +137,10 @@ Set these values in `.env` before deployment:
 | `MEILI_API_KEY`            | Read-only Meilisearch key.  | Create after Meilisearch starts. Production requires this key.                       |
 | `TRUSTED_CLIENT_IP_HEADER` | Proxy header name, if used. | Use only if the proxy overwrites it with one client IP and blocks direct app access. |
 
-1. Start Postgres and Meilisearch. Keep the app stopped:
+1. Start MongoDB and Meilisearch. Keep the app stopped. For local Compose MongoDB, add `-f docker-compose.local.yml`. For external MongoDB, use `-f docker-compose.external.yml` and set `MONGODB_URI`.
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.production.yml up -d postgres meilisearch
+docker compose -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.production.yml --profile local-mongo up -d mongo meilisearch
 ```
 
 2. Create the read-only `MEILI_API_KEY`. Run this command from a shell where `MEILI_MASTER_KEY` is set:
@@ -134,7 +154,7 @@ curl -s -X POST http://localhost:7700/keys \
 
 Add the returned `key` to `.env` as `MEILI_API_KEY`.
 
-3. Validate and index the campus data:
+3. Set `MEILI_URL` to the host-published Meilisearch address (normally `http://localhost:7700`), then validate and index the campus data:
 
 ```bash
 npm run validate:documents
@@ -143,7 +163,7 @@ npm run ingest
 
 4. Read [`SECURITY.md`](SECURITY.md) and configure the HTTPS reverse proxy before exposing the app.
 
-Compose binds app, Postgres, and Meilisearch to loopback, so run the proxy on the same host. Configure TLS, HSTS, firewall rules, request and concurrency limits, and distributed rate limiting. Without `TRUSTED_CLIENT_IP_HEADER`, anonymous callers share one rate-limit bucket.
+Compose binds app, MongoDB, and Meilisearch to loopback, so run the proxy on the same host. Configure TLS, HSTS, firewall rules, request and concurrency limits, and distributed rate limiting. Without `TRUSTED_CLIENT_IP_HEADER`, anonymous callers share one rate-limit bucket.
 
 5. Build and start the app:
 
@@ -153,16 +173,16 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --bu
 
 ## Backups and maintenance
 
-Use the Compose operations profile for these tasks:
+Run these operator commands from the repository root. `npm run ingest` reads `MEILI_URL`, `MEILI_MASTER_KEY`, and `DATA_PATH` from `.env`.
 
-| Task                   | Command                                        | Result                                     |
-| ---------------------- | ---------------------------------------------- | ------------------------------------------ |
-| Rebuild search indexes | `docker compose -f docker-compose.yml -f docker-compose.production.yml --profile ops run --rm ingest` | Reads campus data and updates Meilisearch. |
-| Back up Postgres       | `docker compose -f docker-compose.yml -f docker-compose.production.yml --profile ops run --rm backup` | Writes a dump under `./backups`.           |
+| Task                   | Command          | Result                                         |
+| ---------------------- | ---------------- | ---------------------------------------------- |
+| Rebuild search indexes | `npm run ingest` | Reads campus data and updates Meilisearch.     |
+| Back up local MongoDB  | `npm run backup` | Writes a compressed archive under `./backups`. |
 
 Copy backups off the server. Protect them like the live database because they contain accounts and conversations.
 
-To restore a dump, use `pg_restore` with the target database credentials.
+To restore an archive, use `mongorestore` with the Mongo administrator credentials.
 
 Before proposing a change, run:
 

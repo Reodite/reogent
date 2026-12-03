@@ -8,6 +8,10 @@ vi.mock("jose", () => ({
   SignJWT: vi.fn(),
 }));
 
+const userExists = vi.fn();
+vi.mock("@/src/server/db", () => ({ connectDatabase: vi.fn() }));
+vi.mock("@/src/server/db/models", () => ({ User: { exists: (...args: unknown[]) => userExists(...args) } }));
+
 const getActiveFeed = vi.fn();
 vi.mock("@/src/server/pulse/store", () => ({ getActiveFeed: (...args: unknown[]) => getActiveFeed(...args) }));
 
@@ -19,7 +23,15 @@ const req = (auth = true) =>
   });
 
 beforeEach(() => {
-  verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  verify.mockReset().mockResolvedValue({
+    payload: {
+      sub: "u1",
+      username: "testuser",
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    },
+  });
+  userExists.mockReset().mockResolvedValue({ _id: "u1" });
   getActiveFeed.mockReset();
 });
 

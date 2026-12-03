@@ -199,6 +199,10 @@ export default function AccountPage() {
   const [state, setState] = useState<AccountState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [signOutError, setSignOutError] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteStatus, setDeleteStatus] = useState<"idle" | "deleting" | "error">("idle");
+  const deleting = useRef(false);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt starts an explicit retry.
   useEffect(() => {
@@ -224,6 +228,20 @@ export default function AccountPage() {
       auth.signOut();
     } catch {
       setSignOutError(true);
+    }
+  }
+
+  async function deleteAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (deleteConfirmation !== "DELETE" || deleting.current) return;
+    deleting.current = true;
+    setDeleteStatus("deleting");
+    try {
+      await api.deleteAccount();
+      auth.signOut();
+    } catch {
+      deleting.current = false;
+      setDeleteStatus("error");
     }
   }
 
@@ -289,6 +307,73 @@ export default function AccountPage() {
               </p>
             ) : null}
           </div>
+          {!auth.isGuest ? (
+            <section aria-labelledby="delete-account-title" className="border-border-subtle border-t pt-6">
+              <Heading as="h2" size="section" id="delete-account-title" className="mb-2">
+                Delete account
+              </Heading>
+              <p className="text-on-surface-variant text-sm leading-relaxed">
+                Permanently delete your profile, plans, schedules, favorites, conversations, votes, and sign-in links.
+                Shared groups with other members will remain available to them.
+              </p>
+              {!deleteOpen ? (
+                <Button
+                  variant="danger"
+                  size="field"
+                  shadowOn="surface-container-low"
+                  className="mt-4"
+                  onClick={() => setDeleteOpen(true)}
+                >
+                  Delete account…
+                </Button>
+              ) : (
+                <form onSubmit={deleteAccount} className="mt-4 flex flex-col items-start gap-3">
+                  <label htmlFor="delete-account-confirmation" className="text-on-surface text-sm">
+                    Type DELETE to confirm
+                  </label>
+                  <input
+                    id="delete-account-confirmation"
+                    autoComplete="off"
+                    className="border-border-subtle bg-surface text-on-surface focus-visible:ring-primary/40 h-11 w-full max-w-xs rounded-lg border px-3 text-sm focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-none"
+                    value={deleteConfirmation}
+                    onChange={(event) => {
+                      setDeleteConfirmation(event.target.value);
+                      setDeleteStatus("idle");
+                    }}
+                    disabled={deleteStatus === "deleting"}
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="submit"
+                      variant="danger"
+                      size="field"
+                      shadowOn="surface-container-low"
+                      disabled={deleteConfirmation !== "DELETE" || deleteStatus === "deleting"}
+                    >
+                      {deleteStatus === "deleting" ? "Deleting…" : "Permanently delete account"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="field"
+                      disabled={deleteStatus === "deleting"}
+                      onClick={() => {
+                        setDeleteOpen(false);
+                        setDeleteConfirmation("");
+                        setDeleteStatus("idle");
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                  {deleteStatus === "error" ? (
+                    <p role="alert" className="text-error text-sm">
+                      Deletion is incomplete. Retry to finish removing your account data.
+                    </p>
+                  ) : null}
+                </form>
+              )}
+            </section>
+          ) : null}
         </div>
       </WorkspaceCanvas>
     </WorkspacePage>

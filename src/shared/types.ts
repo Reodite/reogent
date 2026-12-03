@@ -26,6 +26,7 @@ export interface ToolCall {
 }
 
 export interface ChatResponse {
+  session_id: string;
   message: string;
   tool_calls: ToolCall[];
   citations?: Citation[];

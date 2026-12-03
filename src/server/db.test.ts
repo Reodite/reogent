@@ -1,54 +1,100 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const pools = vi.hoisted(() => ({ created: [] as Array<Record<string, unknown>> }));
+const mocks = vi.hoisted(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+vi.mock("mongoose", () => ({ default: { connect: mocks.connect, disconnect: mocks.disconnect } }));
 
-vi.mock("pg", () => ({
-  default: {
-    Pool: class {
-      constructor(options: Record<string, unknown>) {
-        pools.created.push(options);
-      }
-    },
-  },
-}));
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-  pools.created.length = 0;
-});
-
-describe("database connection pool", () => {
-  it("uses bounded defaults", async () => {
+describe("MongoDB connection", () => {
+  beforeEach(() => {
     vi.resetModules();
-    vi.stubEnv("DATABASE_URL", "postgres://localhost/reodite");
-    const { getPool } = await import("./db");
-
-    getPool();
-
-    expect(pools.created).toEqual([
-      { connectionString: "postgres://localhost/reodite", max: 10, connectionTimeoutMillis: 10_000 },
-    ]);
+    vi.unstubAllEnvs();
+    vi.stubEnv("MONGODB_APP_USERNAME", "reodite");
+    vi.stubEnv("MONGODB_APP_PASSWORD", "secret");
+    mocks.connect.mockReset().mockResolvedValue({});
+    mocks.disconnect.mockReset().mockResolvedValue(undefined);
   });
 
-  it("accepts configured pool bounds", async () => {
-    vi.resetModules();
-    vi.stubEnv("DATABASE_URL", "postgres://localhost/reodite");
-    vi.stubEnv("DB_POOL_MAX", "4");
-    vi.stubEnv("DB_POOL_TIMEOUT_MS", "2500");
-    const { getPool } = await import("./db");
+  it("uses a local authenticated URI and reuses the connection", async () => {
+    const { connectDatabase } = await import("./db");
 
-    getPool();
+    await connectDatabase();
+    await connectDatabase();
 
-    expect(pools.created[0]).toMatchObject({ max: 4, connectionTimeoutMillis: 2500 });
+    expect(mocks.connect).toHaveBeenCalledExactlyOnceWith(
+      "mongodb://reodite:secret@localhost:27017/reodite?authSource=reodite&replicaSet=rs0&directConnection=true",
+      { maxPoolSize: 10, serverSelectionTimeoutMS: 10_000 },
+    );
   });
 
-  it.each(["0", "1.5", "2147483648"])("rejects invalid timeout %s", async (value) => {
-    vi.resetModules();
-    vi.stubEnv("DATABASE_URL", "postgres://localhost/reodite");
-    vi.stubEnv("DB_POOL_TIMEOUT_MS", value);
-    const { getPool } = await import("./db");
+  it("encodes local credentials and validates the host port", async () => {
+    vi.stubEnv("MONGODB_APP_USERNAME", "app user");
+    vi.stubEnv("MONGODB_APP_PASSWORD", "p@ss:/word");
+    vi.stubEnv("MONGODB_PORT", "27018");
+    vi.stubEnv("MONGODB_MAX_POOL_SIZE", "4");
+    vi.stubEnv("MONGODB_SERVER_SELECTION_TIMEOUT_MS", "2500");
+    const { connectDatabase } = await import("./db");
 
-    expect(() => getPool()).toThrow("DB_POOL_TIMEOUT_MS must be an integer");
-    expect(pools.created).toHaveLength(0);
+    await connectDatabase();
+
+    expect(mocks.connect).toHaveBeenCalledExactlyOnceWith(
+      "mongodb://app%20user:p%40ss%3A%2Fword@localhost:27018/reodite?authSource=reodite&replicaSet=rs0&directConnection=true",
+      { maxPoolSize: 4, serverSelectionTimeoutMS: 2500 },
+    );
+  });
+
+  it("requires a local password when no Mongo URI is configured", async () => {
+    vi.stubEnv("MONGODB_APP_PASSWORD", "");
+    const { connectDatabase } = await import("./db");
+    expect(() => connectDatabase()).toThrow("MONGODB_APP_PASSWORD is required for local MongoDB");
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
+  it("uses a configured Mongo URI without a mode flag or local credentials", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb://mongo:27017/reodite?replicaSet=rs0");
+    vi.stubEnv("MONGODB_APP_PASSWORD", "");
+    const { connectDatabase } = await import("./db");
+
+    await connectDatabase();
+
+    expect(mocks.connect).toHaveBeenCalledExactlyOnceWith("mongodb://mongo:27017/reodite?replicaSet=rs0", {
+      maxPoolSize: 10,
+      serverSelectionTimeoutMS: 10_000,
+    });
+  });
+
+  it("uses the configured URI even when local credentials are also present", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb+srv://user:secret@cluster.example/reodite");
+    const { connectDatabase } = await import("./db");
+
+    await connectDatabase();
+
+    expect(mocks.connect.mock.calls[0]?.[0]).toBe("mongodb+srv://user:secret@cluster.example/reodite");
+  });
+
+  it("requires a URI or local credentials", async () => {
+    vi.stubEnv("MONGODB_URI", "");
+    vi.stubEnv("MONGODB_APP_PASSWORD", "");
+    const { connectDatabase } = await import("./db");
+    expect(() => connectDatabase()).toThrow("MONGODB_APP_PASSWORD is required for local MongoDB");
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
+  it.each(["0", "1.5", "2147483648"])('rejects invalid local port "%s"', async (port) => {
+    vi.stubEnv("MONGODB_PORT", port);
+    const { connectDatabase } = await import("./db");
+    expect(() => connectDatabase()).toThrow("MONGODB_PORT must be an integer");
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
+  it("clears failed connection attempts and reconnects after close", async () => {
+    mocks.connect.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue({});
+    const { closeDatabase, connectDatabase } = await import("./db");
+
+    await expect(connectDatabase()).rejects.toThrow("unavailable");
+    await connectDatabase();
+    await closeDatabase();
+    await connectDatabase();
+
+    expect(mocks.connect).toHaveBeenCalledTimes(3);
+    expect(mocks.disconnect).toHaveBeenCalledOnce();
   });
 });

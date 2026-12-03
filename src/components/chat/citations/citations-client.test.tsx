@@ -340,9 +340,18 @@ describe("Citation updates from streamed responses", () => {
 
   function mockStream(body: string): { fetch: typeof globalThis.fetch; controller: AbortController } {
     const controller = new AbortController();
+    const sessionId = "server-session";
+    const events = body
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const event = JSON.parse(line);
+        return event.type === "done" ? { ...event, session_id: sessionId } : event;
+      });
+    events.unshift({ type: "session", session_id: sessionId });
     const stream = new ReadableStream<Uint8Array>({
       start(c) {
-        c.enqueue(new TextEncoder().encode(body.endsWith("\n") ? body : `${body}\n`));
+        c.enqueue(new TextEncoder().encode(`${events.map((event) => JSON.stringify(event)).join("\n")}\n`));
         c.close();
       },
     });

@@ -16,6 +16,7 @@ vi.mock("@/src/server/rate-limit", () => ({
 vi.mock("@/src/server/sessions/store", () => ({
   renameSession: mocks.effect,
   appendExchange: mocks.effect,
+  createSession: async () => "server-session",
 }));
 vi.mock("@/src/server/sessions/title", () => ({ generateSessionTitle: vi.fn() }));
 vi.mock("@/src/server/agent/stream", () => ({ streamAgent: mocks.stream }));
@@ -29,7 +30,13 @@ vi.mock("@/src/server/account", () => ({
 vi.mock("@/src/server/profile", () => ({ getProfile: async () => null, saveProfile: mocks.effect }));
 vi.mock("@/src/server/plans", () => ({ savePlan: mocks.effect }));
 vi.mock("@/src/server/schedules", () => ({ saveSchedule: mocks.effect }));
-vi.mock("@/src/server/sharer/store", () => ({ savePerson: mocks.effect, createGroup: mocks.effect }));
+vi.mock("@/src/server/sharer/store", () => ({
+  savePerson: mocks.effect,
+  createGroup: vi.fn(async (_userId: string, name: string) => ({
+    group: { code: "abcdefgh", name, createdBy: "u1", createdAt: new Date().toISOString(), members: [] },
+    reason: null,
+  })),
+}));
 vi.mock("@/src/server/pulse/store", () => ({ castVote: mocks.effect }));
 vi.mock("@/src/server/building-favorites", () => ({ setBuildingFavorite: mocks.effect }));
 vi.mock("@/src/server/modules/buildings", () => ({
@@ -49,7 +56,31 @@ const { POST: vote } = await import("./pulse/vote/route");
 const routes = [
   { name: "chat", run: chat, max: 262_144, body: { messages: [{ role: "user", content: "hi" }] }, status: 200 },
   { name: "favorite", run: favorite, max: 256, body: { code: "CHEM", saved: true }, status: 200 },
-  { name: "plan", run: plan, max: 262_144, body: { years: [] }, status: 204 },
+  {
+    name: "plan",
+    run: plan,
+    max: 262_144,
+    body: {
+      schemaVersion: 2,
+      years: Array.from({ length: 3 }, (_, index) => ({
+        id: `year-${index + 1}`,
+        label: `Year ${index + 1}`,
+        terms: [
+          { season: "w1", kind: "study", blocks: [] },
+          { season: "w2", kind: "study", blocks: [] },
+        ],
+      })),
+      faculty: null,
+      major: null,
+      minor: null,
+      coop: false,
+      sidebarCollapsed: false,
+      lookupQuery: "",
+      ignoredBlocks: [],
+      checkedRequirements: [],
+    },
+    status: 204,
+  },
   { name: "profile", run: profile, max: 4096, body: {}, status: 204 },
   { name: "schedule", run: schedule, max: 262_144, body: { entries: [] }, status: 204 },
   {
@@ -124,6 +155,7 @@ describe.each(routes)("$name body boundary", ({ name, run, max, body, status }) 
     const response = await run(request(JSON.stringify(body), { "content-type": "Application/JSON; charset=utf-8" }));
     expect(response.status).toBe(status);
     if (name === "chat") expect(await response.text()).toContain('"delta":"hello"');
+    else if (name === "group") expect(response.status).toBe(201);
     else expect(mocks.effect).toHaveBeenCalled();
   });
 

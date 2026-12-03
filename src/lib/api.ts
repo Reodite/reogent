@@ -21,6 +21,7 @@ import type { FeatureCollection } from "geojson";
 
 /** Handlers for the NDJSON events streamed by POST /api/chat. */
 export interface ChatCallbacks {
+  onSession?: (sessionId: string) => void;
   onDelta?: (text: string) => void;
   onTextClear?: () => void;
   onThinking?: (text: string) => void;
@@ -33,7 +34,7 @@ export interface ChatCallbacks {
 export interface ChatApi {
   /** POST /api/chat — streams NDJSON events; calls onDelta for text, returns final ChatResponse. */
   chat(
-    sessionId: string,
+    sessionId: string | null,
     messages: ChatMessage[],
     callbacks?: ChatCallbacks,
     signal?: AbortSignal,
@@ -99,6 +100,8 @@ export interface ChatApi {
   savePlan(plan: unknown): Promise<void>;
   /** Fetches the caller's account details and recorded activity. */
   getAccount(): Promise<AccountDetails>;
+  /** DELETE /api/account — permanently removes the caller's account data. */
+  deleteAccount(): Promise<void>;
   /** GET /api/profile — the caller's student profile, or null. */
   getProfile(): Promise<{ profile: StudentProfile | null }>;
   /** PUT /api/profile — replaces the caller's student profile. */
@@ -176,7 +179,7 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
   const publicRequest = <T>(path: string, init?: RequestInit): Promise<T> => fetchJson<T>(`${baseUrl}${path}`, init);
 
   async function chatStream(
-    sessionId: string,
+    sessionId: string | null,
     messages: ChatMessage[],
     callbacks?: ChatCallbacks,
     signal?: AbortSignal,
@@ -184,7 +187,7 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
     const response = await fetch(`${baseUrl}/chat`, {
       method: "POST",
       headers: { ...(await userHeader()), "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId, messages }),
+      body: JSON.stringify({ ...(sessionId ? { session_id: sessionId } : {}), messages }),
       signal,
     });
     if (!response.ok) {
@@ -198,6 +201,7 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
     const decoder = new TextDecoder();
     let buffer = "";
     let result: ChatResponse | null = null;
+    let issuedSessionId: string | null = null;
     const STALL_TIMEOUT_MS = 60_000;
     const MAX_LINE_BYTES = 1_048_576; // 1 MB
 
@@ -223,7 +227,10 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
           if (!line.trim()) continue;
           try {
             const event = JSON.parse(line);
-            if (event.type === "text" && callbacks?.onDelta) {
+            if (event.type === "session" && typeof event.session_id === "string") {
+              issuedSessionId = event.session_id;
+              callbacks?.onSession?.(event.session_id);
+            } else if (event.type === "text" && callbacks?.onDelta) {
               callbacks.onDelta(event.delta);
             } else if (event.type === "text_clear" && callbacks?.onTextClear) {
               callbacks.onTextClear();
@@ -239,6 +246,7 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
               callbacks.onTurnStart();
             } else if (event.type === "done") {
               result = {
+                session_id: typeof event.session_id === "string" ? event.session_id : (issuedSessionId ?? ""),
                 message: event.message,
                 tool_calls: event.tool_calls,
                 citations: event.citations,
@@ -258,6 +266,9 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
       }
 
       if (!result) throw new ApiError(500, "Stream ended without a done event");
+      if (typeof result.session_id !== "string" || !result.session_id) {
+        throw new ApiError(500, "Stream did not include a session ID");
+      }
       return result;
     } finally {
       try {
@@ -335,6 +346,12 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
     getSchedule: () => request<{ schedule: unknown | null }>("/schedule"),
     saveSchedule: (schedule) => request<void>("/schedule", { method: "PUT", body: JSON.stringify(schedule) }),
     getAccount: () => request<AccountDetails>("/account"),
+    deleteAccount: () =>
+      request<void>("/account", {
+        method: "DELETE",
+        body: JSON.stringify({ confirmation: "DELETE" }),
+        signal: AbortSignal.timeout(180_000),
+      }),
     getProfile: () => request<{ profile: StudentProfile | null }>("/profile"),
     saveProfile: (profile) => request<void>("/profile", { method: "PUT", body: JSON.stringify(profile) }),
   };

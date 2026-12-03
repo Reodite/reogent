@@ -13,7 +13,7 @@ describe("chat stream cleanup", () => {
       start(controller) {
         controller.enqueue(
           new TextEncoder().encode(
-            `${JSON.stringify({ type: "done", message: "ok", tool_calls: [], citations: [] })}\n`,
+            `${JSON.stringify({ type: "session", session_id: "server-session" })}\n${JSON.stringify({ type: "done", session_id: "server-session", message: "ok", tool_calls: [], citations: [] })}\n`,
           ),
         );
         controller.close();

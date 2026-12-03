@@ -1,19 +1,31 @@
-// Degree-plan persistence: one JSONB blob per user, last write wins. The
-// server treats the plan as opaque client state — shape validation beyond
-// "is an object with a years array" lives client-side in the planner store.
-import { getPool } from "./db";
+import { degreePlanSchema } from "@/src/shared/user-data-schemas";
+import { connectDatabase } from "./db";
+import { DegreePlan, User } from "./db/models";
+import { lockUserForWrite, validateUserId } from "./db/references";
 
 /** The caller's saved plan, or null when none exists. */
 export async function getPlan(userId: string): Promise<unknown | null> {
-  const { rows } = await getPool().query(`SELECT data FROM degree_plans WHERE user_id = $1`, [userId]);
-  return rows.length > 0 ? rows[0].data : null;
+  await connectDatabase();
+  const saved = await DegreePlan.findById(userId).lean();
+  return saved?.data ?? null;
 }
 
 /** Upserts the caller's plan. */
 export async function savePlan(userId: string, data: unknown): Promise<void> {
-  await getPool().query(
-    `INSERT INTO degree_plans (user_id, data, updated_at) VALUES ($1, $2, now())
-     ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
-    [userId, JSON.stringify(data)],
-  );
+  validateUserId(userId);
+  const parsed = degreePlanSchema.parse(data);
+  await connectDatabase();
+  const session = await User.startSession();
+  try {
+    await session.withTransaction(async () => {
+      await lockUserForWrite(userId, session);
+      await DegreePlan.findOneAndUpdate(
+        { _id: userId },
+        { $set: { data: parsed, updatedAt: new Date() } },
+        { upsert: true, runValidators: true, session },
+      );
+    });
+  } finally {
+    await session.endSession();
+  }
 }

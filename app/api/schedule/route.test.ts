@@ -8,6 +8,10 @@ vi.mock("jose", () => ({
   SignJWT: vi.fn(),
 }));
 
+const userExists = vi.fn();
+vi.mock("@/src/server/db", () => ({ connectDatabase: vi.fn() }));
+vi.mock("@/src/server/db/models", () => ({ User: { exists: (...args: unknown[]) => userExists(...args) } }));
+
 const getSchedule = vi.fn();
 const saveSchedule = vi.fn();
 vi.mock("@/src/server/schedules", () => ({
@@ -33,7 +37,15 @@ const SCHEDULE = {
 };
 
 beforeEach(() => {
-  verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  verify.mockReset().mockResolvedValue({
+    payload: {
+      sub: "u1",
+      username: "testuser",
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    },
+  });
+  userExists.mockReset().mockResolvedValue({ _id: "u1" });
   getSchedule.mockReset();
   saveSchedule.mockReset().mockResolvedValue(undefined);
 });
@@ -81,6 +93,14 @@ describe("PUT /api/schedule", () => {
       })),
     };
     expect((await PUT(req({ method: "PUT", body: JSON.stringify(tooMany) }))).status).toBe(400);
+    expect(saveSchedule).not.toHaveBeenCalled();
+  });
+
+  it("rejects an overlong active term before saving", async () => {
+    const response = await PUT(
+      req({ method: "PUT", body: JSON.stringify({ entries: [], activeTerm: "x".repeat(101) }) }),
+    );
+    expect(response.status).toBe(400);
     expect(saveSchedule).not.toHaveBeenCalled();
   });
 

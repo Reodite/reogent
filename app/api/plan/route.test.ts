@@ -8,6 +8,10 @@ vi.mock("jose", () => ({
   SignJWT: vi.fn(),
 }));
 
+const userExists = vi.fn();
+vi.mock("@/src/server/db", () => ({ connectDatabase: vi.fn() }));
+vi.mock("@/src/server/db/models", () => ({ User: { exists: (...args: unknown[]) => userExists(...args) } }));
+
 const getPlan = vi.fn();
 const savePlan = vi.fn();
 vi.mock("@/src/server/plans", () => ({
@@ -27,10 +31,36 @@ const req = (init?: RequestInit, auth = true) =>
     },
   });
 
-const PLAN = { years: [{ id: "y1", label: "Year 1", terms: [] }], termsPerYear: 2 };
+const PLAN = {
+  schemaVersion: 2,
+  years: Array.from({ length: 3 }, (_, index) => ({
+    id: `y${index + 1}`,
+    label: `Year ${index + 1}`,
+    terms: [
+      { season: "w1", kind: "study", blocks: [] },
+      { season: "w2", kind: "study", blocks: [] },
+    ],
+  })),
+  faculty: null,
+  major: null,
+  minor: null,
+  coop: false,
+  sidebarCollapsed: false,
+  lookupQuery: "",
+  ignoredBlocks: [],
+  checkedRequirements: [],
+};
 
 beforeEach(() => {
-  verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  verify.mockReset().mockResolvedValue({
+    payload: {
+      sub: "u1",
+      username: "testuser",
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    },
+  });
+  userExists.mockReset().mockResolvedValue({ _id: "u1" });
   getPlan.mockReset();
   savePlan.mockReset().mockResolvedValue(undefined);
 });
@@ -60,11 +90,27 @@ describe("PUT /api/plan", () => {
     expect(savePlan).toHaveBeenCalledWith("u1", PLAN);
   });
 
-  it("400 when the body isn't a plan object with a years array", async () => {
+  it("400 when the body doesn't match the complete plan schema", async () => {
     expect((await PUT(req({ method: "PUT", body: JSON.stringify({ nope: 1 }) }))).status).toBe(400);
     expect(
       (await PUT(req({ method: "PUT", body: "not json", headers: { "content-type": "application/json" } }))).status,
     ).toBe(400);
+    expect(savePlan).not.toHaveBeenCalled();
+  });
+
+  it("400 when a nested block is malformed", async () => {
+    const malformed = {
+      ...PLAN,
+      years: PLAN.years.map((year, index) =>
+        index === 0
+          ? {
+              ...year,
+              terms: [{ ...year.terms[0], blocks: [{ id: "b1", code: "CPSC 110", extra: true }] }, year.terms[1]],
+            }
+          : year,
+      ),
+    };
+    expect((await PUT(req({ method: "PUT", body: JSON.stringify(malformed) }))).status).toBe(400);
     expect(savePlan).not.toHaveBeenCalled();
   });
 

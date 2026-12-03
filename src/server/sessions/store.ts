@@ -1,47 +1,76 @@
 import { randomInt } from "node:crypto";
 import type { Citation } from "@/src/shared/citations/citation";
+import { activityBlockListSchema, citationListSchema } from "@/src/shared/user-data-schemas";
 import type { ActivityBlock, ChatMessage, SessionSummary } from "../core/types";
-import { getPool } from "../db";
+import { connectDatabase } from "../db";
+import { Message, OAuthAccount, Session, User } from "../db/models";
+import { lockUserForWrite } from "../db/references";
 
 /** Sessions for this user, most recently updated first. */
 export async function listSessions(userId: string): Promise<SessionSummary[]> {
-  const { rows } = await getPool().query(
-    `SELECT id, title, updated_at FROM sessions WHERE user_id = $1 ORDER BY updated_at DESC`,
-    [userId],
-  );
-  return rows.map((r) => ({
-    session_id: r.id,
-    title: r.title,
-    updatedAt: r.updated_at.toISOString(),
+  await connectDatabase();
+  const sessions = await Session.find({ userId }).sort({ updatedAt: -1 }).lean();
+  return sessions.map((session) => ({
+    session_id: session._id,
+    title: session.title ?? "",
+    updatedAt: session.updatedAt.toISOString(),
   }));
 }
 
 /** Chronological message history, or null if the session doesn't belong to this user. */
 export async function getSessionMessages(userId: string, sessionId: string): Promise<ChatMessage[] | null> {
-  const { rows } = await getPool().query(
-    `SELECT m.role, m.content, m.activity, m.citations
-     FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
-     WHERE s.id = $1 AND s.user_id = $2 ORDER BY m.id ASC`,
-    [sessionId, userId],
-  );
-  if (rows.length === 0) return null;
-  return rows
-    .filter((row) => row.role !== null)
-    .map((r) => {
-      const msg: ChatMessage = { role: r.role, content: r.content };
-      if (r.activity) msg.activity = r.activity;
-      msg.citations = r.citations === undefined ? null : r.citations;
-      return msg;
+  await connectDatabase();
+  const mongoSession = await Session.startSession();
+  let messages: { role: "user" | "assistant"; content: string; activity?: unknown; citations?: unknown }[] | null;
+  try {
+    messages = await mongoSession.withTransaction(async () => {
+      const owned = await Session.exists({ _id: sessionId, userId }).session(mongoSession).lean();
+      if (!owned) return null;
+      return Message.find({ sessionId }).sort({ order: 1 }).session(mongoSession).lean();
     });
+  } finally {
+    await mongoSession.endSession();
+  }
+  if (!messages) return null;
+  return messages.map((message) => {
+    const result: ChatMessage = { role: message.role, content: message.content };
+    if (message.activity) result.activity = message.activity as ActivityBlock[];
+    result.citations = (message.citations as Citation[] | null) ?? null;
+    return result;
+  });
 }
 
-/** Allows a new or owned session. Persistence must recheck ownership atomically. */
+/** Allows an existing session owned by this user. Persistence rechecks ownership atomically. */
 export async function canWriteSession(userId: string, sessionId: string): Promise<boolean> {
-  const { rows } = await getPool().query(`SELECT user_id FROM sessions WHERE id = $1`, [sessionId]);
-  return rows.length === 0 || rows[0].user_id === userId;
+  await connectDatabase();
+  const session = await Session.findById(sessionId).select({ userId: 1 }).lean();
+  return session?.userId === userId;
 }
 
-/** Atomically persists a paired exchange, creating new sessions and rejecting non-owners. */
+/** Creates an empty session with a server-generated ID. */
+export async function createSession(userId: string): Promise<string> {
+  await connectDatabase();
+  const mongoSession = await Session.startSession();
+  try {
+    let sessionId: string | undefined;
+    await mongoSession.withTransaction(async () => {
+      const user = await User.findOneAndUpdate(
+        { _id: userId, deletionPending: { $ne: true } },
+        { $currentDate: { sharerGroupUpdatedAt: true } },
+        { session: mongoSession, returnDocument: "after" },
+      );
+      if (!user) throw new Error("Account not found");
+      const [session] = await Session.create([{ userId }], { session: mongoSession });
+      sessionId = session._id;
+    });
+    if (!sessionId) throw new Error("Could not create session");
+    return sessionId;
+  } finally {
+    await mongoSession.endSession();
+  }
+}
+
+/** Atomically persists a paired exchange for an existing session owned by the user. */
 export async function appendExchange(
   userId: string,
   sessionId: string,
@@ -50,73 +79,198 @@ export async function appendExchange(
   activity?: ActivityBlock[],
   citations?: Citation[] | null,
 ): Promise<void> {
-  const { rowCount } = await getPool().query(
-    `WITH owned_session AS (
-       INSERT INTO sessions (id, user_id, title, updated_at)
-       VALUES ($1, $2, $3, now())
-       ON CONFLICT (id) DO UPDATE SET updated_at = now()
-       WHERE sessions.user_id = $2
-       RETURNING id
-     )
-     INSERT INTO messages (session_id, role, content, activity, citations)
-     SELECT owned_session.id, exchange.role, exchange.content, exchange.activity, exchange.citations
-     FROM owned_session
-     CROSS JOIN (VALUES
-       (0, 'user', $4::text, NULL::jsonb, NULL::jsonb),
-       (1, 'assistant', $5::text, $6::jsonb, $7::jsonb)
-     ) AS exchange(position, role, content, activity, citations)
-     ORDER BY exchange.position`,
-    [
-      sessionId,
-      userId,
-      userMessage.slice(0, 80),
-      userMessage,
-      assistantMessage,
-      activity?.length ? JSON.stringify(activity) : null,
-      citations && citations.length > 0 ? JSON.stringify(citations) : null,
-    ],
+  if (typeof userMessage !== "string" || userMessage.length > 32_000) throw new Error("Invalid user message");
+  if (typeof assistantMessage !== "string" || assistantMessage.length > 32_000) {
+    throw new Error("Invalid assistant message");
+  }
+  const parsedActivity = activity === undefined ? undefined : activityBlockListSchema.parse(activity);
+  const parsedCitations = citations == null ? null : citationListSchema.parse(citations);
+  const extraBytes = Buffer.byteLength(
+    JSON.stringify({ activity: parsedActivity ?? null, citations: parsedCitations }),
   );
-  if (rowCount === 0) throw new Error("Session not found");
+  if (extraBytes > 262_144) throw new Error("Message metadata exceeds the size limit");
+  await connectDatabase();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await appendExchangeTransaction(
+        userId,
+        sessionId,
+        userMessage,
+        assistantMessage,
+        parsedActivity,
+        parsedCitations,
+      );
+      return;
+    } catch (error) {
+      if (isDuplicateKey(error)) {
+        throw error;
+      } else if (!isRetryableSessionTransactionConflict(error)) {
+        throw error;
+      }
+      if (attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+    }
+  }
 }
 
-/** Updates the title only if the session belongs to this user. */
+function isRetryableSessionTransactionConflict(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const mongoError = error as { code?: number; hasErrorLabel?: (label: string) => boolean };
+  return mongoError.code === 112 || mongoError.hasErrorLabel?.("TransientTransactionError") === true;
+}
+
+function isDuplicateKey(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
+function duplicateKeyValue(error: unknown): Record<string, unknown> | undefined {
+  return typeof error === "object" && error !== null && "keyValue" in error
+    ? (error as { keyValue?: Record<string, unknown> }).keyValue
+    : undefined;
+}
+
+function isOAuthIdentityDuplicate(error: unknown, provider: string, providerSubject: string): boolean {
+  if (!isDuplicateKey(error)) return false;
+  const duplicate = error as { keyValue?: Record<string, unknown>; keyPattern?: Record<string, unknown> };
+  if (duplicate.keyValue?.provider === provider && duplicate.keyValue.providerSubject === providerSubject) return true;
+  return (
+    duplicate.keyPattern !== undefined &&
+    Object.keys(duplicate.keyPattern).length === 2 &&
+    duplicate.keyPattern.provider === 1 &&
+    duplicate.keyPattern.providerSubject === 1
+  );
+}
+
+async function appendExchangeTransaction(
+  userId: string,
+  sessionId: string,
+  userMessage: string,
+  assistantMessage: string,
+  activity?: ActivityBlock[],
+  citations?: Citation[] | null,
+): Promise<void> {
+  const mongoSession = await Session.startSession();
+  try {
+    await mongoSession.withTransaction(async () => {
+      await lockUserForWrite(userId, mongoSession);
+      const now = new Date();
+      const owned = await Session.findOneAndUpdate(
+        { _id: sessionId, userId },
+        { $inc: { nextMessageOrder: 2 }, $set: { updatedAt: now } },
+        { returnDocument: "after", session: mongoSession },
+      );
+      if (!owned) throw new Error("Session not found");
+      await Message.create(
+        [
+          { sessionId, order: owned.nextMessageOrder - 2, role: "user", content: userMessage },
+          {
+            sessionId,
+            order: owned.nextMessageOrder - 1,
+            role: "assistant",
+            content: assistantMessage,
+            activity: activity?.length ? activity : null,
+            citations: citations?.length ? citations : null,
+          },
+        ],
+        { ordered: true, session: mongoSession },
+      );
+    });
+  } finally {
+    await mongoSession.endSession();
+  }
+}
+
+/** Updates the first-exchange title and recency only before another exchange or rename. */
 export async function updateSessionTitle(userId: string, sessionId: string, title: string): Promise<void> {
-  await getPool().query(`UPDATE sessions SET title = $2 WHERE id = $1 AND user_id = $3`, [sessionId, title, userId]);
+  await connectDatabase();
+  const mongoSession = await Session.startSession();
+  try {
+    await mongoSession.withTransaction(async () => {
+      try {
+        await lockUserForWrite(userId, mongoSession);
+      } catch (error) {
+        if (error instanceof Error && error.message === "User reference does not exist") return;
+        throw error;
+      }
+      await Session.updateOne(
+        { _id: sessionId, userId, title: null, nextMessageOrder: 2 },
+        { $set: { title, updatedAt: new Date() } },
+        { session: mongoSession },
+      );
+    });
+  } finally {
+    await mongoSession.endSession();
+  }
 }
 
 /** Renames a session. Returns false if session doesn't belong to user. */
 export async function renameSession(userId: string, sessionId: string, title: string): Promise<boolean> {
-  const { rowCount } = await getPool().query(`UPDATE sessions SET title = $2 WHERE id = $1 AND user_id = $3`, [
-    sessionId,
-    title,
-    userId,
-  ]);
-  return (rowCount ?? 0) > 0;
+  await connectDatabase();
+  const mongoSession = await Session.startSession();
+  let renamed = false;
+  try {
+    await mongoSession.withTransaction(async () => {
+      try {
+        await lockUserForWrite(userId, mongoSession);
+      } catch (error) {
+        if (error instanceof Error && error.message === "User reference does not exist") return;
+        throw error;
+      }
+      const result = await Session.updateOne(
+        { _id: sessionId, userId },
+        { $set: { title, updatedAt: new Date() } },
+        { session: mongoSession },
+      );
+      renamed = result.matchedCount > 0;
+    });
+    return renamed;
+  } finally {
+    await mongoSession.endSession();
+  }
 }
 
-/** Deletes a session and its messages. Returns false if session doesn't belong to user. */
+/** Deletes an owned session and fences any append that is still in flight. */
 export async function deleteSession(userId: string, sessionId: string): Promise<boolean> {
-  // The foreign key cascades message deletion in this ownership-checked statement.
-  const { rowCount } = await getPool().query(`DELETE FROM sessions WHERE id = $1 AND user_id = $2`, [
-    sessionId,
-    userId,
-  ]);
-  return (rowCount ?? 0) > 0;
+  await connectDatabase();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const mongoSession = await Session.startSession();
+    let deleted = false;
+    try {
+      await mongoSession.withTransaction(async () => {
+        deleted = false;
+        const existing = await Session.exists({ _id: sessionId, userId }).session(mongoSession).lean();
+        if (!existing) return;
+        const result = await Session.deleteOne({ _id: sessionId, userId }, { session: mongoSession });
+        if (!result.deletedCount) return;
+        await Message.deleteMany({ sessionId }, { session: mongoSession });
+        deleted = true;
+      });
+      return deleted;
+    } catch (error) {
+      if (!isRetryableSessionTransactionConflict(error)) throw error;
+      if (attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+    } finally {
+      await mongoSession.endSession();
+    }
+  }
+  throw new Error("Could not delete session");
 }
 
 /** Creates an account with a locally hashed password. */
 export async function createPasswordUser(username: string, passwordHash: string): Promise<string> {
-  const { rows } = await getPool().query(`INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id`, [
-    username,
-    passwordHash,
-  ]);
-  return rows[0].id;
+  await connectDatabase();
+  const [user] = await User.create([{ username, passwordHash }]);
+  return user._id;
 }
 
 /** Returns a local account's password hash, or null when the username is unknown. */
 export async function getPasswordUser(username: string): Promise<{ id: string; passwordHash: string | null } | null> {
-  const { rows } = await getPool().query(`SELECT id, password_hash FROM users WHERE username = $1`, [username]);
-  return rows[0] ? { id: rows[0].id, passwordHash: rows[0].password_hash } : null;
+  await connectDatabase();
+  const user = await User.findOne({ username, deletionPending: { $ne: true } })
+    .select({ username: 1, passwordHash: 1 })
+    .lean();
+  return user ? { id: user._id, passwordHash: user.passwordHash ?? null } : null;
 }
 
 export interface OAuthProfileClaims {
@@ -134,67 +288,141 @@ export async function findOrCreateOAuthUser(
 ): Promise<{ id: string; username: string }> {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(provider)) throw new Error("Invalid OAuth provider");
   if (!providerSubject.trim() || providerSubject.length > 512) throw new Error("Invalid OAuth subject");
-  const email = profile.email?.trim() || null;
+  if (profile.email !== undefined && typeof profile.email !== "string") throw new Error("Invalid OAuth email");
+  if (profile.emailVerified !== undefined && typeof profile.emailVerified !== "boolean") {
+    throw new Error("Invalid OAuth email verification claim");
+  }
+  if (profile.displayName !== undefined && typeof profile.displayName !== "string") {
+    throw new Error("Invalid OAuth display name");
+  }
+  if (profile.avatarUrl !== undefined && typeof profile.avatarUrl !== "string") {
+    throw new Error("Invalid OAuth avatar URL");
+  }
+  const email = profile.email?.trim() || undefined;
   if (email && email.length > 320) throw new Error("Invalid OAuth email");
-  const displayName = profile.displayName?.trim() || null;
+  const displayName = profile.displayName?.trim() || undefined;
   if (displayName && displayName.length > 200) throw new Error("Invalid OAuth display name");
-  let avatarUrl: string | null = null;
+  let avatarUrl: string | undefined;
   if (profile.avatarUrl) {
-    const parsed = new URL(profile.avatarUrl);
+    let parsed: URL;
+    try {
+      parsed = new URL(profile.avatarUrl);
+    } catch {
+      throw new Error("Invalid OAuth avatar URL");
+    }
     if (parsed.protocol !== "https:") throw new Error("Invalid OAuth avatar URL");
     avatarUrl = parsed.href;
   }
+  await connectDatabase();
+  const existing = await OAuthAccount.findOne({ provider, providerSubject }).lean();
+  if (existing) {
+    const mongoSession = await User.startSession();
+    try {
+      let account: { id: string; username: string } | undefined;
+      await mongoSession.withTransaction(async () => {
+        const current = await OAuthAccount.findOne({ provider, providerSubject }).session(mongoSession).lean();
+        if (!current) throw new Error("OAuth account has no user");
+        const user = await User.findById(current.userId).session(mongoSession).lean();
+        if (!user) throw new Error("OAuth account has no user");
+        await lockUserForWrite(user._id, mongoSession);
+        await updateOAuthClaims(current._id, profile, email, displayName, avatarUrl, mongoSession);
+        account = { id: user._id, username: user.username };
+      });
+      if (!account) throw new Error("OAuth account has no user");
+      return account;
+    } finally {
+      await mongoSession.endSession();
+    }
+  }
+
   const base =
     (displayName ?? provider)
       .normalize("NFKD")
       .replace(/[^a-zA-Z0-9_-]/g, "")
       .toLowerCase()
       .slice(0, 32) || "student";
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
-    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [provider, providerSubject]);
-    const { rows: existing } = await client.query(
-      `SELECT u.id, u.username
-       FROM oauth_accounts oa JOIN users u ON u.id = oa.user_id
-       WHERE oa.provider = $1 AND oa.provider_subject = $2`,
-      [provider, providerSubject],
-    );
-    let user = existing[0] as { id: string; username: string } | undefined;
-    if (!user) {
-      for (let attempt = 0; attempt < 5 && !user; attempt++) {
-        const candidate = `${base}-${randomInt(1000, 10_000)}`;
-        const { rows } = await client.query(
-          `INSERT INTO users (username) VALUES ($1) ON CONFLICT (username) DO NOTHING RETURNING id, username`,
-          [candidate],
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const username = `${base}-${randomInt(1000, 10_000)}`;
+    const mongoSession = await User.startSession();
+    let created: { id: string; username: string } | undefined;
+    try {
+      await mongoSession.withTransaction(async () => {
+        const duplicate = await OAuthAccount.findOne({ provider, providerSubject }).session(mongoSession).lean();
+        if (duplicate) {
+          const user = await User.findById(duplicate.userId).session(mongoSession).lean();
+          if (!user) throw new Error("OAuth account has no user");
+          await lockUserForWrite(user._id, mongoSession);
+          await updateOAuthClaims(duplicate._id, profile, email, displayName, avatarUrl, mongoSession);
+          created = { id: user._id, username: user.username };
+          return;
+        }
+        const [user] = await User.create([{ username }], { session: mongoSession });
+        await OAuthAccount.create(
+          [
+            {
+              userId: user._id,
+              provider,
+              providerSubject,
+              isPrimary: true,
+              email: email ?? null,
+              emailVerified: profile.emailVerified ?? false,
+              displayName: displayName ?? null,
+              avatarUrl: avatarUrl ?? null,
+            },
+          ],
+          { session: mongoSession },
         );
-        user = rows[0];
+        created = { id: user._id, username: user.username };
+      });
+      if (!created) throw new Error("Could not create OAuth account");
+      return created;
+    } catch (error) {
+      if (isDuplicateKey(error) && duplicateKeyValue(error)?.username === username) continue;
+      if (isOAuthIdentityDuplicate(error, provider, providerSubject)) {
+        const recoverySession = await User.startSession();
+        try {
+          let account: { id: string; username: string } | undefined;
+          await recoverySession.withTransaction(async () => {
+            const current = await OAuthAccount.findOne({ provider, providerSubject }).session(recoverySession).lean();
+            if (!current) return;
+            const user = await User.findById(current.userId).session(recoverySession).lean();
+            if (!user) return;
+            await lockUserForWrite(user._id, recoverySession);
+            await updateOAuthClaims(current._id, profile, email, displayName, avatarUrl, recoverySession);
+            account = { id: user._id, username: user.username };
+          });
+          if (account) return account;
+        } finally {
+          await recoverySession.endSession();
+        }
       }
-      if (!user) throw new Error("Could not allocate a username for the OAuth account");
-      await client.query(
-        `INSERT INTO oauth_accounts (user_id, provider, provider_subject, is_primary)
-         VALUES ($1, $2, $3, true)`,
-        [user.id, provider, providerSubject],
-      );
+      if (isRetryableSessionTransactionConflict(error) && attempt < 4) {
+        await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    } finally {
+      await mongoSession.endSession();
     }
-    await client.query(
-      `INSERT INTO oauth_profiles (oauth_account_id, email, email_verified, display_name, avatar_url)
-       SELECT id, $3, $4, $5, $6 FROM oauth_accounts
-       WHERE provider = $1 AND provider_subject = $2
-       ON CONFLICT (oauth_account_id) DO UPDATE
-       SET email = COALESCE(EXCLUDED.email, oauth_profiles.email),
-           email_verified = CASE WHEN EXCLUDED.email IS NULL THEN oauth_profiles.email_verified ELSE EXCLUDED.email_verified END,
-           display_name = COALESCE(EXCLUDED.display_name, oauth_profiles.display_name),
-           avatar_url = COALESCE(EXCLUDED.avatar_url, oauth_profiles.avatar_url),
-           updated_at = now()`,
-      [provider, providerSubject, email, profile.emailVerified ?? false, displayName, avatarUrl],
-    );
-    await client.query("COMMIT");
-    return user;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
   }
+  throw new Error("Could not allocate a username for the OAuth account");
+}
+
+async function updateOAuthClaims(
+  accountId: string,
+  profile: OAuthProfileClaims,
+  email: string | undefined,
+  displayName: string | undefined,
+  avatarUrl: string | undefined,
+  session: import("mongoose").ClientSession,
+): Promise<void> {
+  const update = {
+    $set: {
+      ...(email !== undefined ? { email, emailVerified: profile.emailVerified ?? false } : {}),
+      ...(displayName ? { displayName } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
+      profileUpdatedAt: new Date(),
+    },
+  };
+  await OAuthAccount.updateOne({ _id: accountId }, update, { session });
 }
