@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "./toast";
@@ -30,7 +32,9 @@ describe("UploadDropzone", () => {
         <UploadDropzone onParsed={onParsed} />
       </ToastProvider>,
     );
-    const bytes = readFileSync("src/test/fixtures/workday/saved-schedule-spring.xlsx");
+    const bytes = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), "../../test/fixtures/workday/saved-schedule-spring.xlsx"),
+    );
     const file = new File([new Uint8Array(bytes)], "schedule.XLSX");
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     const dropzone = screen.getByRole("button", { name: /Import Workday schedule/ });

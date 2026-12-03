@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commonFreeIntervals } from "../features/freeTime";
 import { defaultTermKey, deriveTerms } from "../features/terms";
@@ -15,7 +14,7 @@ const COGS = "Research Methods in Cognitive Systems";
 const PHIL = "Enriched Symbolic Logic";
 
 function loadExample(name: string): ArrayBuffer {
-  const buf = readFileSync(join(__dirname, "../../../test/fixtures/workday", name));
+  const buf = readFileSync(new URL(`../../../test/fixtures/workday/${name}`, import.meta.url));
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
 }
 
