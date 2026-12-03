@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const resize = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => ({
-  listSessions: vi.fn(),
+  listSessionPage: vi.fn(),
   getGeo: vi.fn(),
   getBuildingDetails: vi.fn(),
   getBuildingFavorites: vi.fn(),
@@ -207,7 +207,7 @@ beforeEach(() => {
   auth.isGuest = false;
   resize.mockReset();
   routerPush.mockReset();
-  api.listSessions.mockReset().mockResolvedValue([]);
+  api.listSessionPage.mockReset().mockResolvedValue({ sessions: [], next_cursor: null });
   api.getGeo.mockReset().mockResolvedValue(buildingGeo);
   api.getBuildingDetails.mockReset().mockReturnValue(new Promise(() => {}));
   api.getBuildingFavorites.mockReset().mockResolvedValue({ codes: [] });
@@ -359,7 +359,7 @@ describe("MapArea", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign in to save" }));
 
     expect(routerPush).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent("/app/tools/map?building=IBLC")}`);
-    expect(api.listSessions).not.toHaveBeenCalled();
+    expect(api.listSessionPage).not.toHaveBeenCalled();
   });
 
   it("offers clipboard copy after the native share sheet is dismissed", async () => {

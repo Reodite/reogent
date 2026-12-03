@@ -14,7 +14,6 @@ import {
   type PulseVoteResult,
   type RouteResponse,
   type SessionPage,
-  type SessionSummary,
 } from "@/src/lib/api-types";
 import type { CourseIndexEntry } from "@/src/shared/course-index";
 import type { AccountDetails, StudentProfile } from "@/src/shared/profile";
@@ -40,8 +39,8 @@ export interface ChatApi {
     callbacks?: ChatCallbacks,
     signal?: AbortSignal,
   ): Promise<ChatResponse>;
-  /** GET /api/sessions — caller's sessions, most recently updated first. Fetches every page. */
-  listSessions(): Promise<SessionSummary[]>;
+  /** GET /api/sessions — one page of caller's sessions, most recently updated first. */
+  listSessionPage(cursor?: string): Promise<SessionPage>;
   /** GET /api/sessions/{id} — messages in chronological order; 404 if not the caller's. */
   getSession(id: string): Promise<ChatMessage[]>;
   /** DELETE /api/sessions/{id} — delete a session and its messages. */
@@ -283,22 +282,10 @@ function createHttpApi({ getUserId, onUnauthorized, baseUrl = "/api" }: ChatApiO
 
   return {
     chat: chatStream,
-    listSessions: async () => {
-      const sessions: SessionSummary[] = [];
-      let cursor: string | null = null;
-      const seenCursors = new Set<string>();
-      do {
-        const params = new URLSearchParams({ limit: "100" });
-        if (cursor) params.set("cursor", cursor);
-        const page = await request<SessionPage>(`/sessions?${params}`);
-        sessions.push(...page.sessions);
-        if (page.next_cursor !== null && seenCursors.has(page.next_cursor)) {
-          throw new ApiError(500, "Session pagination did not advance");
-        }
-        if (page.next_cursor !== null) seenCursors.add(page.next_cursor);
-        cursor = page.next_cursor;
-      } while (cursor !== null);
-      return sessions;
+    listSessionPage: (cursor) => {
+      const params = new URLSearchParams({ limit: "100" });
+      if (cursor) params.set("cursor", cursor);
+      return request<SessionPage>(`/sessions?${params}`);
     },
     getSession: (id) => request<ChatMessage[]>(`/sessions/${encodeURIComponent(id)}`),
     deleteSession: (id) => request<void>(`/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),

@@ -7,7 +7,7 @@ import fc from "fast-check";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/src/components/providers", () => ({
-  useApi: () => ({ listSessions: async () => [] }),
+  useApi: () => ({ listSessionPage: async () => ({ sessions: [], next_cursor: null }) }),
 }));
 vi.mock("@/src/components/auth/app-auth", () => ({
   useAppAuth: () => ({ status: "signedOut" }),

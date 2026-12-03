@@ -49,7 +49,7 @@ vi.mock("motion/react", async (importOriginal) => {
 const api = vi.hoisted(() => ({
   chat: vi.fn(),
   getSession: vi.fn(async () => [] as ChatMessage[]),
-  listSessions: vi.fn(async () => []),
+  listSessionPage: vi.fn(async () => ({ sessions: [], next_cursor: null })),
   renameSession: vi.fn(async () => {}),
   deleteSession: vi.fn(async () => {}),
 }));

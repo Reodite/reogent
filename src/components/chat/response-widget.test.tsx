@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 const api = vi.hoisted(() => ({
   chat: vi.fn(),
   getSession: vi.fn(async () => [] as ChatMessage[]),
-  listSessions: vi.fn(async () => []),
+  listSessionPage: vi.fn(async () => ({ sessions: [], next_cursor: null })),
 }));
 vi.mock("@/src/components/providers", () => ({ useApi: () => api }));
 vi.mock("@/src/components/auth/app-auth", () => ({ useAppAuth: () => ({ status: "signedIn" }) }));

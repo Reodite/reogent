@@ -19,13 +19,16 @@ Object.defineProperty(window, "localStorage", { configurable: true, value: stora
 Object.defineProperty(window, "sessionStorage", { configurable: true, value: storage });
 
 const api = vi.hoisted(() => ({
-  listSessions: vi.fn(async () => [
-    {
-      session_id: "session-1",
-      title: "A conversation with a long title",
-      updatedAt: new Date().toISOString(),
-    },
-  ]),
+  listSessionPage: vi.fn(async () => ({
+    sessions: [
+      {
+        session_id: "session-1",
+        title: "A conversation with a long title",
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    next_cursor: null as string | null,
+  })),
   renameSession: vi.fn(async () => {}),
   deleteSession: vi.fn(async () => {}),
 }));
@@ -43,12 +46,36 @@ const navigation = vi.hoisted(() => ({
 vi.mock("@/src/components/shell/shell-navigation", () => ({ useShellNavigation: () => navigation }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/app" }));
 
+let observedSentinel: Element | null = null;
+let intersectionCallback: IntersectionObserverCallback | null = null;
+class TestIntersectionObserver {
+  constructor(callback: IntersectionObserverCallback) {
+    intersectionCallback = callback;
+  }
+
+  observe(target: Element) {
+    observedSentinel = target;
+  }
+
+  unobserve() {}
+
+  disconnect() {}
+
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+}
+
 beforeEach(() => {
-  api.listSessions
-    .mockReset()
-    .mockResolvedValue([
+  observedSentinel = null;
+  intersectionCallback = null;
+  vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+  api.listSessionPage.mockReset().mockResolvedValue({
+    sessions: [
       { session_id: "session-1", title: "A conversation with a long title", updatedAt: new Date().toISOString() },
-    ]);
+    ],
+    next_cursor: null,
+  });
   api.renameSession.mockReset().mockResolvedValue(undefined);
   api.deleteSession.mockReset().mockResolvedValue(undefined);
   navigation.committedPathname = "/app";
@@ -68,6 +95,15 @@ function RefreshSessions() {
   return (
     <button type="button" onClick={refreshSessions}>
       Refresh sessions
+    </button>
+  );
+}
+
+function LoadMoreSessions() {
+  const { loadMoreSessions } = useChatShell();
+  return (
+    <button type="button" onClick={loadMoreSessions}>
+      Trigger session page
     </button>
   );
 }
@@ -138,7 +174,7 @@ describe("SessionSidebar actions", () => {
     );
     await screen.findByRole("button", { name: "A conversation with a long title" });
     let reject!: (error: Error) => void;
-    api.listSessions.mockImplementationOnce(
+    api.listSessionPage.mockImplementationOnce(
       () =>
         new Promise((_, fail) => {
           reject = fail;
@@ -157,6 +193,117 @@ describe("SessionSidebar actions", () => {
     expect(screen.getByRole("alert").textContent).toContain("Couldn’t refresh conversations");
     expect(screen.getByRole("button", { name: "A conversation with a long title" })).not.toBeNull();
   });
+
+  it("loads the next page when the sentinel reaches the bottom and de-duplicates overlapping rows", async () => {
+    api.listSessionPage
+      .mockResolvedValueOnce({
+        sessions: [
+          { session_id: "session-1", title: "A conversation with a long title", updatedAt: "2026-12-03T00:00:00Z" },
+        ],
+        next_cursor: "cursor-1",
+      })
+      .mockResolvedValueOnce({
+        sessions: [
+          { session_id: "session-1", title: "Updated title", updatedAt: "2026-12-03T00:01:00Z" },
+          { session_id: "session-2", title: "Second conversation", updatedAt: "2026-12-02T00:00:00Z" },
+          { session_id: "session-3", title: "Third conversation", updatedAt: "2026-12-03T00:00:30Z" },
+        ],
+        next_cursor: null,
+      });
+    render(sidebar());
+
+    await screen.findByRole("button", { name: "A conversation with a long title" });
+    expect(observedSentinel).not.toBeNull();
+    expect(api.listSessionPage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      intersectionCallback?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+
+    expect(api.listSessionPage).toHaveBeenLastCalledWith("cursor-1");
+    expect(await screen.findByRole("button", { name: "Second conversation" })).not.toBeNull();
+    expect(screen.getAllByRole("button", { name: "Updated title" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "A conversation with a long title" })).toBeNull();
+    const sessionNames = [
+      ...document.querySelectorAll<HTMLButtonElement>("[data-session-item] > button[data-sidebar-item]"),
+    ].map((button) => button.textContent?.trim());
+    expect(sessionNames).toEqual(["Updated title", "Third conversation", "Second conversation"]);
+    expect(screen.queryByRole("button", { name: "Load more conversations" })).toBeNull();
+  });
+
+  it("keeps the cursor available and offers retry after a page request fails", async () => {
+    api.listSessionPage.mockResolvedValueOnce({
+      sessions: [
+        { session_id: "session-1", title: "A conversation with a long title", updatedAt: new Date().toISOString() },
+      ],
+      next_cursor: "cursor-1",
+    });
+    api.listSessionPage.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
+      sessions: [{ session_id: "session-2", title: "Second conversation", updatedAt: new Date().toISOString() }],
+      next_cursor: null,
+    });
+    render(sidebar());
+    await screen.findByRole("button", { name: "Load more conversations" });
+    fireEvent.click(screen.getByRole("button", { name: "Load more conversations" }));
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    fireEvent.click(retry);
+    expect(await screen.findByRole("button", { name: "Second conversation" })).not.toBeNull();
+    expect(api.listSessionPage).toHaveBeenNthCalledWith(2, "cursor-1");
+    expect(api.listSessionPage).toHaveBeenNthCalledWith(3, "cursor-1");
+  });
+
+  it("does not let a stale page request release a newer request after refresh", async () => {
+    let resolveOldPage!: (page: {
+      sessions: { session_id: string; title: string; updatedAt: string }[];
+      next_cursor: string | null;
+    }) => void;
+    let resolveNewPage!: (page: {
+      sessions: { session_id: string; title: string; updatedAt: string }[];
+      next_cursor: string | null;
+    }) => void;
+    api.listSessionPage
+      .mockResolvedValueOnce({
+        sessions: [
+          { session_id: "session-1", title: "A conversation with a long title", updatedAt: "2026-12-03T00:00:00Z" },
+        ],
+        next_cursor: "old-cursor",
+      })
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveOldPage = resolve)))
+      .mockResolvedValueOnce({
+        sessions: [
+          { session_id: "session-1", title: "A conversation with a long title", updatedAt: "2026-12-03T00:02:00Z" },
+        ],
+        next_cursor: "new-cursor",
+      })
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveNewPage = resolve)));
+    render(
+      <ChatShellProvider>
+        <SessionSidebar />
+        <RefreshSessions />
+        <LoadMoreSessions />
+      </ChatShellProvider>,
+    );
+    await screen.findByRole("button", { name: "Load more conversations" });
+    fireEvent.click(screen.getByRole("button", { name: "Trigger session page" }));
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh sessions" }));
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "Load more conversations" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Trigger session page" }));
+    await act(async () => resolveOldPage({ sessions: [], next_cursor: null }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger session page" }));
+    expect(api.listSessionPage).toHaveBeenCalledTimes(4);
+    expect(api.listSessionPage).toHaveBeenLastCalledWith("new-cursor");
+    fireEvent.click(screen.getByRole("button", { name: "Trigger session page" }));
+    expect(api.listSessionPage).toHaveBeenCalledTimes(4);
+    await act(async () => resolveNewPage({ sessions: [], next_cursor: null }));
+  });
+
   it("scopes session group labels to each desktop and drawer instance", async () => {
     const { container } = render(
       <ChatShellProvider>

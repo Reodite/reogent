@@ -13,7 +13,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 // (regions + #main-content + sheet/drawer), not the pane internals.
 const auth = vi.hoisted(() => ({ status: "signedIn", isGuest: false }));
 vi.mock("@/src/components/auth/app-auth", () => ({ useAppAuth: () => auth }));
-vi.mock("@/src/components/providers", () => ({ useApi: () => ({ listSessions: async () => [] }) }));
+vi.mock("@/src/components/providers", () => ({
+  useApi: () => ({ listSessionPage: async () => ({ sessions: [], next_cursor: null }) }),
+}));
 vi.mock("@/src/components/map/map-panel", () => ({
   MapArea: () => (
     <WorkspacePage composition="canvas" title="Campus map">
