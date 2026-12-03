@@ -78,7 +78,11 @@ export interface ChatShellState {
   sessions: SessionSummary[];
   sessionsLoading: boolean;
   sessionsError: string | null;
+  sessionsHasMore: boolean;
+  sessionsLoadingMore: boolean;
+  sessionsLoadMoreError: string | null;
   refreshSessions: () => void;
+  loadMoreSessions: () => void;
   addOptimisticSession: (sessionId: string, title: string) => void;
   renameSessionLocally: (sessionId: string, title: string) => void;
   removeSessionLocally: (sessionId: string) => void;
@@ -131,8 +135,8 @@ export function useChatShellOptional(): ChatShellState | null {
 export function ChatShellProvider({ initialMode = "ai", children }: { initialMode?: ShellMode; children: ReactNode }) {
   const api = useApi();
   const auth = useAppAuth();
-  const listSessionsRef = useRef(api.listSessions);
-  listSessionsRef.current = api.listSessions;
+  const listSessionPageRef = useRef(api.listSessionPage);
+  listSessionPageRef.current = api.listSessionPage;
   const { committedPathname, displayPathname, push: navigate } = useShellNavigation();
 
   const [workspaceViewState, setWorkspaceViewState] = useState<CanvasView | null>(null);
@@ -170,7 +174,13 @@ export function ChatShellProvider({ initialMode = "ai", children }: { initialMod
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(canLoadSessions);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionsHasMore, setSessionsHasMore] = useState(false);
+  const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false);
+  const [sessionsLoadMoreError, setSessionsLoadMoreError] = useState<string | null>(null);
   const loadSeq = useRef(0);
+  const sessionCursorRef = useRef<string | null>(null);
+  const loadingMoreRef = useRef(false);
+  const seenSessionCursors = useRef(new Set<string>());
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -185,18 +195,26 @@ export function ChatShellProvider({ initialMode = "ai", children }: { initialMod
   const doRefresh = useCallback(() => {
     const seq = ++loadSeq.current;
     setSessionsError(null);
+    setSessionsLoadMoreError(null);
     if (!canLoadSessions) {
       setSessions([]);
+      sessionCursorRef.current = null;
+      setSessionsHasMore(false);
       setSessionsLoading(false);
       return;
     }
 
     setSessionsLoading(true);
-    listSessionsRef
+    setSessionsLoadingMore(false);
+    loadingMoreRef.current = false;
+    listSessionPageRef
       .current()
-      .then((list) => {
+      .then((page) => {
         if (loadSeq.current !== seq || !mountedRef.current) return;
-        setSessions(list);
+        setSessions(page.sessions);
+        sessionCursorRef.current = page.next_cursor;
+        setSessionsHasMore(page.next_cursor !== null);
+        seenSessionCursors.current.clear();
         setSessionsLoading(false);
       })
       .catch((error: unknown) => {
@@ -205,6 +223,53 @@ export function ChatShellProvider({ initialMode = "ai", children }: { initialMod
         setSessionsError(error instanceof Error ? error.message : "Couldn't load sessions");
       });
   }, [canLoadSessions]);
+
+  const loadMoreSessions = useCallback(() => {
+    const cursor = sessionCursorRef.current;
+    if (!canLoadSessions || sessionsLoading || !cursor || loadingMoreRef.current) return;
+    const seq = loadSeq.current;
+    if (seenSessionCursors.current.has(cursor)) {
+      setSessionsLoadMoreError("Session pagination did not advance");
+      setSessionsHasMore(false);
+      return;
+    }
+    loadingMoreRef.current = true;
+    setSessionsLoadingMore(true);
+    setSessionsLoadMoreError(null);
+    listSessionPageRef
+      .current(cursor)
+      .then((page) => {
+        if (loadSeq.current !== seq || !mountedRef.current) return;
+        const nextCursor = page.next_cursor;
+        if (nextCursor !== null && (nextCursor === cursor || seenSessionCursors.current.has(nextCursor))) {
+          setSessionsLoadMoreError("Session pagination did not advance");
+          setSessionsHasMore(false);
+          return;
+        }
+        seenSessionCursors.current.add(cursor);
+        setSessions((current) => {
+          const byId = new Map(current.map((session) => [session.session_id, session]));
+          for (const session of page.sessions) byId.set(session.session_id, session);
+          return [...byId.values()].sort((left, right) => {
+            const recency = Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
+            if (recency !== 0) return recency;
+            return left.session_id < right.session_id ? 1 : left.session_id > right.session_id ? -1 : 0;
+          });
+        });
+        sessionCursorRef.current = nextCursor;
+        setSessionsHasMore(nextCursor !== null);
+      })
+      .catch((error: unknown) => {
+        if (loadSeq.current !== seq || !mountedRef.current) return;
+        setSessionsLoadMoreError(error instanceof Error ? error.message : "Couldn't load more sessions");
+      })
+      .finally(() => {
+        if (loadSeq.current === seq) {
+          loadingMoreRef.current = false;
+          if (mountedRef.current) setSessionsLoadingMore(false);
+        }
+      });
+  }, [canLoadSessions, sessionsLoading]);
 
   const refreshSessions = useCallback(() => {
     if (!canLoadSessions) return;
@@ -366,7 +431,11 @@ export function ChatShellProvider({ initialMode = "ai", children }: { initialMod
       sessions,
       sessionsLoading,
       sessionsError,
+      sessionsHasMore,
+      sessionsLoadingMore,
+      sessionsLoadMoreError,
       refreshSessions,
+      loadMoreSessions,
       addOptimisticSession,
       renameSessionLocally,
       removeSessionLocally,
@@ -395,7 +464,11 @@ export function ChatShellProvider({ initialMode = "ai", children }: { initialMod
       sessions,
       sessionsLoading,
       sessionsError,
+      sessionsHasMore,
+      sessionsLoadingMore,
+      sessionsLoadMoreError,
       refreshSessions,
+      loadMoreSessions,
       addOptimisticSession,
       renameSessionLocally,
       removeSessionLocally,

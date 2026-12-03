@@ -64,6 +64,24 @@ describe("public map API client", () => {
     });
   });
 
+  it("fetches one session page with an optional cursor", async () => {
+    const page = {
+      sessions: [{ session_id: "s1", title: "First", updatedAt: "2026-10-02T00:00:00.000Z" }],
+      next_cursor: "signed-cursor",
+    };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(page)));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createChatApi({ getUserId: async () => "jwt" });
+
+    await expect(api.listSessionPage()).resolves.toEqual(page);
+    await expect(api.listSessionPage("cursor one")).resolves.toEqual(page);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/sessions?limit=100");
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/sessions?limit=100&cursor=cursor+one");
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ "X-Reodite-User": "jwt" });
+  });
+
   it("keeps private account requests authenticated", async () => {
     const getUserId = vi.fn(async () => null);
     const onUnauthorized = vi.fn();
@@ -71,7 +89,7 @@ describe("public map API client", () => {
     vi.stubGlobal("fetch", fetchMock);
     const api = createChatApi({ getUserId, onUnauthorized });
 
-    await expect(api.listSessions()).rejects.toMatchObject({ status: 401 });
+    await expect(api.listSessionPage()).rejects.toMatchObject({ status: 401 });
     expect(onUnauthorized).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
   });

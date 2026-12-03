@@ -1,20 +1,105 @@
-import { randomInt } from "node:crypto";
+import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import type { Citation } from "@/src/shared/citations/citation";
 import { activityBlockListSchema, citationListSchema } from "@/src/shared/user-data-schemas";
-import type { ActivityBlock, ChatMessage, SessionSummary } from "../core/types";
+import { getSecret } from "../auth";
+import type { ActivityBlock, ChatMessage, SessionPage } from "../core/types";
 import { connectDatabase } from "../db";
 import { Message, OAuthAccount, Session, User } from "../db/models";
 import { lockUserForWrite } from "../db/references";
 
-/** Sessions for this user, most recently updated first. */
-export async function listSessions(userId: string): Promise<SessionSummary[]> {
+const DEFAULT_SESSION_PAGE_SIZE = 50;
+const MAX_SESSION_PAGE_SIZE = 100;
+
+interface SessionCursor {
+  updatedAt: number;
+  sessionId: string;
+}
+
+export class InvalidSessionCursorError extends Error {
+  constructor() {
+    super("Invalid session cursor");
+    this.name = "InvalidSessionCursorError";
+  }
+}
+
+function encodeSessionCursor(cursor: SessionCursor): string {
+  const payload = Buffer.from(JSON.stringify({ v: 1, ...cursor })).toString("base64url");
+  const signature = createHmac("sha256", getSecret()).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+function decodeSessionCursor(value: string): SessionCursor {
+  try {
+    if (!value || value.length > 512) throw new Error();
+    const [payload, signature, ...extra] = value.split(".");
+    if (!payload || !signature || extra.length || !/^[A-Za-z0-9_-]{43}$/.test(signature)) throw new Error();
+    const expected = createHmac("sha256", getSecret()).update(payload).digest();
+    const supplied = Buffer.from(signature, "base64url");
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new Error();
+    const decoded = Buffer.from(payload, "base64url").toString("utf8");
+    if (Buffer.from(decoded, "utf8").toString("base64url") !== payload) throw new Error();
+    const parsed: unknown = JSON.parse(decoded);
+    const keys = parsed && typeof parsed === "object" ? Object.keys(parsed) : [];
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      keys.length !== 3 ||
+      !keys.includes("v") ||
+      !keys.includes("updatedAt") ||
+      !keys.includes("sessionId") ||
+      (parsed as { v?: unknown }).v !== 1 ||
+      !Number.isSafeInteger((parsed as { updatedAt?: unknown }).updatedAt) ||
+      (parsed as { updatedAt: number }).updatedAt < 0 ||
+      typeof (parsed as { sessionId?: unknown }).sessionId !== "string" ||
+      !(parsed as { sessionId: string }).sessionId ||
+      (parsed as { sessionId: string }).sessionId.length > 128
+    ) {
+      throw new Error();
+    }
+    const { updatedAt, sessionId } = parsed as SessionCursor;
+    if (!Number.isFinite(new Date(updatedAt).getTime())) throw new Error();
+    return { updatedAt, sessionId };
+  } catch {
+    throw new InvalidSessionCursorError();
+  }
+}
+
+/** Sessions for this user, most recently updated first, in a bounded page. */
+export async function listSessions(
+  userId: string,
+  options: { limit?: number; cursor?: string } = {},
+): Promise<SessionPage> {
+  const limit = options.limit ?? DEFAULT_SESSION_PAGE_SIZE;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SESSION_PAGE_SIZE) {
+    throw new RangeError("Session page limit is out of range");
+  }
+  const cursor = options.cursor === undefined ? undefined : decodeSessionCursor(options.cursor);
   await connectDatabase();
-  const sessions = await Session.find({ userId }).sort({ updatedAt: -1 }).lean();
-  return sessions.map((session) => ({
-    session_id: session._id,
-    title: session.title ?? "",
-    updatedAt: session.updatedAt.toISOString(),
-  }));
+  const filter = cursor
+    ? {
+        userId,
+        $or: [
+          { updatedAt: { $lt: new Date(cursor.updatedAt) } },
+          { updatedAt: new Date(cursor.updatedAt), _id: { $lt: cursor.sessionId } },
+        ],
+      }
+    : { userId };
+  const results = await Session.find(filter)
+    .sort({ updatedAt: -1, _id: -1 })
+    .limit(limit + 1)
+    .lean();
+  const hasMore = results.length > limit;
+  const sessions = results.slice(0, limit);
+  const last = sessions.at(-1);
+  return {
+    sessions: sessions.map((session) => ({
+      session_id: session._id,
+      title: session.title ?? "",
+      updatedAt: session.updatedAt.toISOString(),
+    })),
+    next_cursor:
+      hasMore && last ? encodeSessionCursor({ updatedAt: last.updatedAt.getTime(), sessionId: last._id }) : null,
+  };
 }
 
 /** Chronological message history, or null if the session doesn't belong to this user. */

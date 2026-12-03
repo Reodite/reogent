@@ -13,7 +13,9 @@ import { act, cleanup, fireEvent, render, within } from "@testing-library/react"
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/src/components/providers", () => ({ useApi: () => ({ listSessions: async () => [] }) }));
+vi.mock("@/src/components/providers", () => ({
+  useApi: () => ({ listSessionPage: async () => ({ sessions: [], next_cursor: null }) }),
+}));
 const auth = vi.hoisted(() => ({ isGuest: false }));
 vi.mock("@/src/components/auth/app-auth", () => ({
   useAppAuth: () => ({ status: "signedIn", isGuest: auth.isGuest }),

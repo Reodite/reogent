@@ -42,6 +42,11 @@ export interface SessionSummary {
   updatedAt: string;
 }
 
+export interface SessionPage {
+  sessions: SessionSummary[];
+  next_cursor: string | null;
+}
+
 /** Failed tool calls carry this as `result`; renderers treat it as "no visualization". */
 export interface ToolErrorResult {
   status: "error";

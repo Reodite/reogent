@@ -56,11 +56,13 @@ const pulseQuestionIds: number[] = [];
 const pulseTitlePrefix = `integration-${runId}:`;
 const originalMongoUri = process.env.MONGODB_URI;
 const originalAuthEnabled = process.env.AUTH_ENABLED;
+const originalJwtSecret = process.env.JWT_SECRET;
 
 describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
   beforeAll(async () => {
     process.env.MONGODB_URI = testUri ?? undefined;
     process.env.AUTH_ENABLED = "false";
+    process.env.JWT_SECRET = "integration-test-session-pagination-secret";
     await migrate();
   });
 
@@ -105,6 +107,8 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
       else process.env.MONGODB_URI = originalMongoUri;
       if (originalAuthEnabled === undefined) delete process.env.AUTH_ENABLED;
       else process.env.AUTH_ENABLED = originalAuthEnabled;
+      if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = originalJwtSecret;
     }
   });
 
@@ -399,8 +403,25 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await User.create({ _id: userId, username: `session-${userId}` });
     const sessionId = await createSession(userId);
     sessionIds.push(sessionId);
+    const otherSessionIds = await Promise.all([createSession(userId), createSession(userId)]);
+    sessionIds.push(...otherSessionIds);
 
-    await expect(listSessions(userId)).resolves.toMatchObject([{ session_id: sessionId, title: "" }]);
+    const firstPage = await listSessions(userId, { limit: 2 });
+    expect(firstPage.sessions).toHaveLength(2);
+    expect(firstPage.next_cursor).not.toBeNull();
+    const secondPage = await listSessions(userId, { limit: 2, cursor: firstPage.next_cursor! });
+    expect(secondPage.sessions).toHaveLength(1);
+    expect(secondPage.next_cursor).toBeNull();
+    const pagedSessions = [...firstPage.sessions, ...secondPage.sessions];
+    expect(new Set(pagedSessions.map(({ session_id }) => session_id))).toEqual(new Set(sessionIds.slice(-3)));
+    for (let index = 1; index < pagedSessions.length; index++) {
+      const previous = pagedSessions[index - 1]!;
+      const current = pagedSessions[index]!;
+      expect(previous.updatedAt >= current.updatedAt).toBe(true);
+      if (previous.updatedAt === current.updatedAt) {
+        expect(previous.session_id > current.session_id).toBe(true);
+      }
+    }
     await appendExchange(userId, sessionId, "Question", "Answer");
     await updateSessionTitle(userId, sessionId, "Course planning");
     await expect(Session.findById(sessionId).lean()).resolves.toMatchObject({ title: "Course planning" });

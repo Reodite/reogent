@@ -5,7 +5,9 @@ import type { CanvasView } from "@/src/shared/panes";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/src/components/providers", () => ({ useApi: () => ({ listSessions: async () => [] }) }));
+vi.mock("@/src/components/providers", () => ({
+  useApi: () => ({ listSessionPage: async () => ({ sessions: [], next_cursor: null }) }),
+}));
 vi.mock("@/src/components/auth/app-auth", () => ({ useAppAuth: () => ({ status: "signedOut" }) }));
 vi.mock("@/src/components/map/map-panel", () => ({
   MapArea: () => <div data-testid="map-area" />,

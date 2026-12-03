@@ -375,7 +375,11 @@ export function SessionSidebar({ onCollapse, onClose, footer }: SessionSidebarPr
     sessions,
     sessionsLoading,
     sessionsError,
+    sessionsHasMore,
+    sessionsLoadingMore,
+    sessionsLoadMoreError,
     refreshSessions,
+    loadMoreSessions,
     setSidebarOpen,
     renameSessionLocally,
     removeSessionLocally,
@@ -387,16 +391,17 @@ export function SessionSidebar({ onCollapse, onClose, footer }: SessionSidebarPr
   const groupPrefix = useId();
   const deleteTitleId = useId();
   const deleteDescriptionId = useId();
-  const [renderLimit, setRenderLimit] = useState(100);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteBusyRef = useRef(false);
   const newConversationRef = useRef<HTMLButtonElement>(null);
+  const sessionListRef = useRef<HTMLElement>(null);
+  const pageSentinelRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
-  const grouped = useMemo(() => groupSessions(sessions.slice(0, renderLimit)), [sessions, renderLimit]);
+  const grouped = useMemo(() => groupSessions(sessions), [sessions]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -404,6 +409,30 @@ export function SessionSidebar({ onCollapse, onClose, footer }: SessionSidebarPr
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    const root = sessionListRef.current;
+    const sentinel = pageSentinelRef.current;
+    if (
+      !root ||
+      !sentinel ||
+      typeof IntersectionObserver === "undefined" ||
+      !sessionsHasMore ||
+      sessionsLoading ||
+      sessionsLoadingMore ||
+      sessionsLoadMoreError
+    ) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) loadMoreSessions();
+      },
+      { root, rootMargin: "0px 0px 160px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [loadMoreSessions, sessionsHasMore, sessionsLoading, sessionsLoadingMore, sessionsLoadMoreError]);
 
   async function confirmDelete() {
     if (!deleteTarget || deleteBusyRef.current) return;
@@ -476,6 +505,7 @@ export function SessionSidebar({ onCollapse, onClose, footer }: SessionSidebarPr
       </div>
 
       <nav
+        ref={sessionListRef}
         aria-label="Chat sessions"
         data-sidebar-list
         aria-busy={sessionsLoading}
@@ -510,7 +540,7 @@ export function SessionSidebar({ onCollapse, onClose, footer }: SessionSidebarPr
           />
         ) : null}
 
-        {!sessionsLoading && !sessionsError && sessions.length === 0 && (
+        {!sessionsLoading && !sessionsError && sessions.length === 0 && !sessionsHasMore && (
           <p className="text-body-sm text-muted px-2 py-3">Your conversations will appear here.</p>
         )}
 
@@ -549,10 +579,22 @@ export function SessionSidebar({ onCollapse, onClose, footer }: SessionSidebarPr
             </div>
           );
         })}
-        {!sessionsLoading && !sessionsError && sessions.length > renderLimit && (
-          <Button variant="ghost" size="compact" onClick={() => setRenderLimit((n) => n + 100)} className="mt-2 w-full">
-            Show more ({sessions.length - renderLimit} remaining)
-          </Button>
+        {sessionsHasMore && (
+          <div ref={pageSentinelRef} className="mt-2 flex min-h-10 flex-col items-center justify-center gap-2">
+            {sessionsLoadingMore ? (
+              <p role="status" className="text-muted py-2 text-xs">
+                Loading more conversations…
+              </p>
+            ) : sessionsLoadMoreError ? (
+              <RetryAlert onRetry={loadMoreSessions} variant="soft" className="w-full">
+                Couldn’t load more conversations. Try again.
+              </RetryAlert>
+            ) : (
+              <Button variant="ghost" size="compact" onClick={loadMoreSessions} className="w-full">
+                Load more conversations
+              </Button>
+            )}
+          </div>
         )}
       </nav>
       <output className="sr-only" aria-live="polite">
