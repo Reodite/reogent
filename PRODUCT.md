@@ -32,11 +32,11 @@ The agent calls tools with verifiable data sources. It does not answer factual U
 
 Visitors can open the landing page at `/` without leaving their signed-in or guest session. The Reodite logo returns there from the app. Signed-in visitors choose Open app to return to `/app`; guests enter Tools. Keep workspace routes under `/app` and retain redirects from existing links.
 
-When `USE_OAUTH` is unset or `true`, users sign in with Google OAuth. When `USE_OAUTH=false`, users sign in or register with username and password. Only the selected mode's routes and controls are available. The server issues a JWT (HS256, 7-day expiry) in an httpOnly session cookie, and authenticated API calls echo the internal user ID in `X-Reodite-User`. Google sign-in requests `openid profile email` and creates an account on first use. `users` stores the app account and internal username; `oauth_accounts` stores provider and stable subject; `oauth_profiles` stores claims scoped to each identity. Related app data continues to reference the internal user UUID. Student preferences remain app-owned in `user_profiles`.
+When `USE_OAUTH` is unset or `true`, users sign in with Google OAuth. When `USE_OAUTH=false`, users sign in or register with username and password. Only the selected mode's routes and controls are available. The server issues a JWT (HS256, 7-day expiry) in an httpOnly session cookie, and authenticated API calls echo the internal user ID in `X-Reodite-User`. Google sign-in requests `openid profile email` and creates an account on first use. MongoDB stores account and provider identity data in the `User` and `OAuthAccount` collections; related app data references the internal user UUID. Student preferences remain app-owned in `UserProfile`.
 
 When `AUTH_ENABLED=false` (development), all requests bypass auth with a default user.
 
-Each signed-in user can save a preferred name, program, year, and domestic/international tuition default. The server stores these in `user_profiles.data` (JSONB) and includes the personal details in the agent's system prompt.
+Each signed-in user can save a preferred name, program, year, and domestic/international tuition default. The server stores these in the `UserProfile` MongoDB collection and includes the personal details in the agent's system prompt.
 
 Guests use Tools and keep access to Settings, Account, and About. Hide AI, Tools, and Unity mode controls in guest sessions, including the phone bottom bar.
 
@@ -62,7 +62,7 @@ Setup shows one card at a time:
 
 Next and Back retain entries while switching cards. Fields are optional. Finish setup saves the details and completion flag together before continuing to the original destination. Skip setup preserves saved personal details, saves the current appearance, and marks setup complete. Failed saves keep the form and entries available for retry. Reloading before completion restarts setup with the last saved profile.
 
-**Synchronization requirement:** onboarding and Account use the same field components, validation, and database record. Onboarding reads `/api/profile`; Account reads the same profile through `/api/account`. Both save through `/api/profile`. `user_profiles.data` holds `preferred_name`, `program`, `year`, `student_type`, `theme`, and `onboarding_completed`. Account saves must preserve the completion flag. Add new account-level preferences to the shared schema and both surfaces. These optional JSONB fields require no database migration.
+**Synchronization requirement:** onboarding and Account use the same field components, validation, and database record. Onboarding reads `/api/profile`; Account reads the same profile through `/api/account`. Both save through `/api/profile`. The `UserProfile` MongoDB document stores `preferred_name`, `program`, `year`, `student_type`, `theme`, and `onboarding_completed` in its `data` field. Account saves must preserve the completion flag. Add new account-level preferences to the shared schema and both surfaces.
 
 Appearance changes apply immediately through the shared theme toggle, with a ripple transition unless reduced motion is enabled. The device setting supplies the initial Light or Dark choice; the local cache retains it without following later device changes. Finish setup and Save profile persist the current appearance to the account. Signing in on another device loads that account preference. Profile reads omit unsupported appearance values so existing accounts can use the initial device choice. Profile load failures offer retry without overwriting saved values.
 
@@ -83,7 +83,7 @@ Store sound preferences under `reodite.audio` in this browser and synchronize op
 ### Session Model
 
 - Each conversation is a "session" with a UUID identifier
-- Sessions persist in PostgreSQL across visits. A student can close the browser and resume later.
+- Sessions and messages persist in MongoDB across visits. A student can close the browser and resume later.
 - Session title: LLM-generated from the opening exchange (max 60 characters)
 - Sessions are listed in the sidebar, grouped by recency: Today, Yesterday, This Week, This Month, Older
 - Starting a new conversation mints a fresh UUID and navigates to `/app/chat/:id`
@@ -91,7 +91,7 @@ Store sound preferences under `reodite.audio` in this browser and synchronize op
 
 ### Message Model
 
-Each message has: role (user/assistant), content (text), optional tool_calls (JSONB array of tool invocations and results), optional interstitial (JSONB for thinking blocks and tool execution events shown during streaming).
+Each message has: role (user/assistant), content (text), optional activity (tool invocations and results, plus thinking/tool execution events shown during streaming), and optional citations. Messages are stored in MongoDB and ordered within their session.
 
 The server appends messages in pairs (user + assistant) after the agent loop completes.
 
@@ -114,7 +114,7 @@ The app has three zones, left to right:
 3. Server runs the streaming agent loop (up to 8 tool-calling iterations)
 4. Events stream back as NDJSON: thinking, text deltas, tool_start, tool_end, done
 5. Client renders the response as it arrives (streaming text, tool execution badges)
-6. On "done" event, both messages are persisted to PostgreSQL
+6. On "done" event, both messages are persisted to MongoDB
 7. If tool results contain map-relevant data, the answer shows an artifact card, and the visual pane auto-opens with the route/highlight from 640px upward
 
 ### Device Contexts

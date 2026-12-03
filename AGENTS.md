@@ -16,7 +16,7 @@ Conversational AI for UBC students. Ask about courses, tuition, walking routes, 
 
 - Next.js 16 (App Router), React 19, TypeScript
 - LLM layer: `src/server/llm/` (Anthropic, OpenAI, Google; selectable via `LLM_API_TYPE`)
-- Postgres + Meilisearch, run via `docker-compose.yml`
+- MongoDB + Meilisearch, run via `docker-compose.yml`
 - Data from git submodule `ubc-unified-data/` (grades raw data under `data/grades/raw/`, collected by its `grades` collector)
 - Map: MapLibre GL + deck.gl
 
