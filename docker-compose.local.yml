@@ -2,6 +2,7 @@ services:
   mongo:
     profiles: ["local-mongo"]
     environment:
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Run npm run setup:mongo first}
       MONGODB_APP_USERNAME: ${MONGODB_APP_USERNAME:?Run npm run setup:mongo first}
       MONGODB_APP_PASSWORD: ${MONGODB_APP_PASSWORD:?Run npm run setup:mongo first}
     volumes:

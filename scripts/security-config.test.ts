@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import nextConfig from "../next.config";
 
@@ -87,17 +89,106 @@ describe("deployment security defaults", () => {
   });
 
   it.skipIf(!composeAvailable)("uses the configured URI and omits local Mongo in external mode", () => {
-    const services = renderCompose(
-      {
-        ...process.env,
-        USE_EXTERNAL_MONGODB: "true",
-        MONGODB_URI: "mongodb+srv://app:secret@cluster.example/reodite",
-      },
-      ["docker-compose.yml", "docker-compose.external.yml"],
-    );
+    const projectDir = mkdtempSync(resolve(tmpdir(), "reodite-compose-external-"));
+    const envFile = resolve(projectDir, "empty.env");
+    try {
+      closeSync(openSync(envFile, "w"));
+      const services = JSON.parse(
+        execFileSync(
+          "docker",
+          [
+            "compose",
+            "--env-file",
+            envFile,
+            "-f",
+            resolve("docker-compose.yml"),
+            "-f",
+            resolve("docker-compose.external.yml"),
+            "config",
+            "--format",
+            "json",
+          ],
+          {
+            cwd: new URL("..", import.meta.url),
+            env: {
+              PATH: process.env.PATH,
+              HOME: process.env.HOME,
+              MONGODB_URI: "mongodb+srv://app:secret@cluster.example/reodite",
+              MEILI_MASTER_KEY: "compose-test-master-key",
+            },
+            encoding: "utf8",
+          },
+        ),
+      ).services;
 
-    expect(services.app.depends_on).not.toHaveProperty("mongo");
-    expect(services.app.environment.MONGODB_URI).toBe("mongodb+srv://app:secret@cluster.example/reodite");
+      expect(Object.keys(services).sort()).toEqual(["app", "meilisearch"]);
+      expect(services.app.depends_on).not.toHaveProperty("mongo");
+      expect(services.app.environment.MONGODB_URI).toBe("mongodb+srv://app:secret@cluster.example/reodite");
+      expect(services.app.environment.MONGODB_APP_PASSWORD).toBe("");
+
+      const opsServices = execFileSync(
+        "docker",
+        [
+          "compose",
+          "--env-file",
+          envFile,
+          "-f",
+          resolve("docker-compose.yml"),
+          "-f",
+          resolve("docker-compose.external.yml"),
+          "--profile",
+          "ops",
+          "config",
+          "--services",
+        ],
+        {
+          cwd: new URL("..", import.meta.url),
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            MONGODB_URI: "mongodb+srv://app:secret@cluster.example/reodite",
+            MEILI_MASTER_KEY: "compose-test-master-key",
+          },
+          encoding: "utf8",
+        },
+      )
+        .trim()
+        .split("\n")
+        .sort();
+      expect(opsServices).toEqual(["app", "meilisearch"]);
+
+      expect(() =>
+        execFileSync(
+          "docker",
+          [
+            "compose",
+            "--env-file",
+            envFile,
+            "-f",
+            resolve("docker-compose.yml"),
+            "-f",
+            resolve("docker-compose.local.yml"),
+            "--profile",
+            "local-mongo",
+            "config",
+            "--format",
+            "json",
+          ],
+          {
+            cwd: new URL("..", import.meta.url),
+            env: {
+              PATH: process.env.PATH,
+              HOME: process.env.HOME,
+              MEILI_MASTER_KEY: "compose-test-master-key",
+            },
+            encoding: "utf8",
+            stdio: "pipe",
+          },
+        ),
+      ).toThrow(/MONGO_ROOT_PASSWORD|MONGODB_APP_USERNAME|MONGODB_APP_PASSWORD/);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 
   it("runs the application container without root privileges", () => {
