@@ -1,4 +1,4 @@
-import fixture from "@/__fixtures__/food-outlets.json";
+import fixture from "@/src/test/fixtures/food-outlets.json";
 import { describe, expect, it } from "vitest";
 import { transformFood } from "./food";
 
