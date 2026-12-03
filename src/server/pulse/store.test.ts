@@ -201,28 +201,39 @@ describe("vote persistence", () => {
 
 describe("round publishing", () => {
   it("locks the current round and inserts a new round and questions atomically", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
     mocks.roundFindOneAndUpdate.mockReturnValue(lean({ _id: 2 }));
     mocks.counterFindOneAndUpdate.mockReturnValueOnce(lean({ value: 3 })).mockReturnValueOnce(lean({ value: 2 }));
     mocks.roundCreate.mockResolvedValue([]);
     mocks.questionInsertMany.mockResolvedValue([]);
     const { publishRound } = await import("./store");
 
-    await expect(publishRound({ title: "Week 3", questions: ["A", "B"] })).resolves.toEqual({
-      lockedRoundId: 2,
-      roundId: 3,
-    });
-    expect(mocks.roundFindOneAndUpdate).toHaveBeenCalledWith(
-      { status: "active" },
-      { $set: { status: "locked", lockedAt: expect.any(Date) } },
-      { returnDocument: "after", session: mongoSession },
-    );
-    expect(mocks.questionInsertMany).toHaveBeenCalledWith(
-      [
-        { _id: 1, roundId: 3, position: 0, text: "A" },
-        { _id: 2, roundId: 3, position: 1, text: "B" },
-      ],
-      { session: mongoSession },
-    );
+    try {
+      await expect(publishRound({ title: "Week 3", questions: ["A", "B"] })).resolves.toEqual({
+        lockedRoundId: 2,
+        roundId: 3,
+        publishedAt: "2026-12-03T00:00:00.000Z",
+      });
+      expect(mocks.roundCreate).toHaveBeenCalledWith(
+        [{ _id: 3, title: "Week 3", status: "active", publishedAt: new Date("2026-12-03T00:00:00.000Z") }],
+        { session: mongoSession },
+      );
+      expect(mocks.roundFindOneAndUpdate).toHaveBeenCalledWith(
+        { status: "active" },
+        { $set: { status: "locked", lockedAt: expect.any(Date) } },
+        { returnDocument: "after", session: mongoSession },
+      );
+      expect(mocks.questionInsertMany).toHaveBeenCalledWith(
+        [
+          { _id: 1, roundId: 3, position: 0, text: "A" },
+          { _id: 2, roundId: 3, position: 1, text: "B" },
+        ],
+        { session: mongoSession },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("allocates IDs from missing counters and retries transient transaction failures", async () => {
@@ -238,6 +249,7 @@ describe("round publishing", () => {
     await expect(publishRound({ title: null, questions: ["A", "B"] })).resolves.toEqual({
       lockedRoundId: null,
       roundId: 1,
+      publishedAt: expect.any(String),
     });
     expect(mocks.counterFindOneAndUpdate.mock.calls[0]?.[2]).toMatchObject({ updatePipeline: true });
     expect(mongoSession.withTransaction).toHaveBeenCalledTimes(2);

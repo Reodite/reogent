@@ -207,13 +207,14 @@ function waitForTransactionRetry(attempt: number): Promise<void> {
 export async function publishRound(input: {
   title: string | null;
   questions: string[];
-}): Promise<{ lockedRoundId: number | null; roundId: number }> {
+}): Promise<{ lockedRoundId: number | null; roundId: number; publishedAt: string }> {
   await connectDatabase();
   for (let attempt = 0; attempt < 3; attempt++) {
     const session = await PulseRoundModel.startSession();
-    let result: { lockedRoundId: number | null; roundId: number } | undefined;
+    let result: { lockedRoundId: number | null; roundId: number; publishedAt: string } | undefined;
     try {
       await session.withTransaction(async () => {
+        const publishedAt = new Date();
         const active = await PulseRoundModel.findOneAndUpdate(
           { status: "active" },
           { $set: { status: "locked", lockedAt: new Date() } },
@@ -226,7 +227,9 @@ export async function publishRound(input: {
         ).lean();
         const roundId = counter?.value;
         if (!roundId) throw new Error("Could not allocate a Pulse round ID");
-        await PulseRoundModel.create([{ _id: roundId, title: input.title, status: "active" }], { session });
+        await PulseRoundModel.create([{ _id: roundId, title: input.title, status: "active", publishedAt }], {
+          session,
+        });
         if (input.questions.length) {
           const questionCounter = await Counter.findOneAndUpdate(
             { _id: "pulse-question" },
@@ -240,7 +243,7 @@ export async function publishRound(input: {
             { session },
           );
         }
-        result = { lockedRoundId: active?._id ?? null, roundId };
+        result = { lockedRoundId: active?._id ?? null, roundId, publishedAt: publishedAt.toISOString() };
       });
       if (!result) throw new Error("Could not publish pulse round");
       return result;

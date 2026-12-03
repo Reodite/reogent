@@ -3,29 +3,17 @@
 // Usage: npm run pulse:publish -- data/pulse/round.example.json
 import { readFileSync } from "node:fs";
 import { closeDatabase } from "../src/server/db";
-import { publishRound } from "../src/server/pulse/store";
-
-const MAX_QUESTION_LENGTH = 280;
+import { MAX_PULSE_PUBLISH_BYTES, publishPulseRound, validatePulseRound } from "../src/server/pulse/publishing";
 
 function loadSeed(path: string): { title: string | null; questions: string[] } {
-  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (typeof raw !== "object" || raw === null || !Array.isArray((raw as { questions?: unknown }).questions)) {
-    throw new Error("Seed must be an object with a questions array");
+  const source = readFileSync(path);
+  if (source.byteLength > MAX_PULSE_PUBLISH_BYTES) {
+    throw new Error(`Seed exceeds ${MAX_PULSE_PUBLISH_BYTES} bytes`);
   }
-  const { title, questions } = raw as { title?: unknown; questions: unknown[] };
-  if (title !== undefined && typeof title !== "string") throw new Error("title must be a string when present");
-  if (questions.length === 0) throw new Error("questions must not be empty");
-  const seen = new Set<string>();
-  const cleaned = questions.map((q, i) => {
-    if (typeof q !== "string" || q.trim() === "") throw new Error(`questions[${i}] must be a non-empty string`);
-    const text = q.trim();
-    if (text.length > MAX_QUESTION_LENGTH) throw new Error(`questions[${i}] exceeds ${MAX_QUESTION_LENGTH} characters`);
-    const key = text.toLowerCase();
-    if (seen.has(key)) throw new Error(`questions[${i}] duplicates an earlier question`);
-    seen.add(key);
-    return text;
-  });
-  return { title: title?.trim() || null, questions: cleaned };
+  const raw: unknown = JSON.parse(source.toString("utf8"));
+  const result = validatePulseRound(raw);
+  if (!result.ok) throw new Error(result.errors.join("; "));
+  return result.value;
 }
 
 async function main(): Promise<void> {
@@ -35,7 +23,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const seed = loadSeed(path);
-  const result = await publishRound(seed);
+  const result = await publishPulseRound(seed);
   const locked = result.lockedRoundId === null ? "No previous active round." : `Locked round ${result.lockedRoundId}.`;
   const title = seed.title ? ` ("${seed.title}")` : "";
   console.log(`${locked} Published round ${result.roundId}${title} with ${seed.questions.length} questions.`);
