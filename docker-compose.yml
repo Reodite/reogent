@@ -62,25 +62,8 @@ services:
       - DATA_PATH=/data
       - HOSTNAME=0.0.0.0
 
-  # One-off operator tasks: docker compose --profile ops run --rm ingest (or backup)
-  ingest:
-    profiles: ["ops"]
-    image: node:24-alpine
-    working_dir: /app
-    command: sh -c "npm ci && npm run ingest"
-    env_file: .env
-    depends_on:
-      meilisearch:
-        condition: service_healthy
-    volumes:
-      - .:/app
-      - /app/node_modules
-      - ./ubc-unified-data/data:/data
-    environment:
-      - MEILI_URL=http://meilisearch:7700
-      - DATA_PATH=/data
-
   backup:
+    profiles: ["ops"]
     image: mongo:8
     depends_on:
       mongo:

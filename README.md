@@ -87,31 +87,31 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 
 ### Optional settings
 
-| Variable                              | Purpose                                                      | Default or guidance                                                         |
-| ------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Variable                              | Purpose                                                      | Default or guidance                                                       |
+| ------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | `LLM_MODEL`                           | Model name                                                   | Provider default                                                            |
 | `LLM_BASE_URL`                        | Custom LLM endpoint                                          | Provider default                                                            |
-| `MONGODB_URI`                         | MongoDB connection URI                                       | Leave empty for local Compose; set to a scoped URI for external MongoDB     |
-| `MONGO_ROOT_USERNAME`                 | Local Compose MongoDB username                               | `root`                                                                      |
-| `MONGODB_PORT`                        | Local MongoDB host port                                      | `27017`                                                                     |
-| `MEILI_URL`                           | Meilisearch address                                          | `http://localhost:7700` for host commands; Compose uses its service address |
-| `MEILISEARCH_PORT`                    | Local Meilisearch host port                                  | `7700`                                                                      |
-| `MEILI_ENV`                           | Meilisearch environment                                      | `production`                                                                |
-| `MONGODB_MAX_POOL_SIZE`               | MongoDB connections per app process                          | `10`                                                                        |
-| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB server-selection timeout                             | `10000` ms                                                                  |
-| `DATA_PATH`                           | Campus data directory                                        | `./ubc-unified-data/data`                                                   |
-| `AUTH_ENABLED`                        | Enable or disable sign-in                                    | `true`; production always enables auth                                      |
-| `USE_OAUTH`                           | Choose Google OAuth or password sign-in                      | `true`                                                                      |
-| `PORT`                                | App host port in Compose                                     | `3000`                                                                      |
-| `TRUSTED_CLIENT_IP_HEADER`            | Proxy header used for client IP rate limits                  | Empty; only set when the proxy overwrites it and blocks direct app access   |
-| `RATE_LIMIT_PREREQ`                   | Requests per minute for course-index and prerequisite routes | `10`                                                                        |
-| `CHAT_MAX_CONCURRENT`                 | Concurrent chat requests per app process                     | `8`                                                                         |
-| `CHAT_TIMEOUT_MS`                     | Chat request timeout                                         | `180000` ms                                                                 |
-| `TITLE_MAX_CONCURRENT`                | Concurrent title-generation requests per app process         | `2`                                                                         |
-| `TITLE_TIMEOUT_MS`                    | Title-generation timeout                                     | `15000` ms                                                                  |
-| `INGEST_BATCH_BYTES`                  | Target size of each Meilisearch ingestion batch              | `8388608` bytes                                                             |
-| `INGEST_MAX_REQUEST_BYTES`            | Maximum Meilisearch ingestion request size                   | `100000000` bytes                                                           |
-| `MONGODB_APP_USERNAME`                | MongoDB user for the Compose app                             | `reodite_app`; setup creates it with `readWrite` access to `reodite`        |
+| `MONGODB_URI`                         | MongoDB connection URI                                       | Leave empty for local Compose; set to a scoped URI for external MongoDB   |
+| `MONGO_ROOT_USERNAME`                 | Local Compose MongoDB username                               | `root`                                                                    |
+| `MONGODB_PORT`                        | Local MongoDB host port                                      | `27017`                                                                   |
+| `MEILI_URL`                           | Meilisearch address                                          | `http://localhost:7700` for host commands such as `npm run ingest`        |
+| `MEILISEARCH_PORT`                    | Local Meilisearch host port                                  | `7700`                                                                    |
+| `MEILI_ENV`                           | Meilisearch environment                                      | `production`                                                              |
+| `MONGODB_MAX_POOL_SIZE`               | MongoDB connections per app process                          | `10`                                                                      |
+| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB server-selection timeout                             | `10000` ms                                                                |
+| `DATA_PATH`                           | Campus data directory                                        | `./ubc-unified-data/data`                                                 |
+| `AUTH_ENABLED`                        | Enable or disable sign-in                                    | `true`; production always enables auth                                    |
+| `USE_OAUTH`                           | Choose Google OAuth or password sign-in                      | `true`                                                                    |
+| `PORT`                                | App host port in Compose                                     | `3000`                                                                    |
+| `TRUSTED_CLIENT_IP_HEADER`            | Proxy header used for client IP rate limits                  | Empty; only set when the proxy overwrites it and blocks direct app access |
+| `RATE_LIMIT_PREREQ`                   | Requests per minute for course-index and prerequisite routes | `10`                                                                      |
+| `CHAT_MAX_CONCURRENT`                 | Concurrent chat requests per app process                     | `8`                                                                       |
+| `CHAT_TIMEOUT_MS`                     | Chat request timeout                                         | `180000` ms                                                               |
+| `TITLE_MAX_CONCURRENT`                | Concurrent title-generation requests per app process         | `2`                                                                       |
+| `TITLE_TIMEOUT_MS`                    | Title-generation timeout                                     | `15000` ms                                                                |
+| `INGEST_BATCH_BYTES`                  | Target size of each Meilisearch ingestion batch              | `8388608` bytes                                                           |
+| `INGEST_MAX_REQUEST_BYTES`            | Maximum Meilisearch ingestion request size                   | `100000000` bytes                                                         |
+| `MONGODB_APP_USERNAME`                | MongoDB user for the Compose app                             | `reodite_app`; setup creates it with `readWrite` access to `reodite`      |
 
 `NEXT_PUBLIC_REOGENT_VERSION` comes from `package.json`. Next.js sets `NODE_ENV` and `NEXT_RUNTIME`; don’t set these yourself.
 
@@ -154,7 +154,7 @@ curl -s -X POST http://localhost:7700/keys \
 
 Add the returned `key` to `.env` as `MEILI_API_KEY`.
 
-3. Validate and index the campus data:
+3. Set `MEILI_URL` to the host-published Meilisearch address (normally `http://localhost:7700`), then validate and index the campus data:
 
 ```bash
 npm run validate:documents
@@ -173,12 +173,12 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --bu
 
 ## Backups and maintenance
 
-Use the Compose operations profile for these tasks:
+Run these operator commands from the repository root. `npm run ingest` reads `MEILI_URL`, `MEILI_MASTER_KEY`, and `DATA_PATH` from `.env`.
 
-| Task                   | Command                                                                                                                                                 | Result                                         |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Rebuild search indexes | `docker compose -f docker-compose.yml -f docker-compose.production.yml --profile ops run --rm ingest`                                                   | Reads campus data and updates Meilisearch.     |
-| Back up MongoDB        | `docker compose -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.production.yml --profile ops --profile local-mongo run --rm backup` | Writes a compressed archive under `./backups`. |
+| Task                   | Command          | Result                                         |
+| ---------------------- | ---------------- | ---------------------------------------------- |
+| Rebuild search indexes | `npm run ingest` | Reads campus data and updates Meilisearch.     |
+| Back up local MongoDB  | `npm run backup` | Writes a compressed archive under `./backups`. |
 
 Copy backups off the server. Protect them like the live database because they contain accounts and conversations.
 

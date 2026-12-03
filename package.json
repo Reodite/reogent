@@ -16,6 +16,7 @@
     "colors:check": "tsx scripts/generate-color-tokens.ts --check",
     "lint": "biome lint .",
     "test": "vitest run --passWithNoTests",
+    "backup": "tsx scripts/backup.ts",
     "setup:mongo": "node --env-file-if-exists=.env --import tsx scripts/setup-mongo.ts",
     "ingest": "node --env-file-if-exists=.env --import tsx scripts/ingest.ts",
     "validate:documents": "node --env-file-if-exists=.env --import tsx scripts/validate-documents.ts",
