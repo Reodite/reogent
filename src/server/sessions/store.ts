@@ -267,7 +267,9 @@ export async function createPasswordUser(username: string, passwordHash: string)
 /** Returns a local account's password hash, or null when the username is unknown. */
 export async function getPasswordUser(username: string): Promise<{ id: string; passwordHash: string | null } | null> {
   await connectDatabase();
-  const user = await User.findOne({ username }).select({ username: 1, passwordHash: 1 }).lean();
+  const user = await User.findOne({ username, deletionPending: { $ne: true } })
+    .select({ username: 1, passwordHash: 1 })
+    .lean();
   return user ? { id: user._id, passwordHash: user.passwordHash ?? null } : null;
 }
 

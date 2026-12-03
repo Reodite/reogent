@@ -2,27 +2,28 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
-  createIndexes: Array.from({ length: 15 }, () => vi.fn()),
+  createIndexes: Array.from({ length: 16 }, () => vi.fn()),
   userUpdateOne: vi.fn(),
 }));
 
 vi.mock("../db", () => ({ connectDatabase: mocks.connectDatabase }));
 vi.mock("./models", () => ({
-  BuildingFavorite: { createIndexes: mocks.createIndexes[0] },
-  Counter: { createIndexes: mocks.createIndexes[1] },
-  DegreePlan: { createIndexes: mocks.createIndexes[2] },
-  Message: { createIndexes: mocks.createIndexes[3] },
-  OAuthAccount: { createIndexes: mocks.createIndexes[4] },
-  PulseQuestion: { createIndexes: mocks.createIndexes[5] },
-  PulseRound: { createIndexes: mocks.createIndexes[6] },
-  PulseVote: { createIndexes: mocks.createIndexes[7] },
-  Schedule: { createIndexes: mocks.createIndexes[8] },
-  Session: { createIndexes: mocks.createIndexes[9] },
-  SharerGroup: { createIndexes: mocks.createIndexes[10] },
-  SharerGroupMember: { createIndexes: mocks.createIndexes[11] },
-  SharerPerson: { createIndexes: mocks.createIndexes[12] },
-  User: { createIndexes: mocks.createIndexes[13], updateOne: mocks.userUpdateOne },
-  UserProfile: { createIndexes: mocks.createIndexes[14] },
+  AccountDeletionReceipt: { createIndexes: mocks.createIndexes[0] },
+  BuildingFavorite: { createIndexes: mocks.createIndexes[1] },
+  Counter: { createIndexes: mocks.createIndexes[2] },
+  DegreePlan: { createIndexes: mocks.createIndexes[3] },
+  Message: { createIndexes: mocks.createIndexes[4] },
+  OAuthAccount: { createIndexes: mocks.createIndexes[5] },
+  PulseQuestion: { createIndexes: mocks.createIndexes[6] },
+  PulseRound: { createIndexes: mocks.createIndexes[7] },
+  PulseVote: { createIndexes: mocks.createIndexes[8] },
+  Schedule: { createIndexes: mocks.createIndexes[9] },
+  Session: { createIndexes: mocks.createIndexes[10] },
+  SharerGroup: { createIndexes: mocks.createIndexes[11] },
+  SharerGroupMember: { createIndexes: mocks.createIndexes[12] },
+  SharerPerson: { createIndexes: mocks.createIndexes[13] },
+  User: { createIndexes: mocks.createIndexes[14], updateOne: mocks.userUpdateOne },
+  UserProfile: { createIndexes: mocks.createIndexes[15] },
 }));
 
 beforeEach(() => {

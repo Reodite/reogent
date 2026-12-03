@@ -1,5 +1,6 @@
 import { connectDatabase } from "../db";
 import {
+  AccountDeletionReceipt,
   BuildingFavorite,
   Counter,
   DegreePlan,
@@ -21,6 +22,7 @@ import {
 export async function migrate(): Promise<void> {
   await connectDatabase();
   await Promise.all([
+    AccountDeletionReceipt.createIndexes(),
     BuildingFavorite.createIndexes(),
     Counter.createIndexes(),
     DegreePlan.createIndexes(),

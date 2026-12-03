@@ -17,6 +17,16 @@ const userSchema = new Schema(
   { versionKey: false },
 );
 
+const accountDeletionReceiptSchema = new Schema(
+  {
+    _id: { type: String },
+    userId: { type: String, required: true },
+    expiresAt: { type: Date, required: true },
+  },
+  { versionKey: false },
+);
+accountDeletionReceiptSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
 const sessionSchema = new Schema(
   {
     _id: { type: String, default: randomUUID },
@@ -170,6 +180,10 @@ function model<T>(name: string, schema: Schema): Model<T> {
 }
 
 export const User = model<InferSchemaType<typeof userSchema> & { _id: string }>("User", userSchema);
+export const AccountDeletionReceipt = model<InferSchemaType<typeof accountDeletionReceiptSchema> & { _id: string }>(
+  "AccountDeletionReceipt",
+  accountDeletionReceiptSchema,
+);
 export const Session = model<InferSchemaType<typeof sessionSchema> & { _id: string }>("Session", sessionSchema);
 export const Message = model<InferSchemaType<typeof messageSchema> & { _id: string }>("Message", messageSchema);
 export const OAuthAccount = model<InferSchemaType<typeof oauthAccountSchema> & { _id: string }>(

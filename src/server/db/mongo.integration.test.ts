@@ -1,12 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { StudentProfile } from "@/src/shared/profile";
 import mongoose, { Schema } from "mongoose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { consumeDailyChatMessage, deleteAccount, getAccount } from "../account";
+import { consumeDailyChatMessage, deleteAccount, getAccount, hasAccountDeletionReceipt } from "../account";
 import { listBuildingFavorites, setBuildingFavorite } from "../building-favorites";
 import { closeDatabase } from "../db";
 import { migrate } from "../db/migrate";
 import {
+  AccountDeletionReceipt,
   BuildingFavorite,
   DegreePlan,
   Message,
@@ -46,6 +47,7 @@ const recordSchema = new Schema({ value: { type: Number, required: true } }, { c
 const Record = mongoose.model(`ReoditeIntegration_${process.pid}_${runId.replaceAll("-", "")}`, recordSchema);
 const importedUsers: string[] = [];
 const userDataIds: string[] = [];
+const deletionReceiptIds: string[] = [];
 const sessionIds: string[] = [];
 const groupCodes: string[] = [];
 const oauthSubjects: string[] = [];
@@ -79,6 +81,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
         const userIds = [...new Set([...importedUsers, ...oauthAccounts.map(({ userId }) => userId)])];
         await Promise.all([
           Record.collection.drop().catch(() => {}),
+          AccountDeletionReceipt.deleteMany({ _id: { $in: deletionReceiptIds } }),
           Session.deleteMany({ _id: { $in: sessionIds } }),
           Message.deleteMany({ sessionId: { $in: sessionIds } }),
           SharerGroupMember.deleteMany({ groupCode: { $in: groupCodes } }),
@@ -140,6 +143,11 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await Record.collection.createIndex({ value: 1 }, { unique: true });
     await Record.create({ value: 4 });
     await expect(Record.create({ value: 4 })).rejects.toMatchObject({ code: 11000 });
+  });
+
+  it("creates the deletion receipt TTL index", async () => {
+    const indexes = await AccountDeletionReceipt.collection.indexes();
+    expect(indexes).toContainEqual(expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 0 }));
   });
 
   it("persists per-user profile, schedule, plan, and favorite records", async () => {
@@ -267,7 +275,19 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await appendExchange(userId, sessionId, "Delete this chat", "Done");
     await expect(castVote(userId, question._id, true)).resolves.toMatchObject({ agree: true });
 
-    await expect(deleteAccount(userId)).resolves.toBe(true);
+    const tokenDigest = createHash("sha256").update(`delete-receipt-${userId}`).digest("hex");
+    const otherTokenDigest = createHash("sha256").update(`other-delete-receipt-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("deleted");
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("already-deleted");
+    await expect(deleteAccount(userId, otherTokenDigest, tokenExpiresAt)).resolves.toBe("missing");
+    await expect(hasAccountDeletionReceipt(userId, tokenDigest)).resolves.toBe(true);
+    await expect(hasAccountDeletionReceipt(userId, otherTokenDigest)).resolves.toBe(false);
+    await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toMatchObject({
+      userId,
+      expiresAt: tokenExpiresAt,
+    });
 
     await expect(User.findById(userId).lean()).resolves.toBeNull();
     await expect(UserProfile.findById(userId).lean()).resolves.toBeNull();
@@ -315,10 +335,62 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await expect(updateSessionTitle(userId, sessionId, "Late title")).resolves.toBeUndefined();
     await expect(Message.countDocuments({ sessionId })).resolves.toBe(101);
 
-    await expect(deleteAccount(userId)).resolves.toBe(true);
+    const tokenDigest = createHash("sha256").update(`pending-delete-receipt-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("deleted");
+    await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toMatchObject({ userId });
     await expect(User.findById(userId).lean()).resolves.toBeNull();
     await expect(Session.findById(sessionId).lean()).resolves.toBeNull();
     await expect(Message.countDocuments({ sessionId })).resolves.toBe(0);
+  });
+
+  it("serializes concurrent deletion retries for the same token", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `concurrent-delete-${userId}` });
+    const tokenDigest = createHash("sha256").update(`concurrent-delete-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+
+    const results = await Promise.all([
+      deleteAccount(userId, tokenDigest, tokenExpiresAt),
+      deleteAccount(userId, tokenDigest, tokenExpiresAt),
+    ]);
+
+    expect(results.sort()).toEqual(["already-deleted", "deleted"]);
+    await expect(AccountDeletionReceipt.countDocuments({ _id: tokenDigest, userId })).resolves.toBe(1);
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+  });
+
+  it("rolls back account deletion when the receipt write fails", async () => {
+    const userId = randomUUID();
+    importedUsers.push(userId);
+    await User.create({ _id: userId, username: `receipt-failure-${userId}` });
+    const tokenDigest = createHash("sha256").update(`receipt-failure-${userId}`).digest("hex");
+    const tokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    deletionReceiptIds.push(tokenDigest);
+    const database = mongoose.connection.db;
+    if (!database) throw new Error("MongoDB test connection is unavailable");
+    const receiptCollection = AccountDeletionReceipt.collection.name;
+
+    try {
+      await database.command({
+        collMod: receiptCollection,
+        validator: { $jsonSchema: { bsonType: "object", required: ["testOnlyRequiredField"] } },
+        validationLevel: "strict",
+        validationAction: "error",
+      });
+      await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).rejects.toThrow();
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({ deletionPending: true });
+      await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toBeNull();
+    } finally {
+      await database.command({ collMod: receiptCollection, validator: {}, validationLevel: "strict" });
+    }
+
+    await expect(deleteAccount(userId, tokenDigest, tokenExpiresAt)).resolves.toBe("deleted");
+    await expect(User.findById(userId).lean()).resolves.toBeNull();
+    await expect(AccountDeletionReceipt.findById(tokenDigest).lean()).resolves.toMatchObject({ userId });
   });
 
   it("connects direct session calls and reads existing ordered message documents", async () => {

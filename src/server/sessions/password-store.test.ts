@@ -24,6 +24,14 @@ describe("password account persistence", () => {
     mocks.userFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
 
     await expect(getPasswordUser("missing")).resolves.toBeNull();
+    expect(mocks.userFindOne).toHaveBeenCalledWith({ username: "missing", deletionPending: { $ne: true } });
+  });
+
+  it("does not return deletion-pending users for sign-in", async () => {
+    mocks.userFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+
+    await expect(getPasswordUser("deleting-user")).resolves.toBeNull();
+    expect(mocks.userFindOne).toHaveBeenCalledWith({ username: "deleting-user", deletionPending: { $ne: true } });
   });
 
   it("returns OAuth-only users with a null password hash", async () => {

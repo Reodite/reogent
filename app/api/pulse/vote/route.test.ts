@@ -31,7 +31,14 @@ const req = (body: unknown, opts: { auth?: boolean; contentType?: string } = {})
   });
 
 beforeEach(() => {
-  verify.mockReset().mockResolvedValue({ payload: { sub: "u1", username: "testuser" } });
+  verify.mockReset().mockResolvedValue({
+    payload: {
+      sub: "u1",
+      username: "testuser",
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    },
+  });
   userExists.mockReset().mockResolvedValue({ _id: "u1" });
   castVote.mockReset();
 });

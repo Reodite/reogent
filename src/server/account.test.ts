@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { consumeDailyChatMessage, DAILY_CHAT_LIMIT, deleteAccount, getAccount, recordTokenUsage } from "./account";
+import {
+  consumeDailyChatMessage,
+  DAILY_CHAT_LIMIT,
+  deleteAccount,
+  getAccount,
+  hasAccountDeletionReceipt,
+  recordTokenUsage,
+} from "./account";
 
 const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
@@ -7,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   userFindOne: vi.fn(),
   userFindOneAndUpdate: vi.fn(),
   userUpdateOne: vi.fn(),
+  receiptFindOne: vi.fn(),
+  receiptUpdateOne: vi.fn(),
   oauthFindOne: vi.fn(),
   profileFindById: vi.fn(),
   voteCountDocuments: vi.fn(),
@@ -20,6 +29,10 @@ vi.mock("./db/models", () => ({
     findOneAndUpdate: mocks.userFindOneAndUpdate,
     updateOne: mocks.userUpdateOne,
   },
+  AccountDeletionReceipt: {
+    findOne: mocks.receiptFindOne,
+    updateOne: mocks.receiptUpdateOne,
+  },
   OAuthAccount: { findOne: mocks.oauthFindOne },
   UserProfile: { findById: mocks.profileFindById },
   PulseVote: { countDocuments: mocks.voteCountDocuments },
@@ -29,6 +42,13 @@ beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.connectDatabase.mockResolvedValue(undefined);
   mocks.userFindOne.mockReturnValue({ lean: async () => null });
+  mocks.receiptFindOne.mockReturnValue({
+    select: () => ({
+      session: () => ({ lean: async () => null }),
+      lean: async () => null,
+    }),
+  });
+  mocks.receiptUpdateOne.mockResolvedValue({ acknowledged: true });
 });
 
 describe("account details", () => {
@@ -96,8 +116,51 @@ describe("account details", () => {
 
 describe("account deletion guards", () => {
   it("refuses to delete the local development account", async () => {
-    await expect(deleteAccount("default")).rejects.toThrow("This account cannot be deleted");
+    await expect(deleteAccount("default", "a".repeat(64), new Date(Date.now() + 60_000))).rejects.toThrow(
+      "This account cannot be deleted",
+    );
     expect(mocks.connectDatabase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["u1", "invalid-digest", new Date(Date.now() + 60_000), "Invalid account deletion token digest"],
+    ["u1", "a".repeat(64), new Date(0), "Invalid account deletion token expiry"],
+  ])("rejects invalid deletion receipt metadata", async (userId, digest, expiresAt, message) => {
+    await expect(deleteAccount(userId, digest, expiresAt)).rejects.toThrow(message);
+    expect(mocks.connectDatabase).not.toHaveBeenCalled();
+  });
+
+  it("recognizes only a matching unexpired deletion receipt", async () => {
+    const digest = "a".repeat(64);
+    mocks.receiptFindOne
+      .mockReturnValueOnce({
+        select: () => ({
+          session: () => ({ lean: async () => ({ _id: digest }) }),
+          lean: async () => ({ _id: digest }),
+        }),
+      })
+      .mockReturnValueOnce({ select: () => ({ lean: async () => null }) });
+
+    await expect(hasAccountDeletionReceipt("u1", digest)).resolves.toBe(true);
+    expect(mocks.receiptFindOne).toHaveBeenCalledWith({
+      _id: digest,
+      userId: "u1",
+      expiresAt: { $gt: expect.any(Date) },
+    });
+
+    await expect(hasAccountDeletionReceipt("u1", "b".repeat(64))).resolves.toBe(false);
+  });
+
+  it("rejects receipts that have expired before the server checks them", async () => {
+    mocks.receiptFindOne.mockReturnValueOnce({ select: () => ({ lean: async () => null }) });
+
+    const digest = "c".repeat(64);
+    await expect(hasAccountDeletionReceipt("u1", digest)).resolves.toBe(false);
+    expect(mocks.receiptFindOne).toHaveBeenCalledExactlyOnceWith({
+      _id: digest,
+      userId: "u1",
+      expiresAt: { $gt: expect.any(Date) },
+    });
   });
 });
 

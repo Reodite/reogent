@@ -1,6 +1,7 @@
-import { SignJWT } from "jose";
+import { createHash } from "node:crypto";
+import { decodeJwt, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readCookie, requireUser, sessionCookie, signToken } from "./auth";
+import { readCookie, requireDeletionUser, requireUser, sessionCookie, signToken } from "./auth";
 
 const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), userExists: vi.fn() }));
 vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
@@ -78,6 +79,27 @@ describe("JWT admission", () => {
     expect((await requireUser(req(token))).status).toBe(401);
     expect((await requireUser(req(token))).status).toBe(401);
     expect(mocks.userExists).toHaveBeenCalledWith({ _id: "user-1", deletionPending: { $ne: true } });
+  });
+
+  it("returns a digest and expiry for the verified deletion token only", async () => {
+    const token = await new SignJWT({ username: "alice" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setSubject("user-1")
+      .setIssuedAt()
+      .setExpirationTime("30d")
+      .sign(key);
+    const user = await requireDeletionUser(req(token));
+    const payload = decodeJwt(token);
+
+    expect(user).toMatchObject({
+      sub: "user-1",
+      username: "alice",
+      tokenDigest: createHash("sha256").update(token).digest("hex"),
+    });
+    if (!(user instanceof Response)) {
+      expect(user.tokenExpiresAt).toEqual(new Date(Math.min(payload.exp!, payload.iat! + 7 * 24 * 60 * 60) * 1000));
+    }
+    expect(await requireDeletionUser(req(token, "other-user"))).toMatchObject({ status: 401 });
   });
 });
 

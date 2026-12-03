@@ -1,4 +1,4 @@
-import { deleteAccount, getAccount } from "@/src/server/account";
+import { deleteAccount, getAccount, hasAccountDeletionReceipt } from "@/src/server/account";
 import { clearedSessionCookie, requireDeletionUser, requireUser } from "@/src/server/auth";
 import { rateLimitResponse } from "@/src/server/rate-limit";
 import { json, readJson, serverError } from "../http";
@@ -21,7 +21,6 @@ export async function DELETE(request: Request): Promise<Response> {
     const user = await requireDeletionUser(request);
     if (user instanceof Response) return user;
     const limited = rateLimitResponse(`delete-account:${user.sub}`, { windowMs: 60_000, maxRequests: 3 });
-    if (limited) return limited;
     const result = await readJson(request, 256);
     if (result instanceof Response) return result;
     if (
@@ -31,8 +30,15 @@ export async function DELETE(request: Request): Promise<Response> {
     ) {
       return json({ error: 'Type "DELETE" to confirm account deletion.' }, 400);
     }
-    const deleted = await deleteAccount(user.sub);
-    if (!deleted) return json({ error: "Account not found" }, 404);
+    if (await hasAccountDeletionReceipt(user.sub, user.tokenDigest)) {
+      return new Response(null, {
+        status: 204,
+        headers: { "set-cookie": clearedSessionCookie(), "cache-control": "no-store" },
+      });
+    }
+    if (limited) return limited;
+    const deletion = await deleteAccount(user.sub, user.tokenDigest, user.tokenExpiresAt);
+    if (deletion === "missing") return json({ error: "Account not found" }, 404);
     return new Response(null, {
       status: 204,
       headers: { "set-cookie": clearedSessionCookie(), "cache-control": "no-store" },

@@ -1,6 +1,7 @@
 import type { AccountDetails, StudentProfile } from "@/src/shared/profile";
 import { connectDatabase } from "./db";
 import {
+  AccountDeletionReceipt,
   BuildingFavorite,
   DegreePlan,
   Message,
@@ -67,8 +68,31 @@ export async function getAccount(userId: string): Promise<AccountDetails | null>
   };
 }
 
-export async function deleteAccount(userId: string): Promise<boolean> {
+export type AccountDeletionResult = "deleted" | "already-deleted" | "missing";
+
+export async function hasAccountDeletionReceipt(userId: string, tokenDigest: string): Promise<boolean> {
+  if (!userId || !/^[0-9a-f]{64}$/.test(tokenDigest)) return false;
+  await connectDatabase();
+  const receipt = await AccountDeletionReceipt.findOne({
+    _id: tokenDigest,
+    userId,
+    expiresAt: { $gt: new Date() },
+  })
+    .select({ _id: 1 })
+    .lean();
+  return receipt !== null;
+}
+
+export async function deleteAccount(
+  userId: string,
+  tokenDigest: string,
+  tokenExpiresAt: Date,
+): Promise<AccountDeletionResult> {
   if (!userId || userId === "default") throw new Error("This account cannot be deleted");
+  if (!/^[0-9a-f]{64}$/.test(tokenDigest)) throw new Error("Invalid account deletion token digest");
+  if (!(tokenExpiresAt instanceof Date) || !Number.isFinite(tokenExpiresAt.getTime()) || tokenExpiresAt <= new Date()) {
+    throw new Error("Invalid account deletion token expiry");
+  }
   await connectDatabase();
   const markerSession = await User.startSession();
   let marked = false;
@@ -84,11 +108,11 @@ export async function deleteAccount(userId: string): Promise<boolean> {
   } finally {
     await markerSession.endSession();
   }
-  if (!marked) return false;
+  if (!marked) return (await hasAccountDeletionReceipt(userId, tokenDigest)) ? "already-deleted" : "missing";
 
   for (;;) {
     const session = await User.startSession();
-    let complete = false;
+    let result: AccountDeletionResult | undefined;
     try {
       await session.withTransaction(async () => {
         const user = await User.findOneAndUpdate(
@@ -97,7 +121,15 @@ export async function deleteAccount(userId: string): Promise<boolean> {
           { session, returnDocument: "after" },
         );
         if (!user) {
-          complete = true;
+          const receipt = await AccountDeletionReceipt.findOne({
+            _id: tokenDigest,
+            userId,
+            expiresAt: { $gt: new Date() },
+          })
+            .select({ _id: 1 })
+            .session(session)
+            .lean();
+          result = receipt ? "already-deleted" : "missing";
           return;
         }
 
@@ -160,13 +192,18 @@ export async function deleteAccount(userId: string): Promise<boolean> {
         }
         if (votes.length) await PulseVote.deleteMany({ _id: { $in: votes.map(({ _id }) => _id) } }, { session });
         if (favorites.length || oauthAccounts.length || votes.length) return;
+        await AccountDeletionReceipt.updateOne(
+          { _id: tokenDigest },
+          { $setOnInsert: { userId, expiresAt: tokenExpiresAt } },
+          { upsert: true, session },
+        );
         await User.deleteOne({ _id: userId, deletionPending: true }, { session });
-        complete = true;
+        result = "deleted";
       });
     } finally {
       await session.endSession();
     }
-    if (complete) return true;
+    if (result) return result;
   }
 }
 

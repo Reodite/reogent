@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as jose from "jose";
 import { connectDatabase } from "./db";
 import { User } from "./db/models";
@@ -5,6 +6,11 @@ import { User } from "./db/models";
 interface AuthedUser {
   sub: string;
   username: string;
+}
+
+interface DeletionUser extends AuthedUser {
+  tokenDigest: string;
+  tokenExpiresAt: Date;
 }
 
 /** Name of the httpOnly cookie that carries the signed session token. */
@@ -62,9 +68,7 @@ export function readCookie(request: Request, name: string): string | undefined {
 const authBypassed = () => process.env.AUTH_ENABLED === "false" && process.env.NODE_ENV !== "production";
 const LOCAL_USER: AuthedUser = { sub: "default", username: "local" };
 
-/** Verifies the session cookie and returns its user, or null when absent, expired, or invalid. */
-export async function readSession(request: Request): Promise<AuthedUser | null> {
-  if (authBypassed()) return LOCAL_USER;
+async function readVerifiedSession(request: Request): Promise<DeletionUser | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!token) return null;
   try {
@@ -73,11 +77,30 @@ export async function readSession(request: Request): Promise<AuthedUser | null> 
       requiredClaims: ["sub", "iat", "exp"],
       maxTokenAge: "7d",
     });
-    if (!payload.sub || typeof payload.username !== "string") return null;
-    return { sub: payload.sub, username: payload.username };
+    if (
+      !payload.sub ||
+      typeof payload.username !== "string" ||
+      typeof payload.iat !== "number" ||
+      typeof payload.exp !== "number"
+    ) {
+      return null;
+    }
+    return {
+      sub: payload.sub,
+      username: payload.username,
+      tokenDigest: createHash("sha256").update(token).digest("hex"),
+      tokenExpiresAt: new Date(Math.min(payload.exp, payload.iat + SESSION_SECONDS) * 1000),
+    };
   } catch {
     return null;
   }
+}
+
+/** Verifies the session cookie and returns its user, or null when absent, expired, or invalid. */
+export async function readSession(request: Request): Promise<AuthedUser | null> {
+  if (authBypassed()) return LOCAL_USER;
+  const session = await readVerifiedSession(request);
+  return session ? { sub: session.sub, username: session.username } : null;
 }
 
 /**
@@ -98,10 +121,12 @@ export async function requireUser(request: Request): Promise<AuthedUser | Respon
   return user;
 }
 
-export async function requireDeletionUser(request: Request): Promise<AuthedUser | Response> {
+export async function requireDeletionUser(request: Request): Promise<DeletionUser | Response> {
   if (authBypassed()) return unauthorized("Account deletion is unavailable in guest mode.");
-  const user = await readSession(request);
-  if (!user) return unauthorized("Not signed in");
-  if (request.headers.get("x-reodite-user") !== user.sub) return unauthorized("Session changed. Reload the page.");
-  return user;
+  const session = await readVerifiedSession(request);
+  if (!session) return unauthorized("Not signed in");
+  if (request.headers.get("x-reodite-user") !== session.sub) {
+    return unauthorized("Session changed. Reload the page.");
+  }
+  return session;
 }
