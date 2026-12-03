@@ -110,13 +110,25 @@ const sharedScheduleSchema = schema.object({
   importedAt: schema.string({ min: 1, max: 64 }),
 });
 
-const avatarSchema = schema.object({
-  kind: schema.literal("emoji", "initials", "image"),
-  emoji: optionalText(16),
-  initials: optionalText(4),
-  color: schema.string({ pattern: /^#[0-9a-f]{6}$/i }),
-  imageDataUrl: schema.optional(schema.string({ max: 16_384, pattern: /^data:image\/jpeg;base64,/ })),
-});
+const avatarImagePrefix = "data:image/jpeg;base64,";
+const base64PayloadPattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$/;
+const avatarSchema = schema.refine(
+  schema.object({
+    kind: schema.literal("emoji", "initials", "image"),
+    emoji: optionalText(16),
+    initials: optionalText(4),
+    color: schema.string({ pattern: /^#[0-9a-f]{6}$/i }),
+    imageDataUrl: schema.optional(schema.string({ min: 1, max: 16_384, pattern: /^data:image\/jpeg;base64,/ })),
+  }),
+  (avatar) => {
+    if (avatar.kind === "emoji") return !!avatar.emoji?.trim() && avatar.initials === undefined && !avatar.imageDataUrl;
+    if (avatar.kind === "initials")
+      return !!avatar.initials?.trim() && avatar.emoji === undefined && !avatar.imageDataUrl;
+    const imagePayload = avatar.imageDataUrl?.slice(avatarImagePrefix.length);
+    return !!imagePayload?.trim() && base64PayloadPattern.test(imagePayload) && avatar.emoji === undefined;
+  },
+  "fields required by its kind and no fields from other kinds",
+);
 
 export const sharerPersonDataSchema = schema.object({
   handle: schema.string({ min: 1, max: 64 }),

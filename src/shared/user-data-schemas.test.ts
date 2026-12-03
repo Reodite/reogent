@@ -136,6 +136,54 @@ describe("user data schemas", () => {
     ).toBe(false);
   });
 
+  it.each([
+    [{ kind: "emoji", color: "#123456" }, "emoji"],
+    [{ kind: "emoji", emoji: "", color: "#123456" }, "emoji"],
+    [{ kind: "emoji", emoji: "   ", color: "#123456" }, "emoji"],
+    [{ kind: "emoji", emoji: "🌿", initials: "AD", color: "#123456" }, "initials"],
+    [{ kind: "emoji", emoji: "🌿", imageDataUrl: "data:image/jpeg;base64,AAAA", color: "#123456" }, "imageDataUrl"],
+    [{ kind: "initials", color: "#123456" }, "initials"],
+    [{ kind: "initials", initials: "", color: "#123456" }, "initials"],
+    [{ kind: "initials", initials: "   ", color: "#123456" }, "initials"],
+    [{ kind: "initials", initials: "AD", emoji: "🌿", color: "#123456" }, "emoji"],
+    [
+      {
+        kind: "initials",
+        initials: "AD",
+        imageDataUrl: "data:image/jpeg;base64,AAAA",
+        color: "#123456",
+      },
+      "imageDataUrl",
+    ],
+    [{ kind: "image", color: "#123456" }, "imageDataUrl"],
+    [{ kind: "image", imageDataUrl: "data:image/jpeg;base64,", color: "#123456" }, "imageDataUrl"],
+    [{ kind: "image", imageDataUrl: "data:image/jpeg;base64,   ", color: "#123456" }, "imageDataUrl"],
+    [{ kind: "image", imageDataUrl: "data:image/jpeg;base64,not-base64!", color: "#123456" }, "imageDataUrl"],
+    [{ kind: "image", imageDataUrl: "data:image/jpeg;base64,AAAA====", color: "#123456" }, "imageDataUrl"],
+    [{ kind: "image", emoji: "🌿", imageDataUrl: "data:image/jpeg;base64,AAAA", color: "#123456" }, "emoji"],
+    [
+      {
+        kind: "image",
+        initials: "AD",
+        imageDataUrl: "data:image/svg+xml;base64,AAAA",
+        color: "#123456",
+      },
+      "imageDataUrl",
+    ],
+  ])("rejects incomplete or mismatched avatar fields (%s)", (avatar) => {
+    expect(parseWith(sharerPersonDataSchema, { ...validPerson, avatar }).ok).toBe(false);
+  });
+
+  it("accepts an image avatar with fallback initials", () => {
+    const avatar = {
+      kind: "image",
+      initials: "AD",
+      imageDataUrl: "data:image/jpeg;base64,AAAA",
+      color: "#123456",
+    };
+    expect(sharerPersonDataSchema.parse({ ...validPerson, avatar }).avatar).toEqual(avatar);
+  });
+
   it("retains profile trimming and omission semantics through the shared schema", () => {
     expect(parseProfile({ preferred_name: " Ada ", program: "  ", year: 3 })).toEqual({
       ok: true,
