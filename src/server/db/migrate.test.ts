@@ -22,7 +22,10 @@ vi.mock("./models", () => ({
   SharerGroup: { createIndexes: mocks.createIndexes[11] },
   SharerGroupMember: { createIndexes: mocks.createIndexes[12] },
   SharerPerson: { createIndexes: mocks.createIndexes[13] },
-  User: { createIndexes: mocks.createIndexes[14], updateOne: mocks.userUpdateOne },
+  User: {
+    createIndexes: mocks.createIndexes[14],
+    updateOne: mocks.userUpdateOne,
+  },
   UserProfile: { createIndexes: mocks.createIndexes[15] },
 }));
 
@@ -59,7 +62,7 @@ describe("MongoDB startup migration", () => {
 
     expect(mocks.userUpdateOne).toHaveBeenCalledExactlyOnceWith(
       { _id: "default" },
-      { $setOnInsert: { username: "local" } },
+      { $setOnInsert: { username: "local", role: 0 } },
       { upsert: true },
     );
   });

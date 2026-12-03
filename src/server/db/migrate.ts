@@ -40,6 +40,6 @@ export async function migrate(): Promise<void> {
     UserProfile.createIndexes(),
   ]);
   if (process.env.AUTH_ENABLED === "false" && process.env.NODE_ENV !== "production") {
-    await User.updateOne({ _id: "default" }, { $setOnInsert: { username: "local" } }, { upsert: true });
+    await User.updateOne({ _id: "default" }, { $setOnInsert: { username: "local", role: 0 } }, { upsert: true });
   }
 }

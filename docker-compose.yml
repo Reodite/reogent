@@ -19,8 +19,6 @@ services:
       - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:-}
       - MONGO_ROOT_USERNAME=
       - MONGO_ROOT_PASSWORD=
-      - DATABASE_URL=
-      - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
       # The app reads with MEILI_API_KEY; keep the master key out of its environment.
       - MEILI_MASTER_KEY=
@@ -56,8 +54,6 @@ services:
       - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:-}
       - MONGO_ROOT_USERNAME=
       - MONGO_ROOT_PASSWORD=
-      - DATABASE_URL=
-      - POSTGRES_PASSWORD=
       - MEILI_URL=http://meilisearch:7700
       - DATA_PATH=/data
       - HOSTNAME=0.0.0.0

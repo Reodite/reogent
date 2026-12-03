@@ -8,6 +8,8 @@ interface AuthedUser {
   username: string;
 }
 
+export const USER_ROLE_ADMIN = 1;
+
 interface DeletionUser extends AuthedUser {
   tokenDigest: string;
   tokenExpiresAt: Date;
@@ -119,6 +121,21 @@ export async function requireUser(request: Request): Promise<AuthedUser | Respon
     return unauthorized("Account is unavailable. Sign in again.");
   }
   return user;
+}
+
+/** Returns whether the current database account has the admin role bit. */
+export async function hasAdminRole(userId: string): Promise<boolean> {
+  if (authBypassed()) return false;
+  await connectDatabase();
+  const user = await User.findOne({ _id: userId, deletionPending: { $ne: true } })
+    .select({ role: 1 })
+    .lean();
+  return (
+    typeof user?.role === "number" &&
+    Number.isSafeInteger(user.role) &&
+    user.role >= 0 &&
+    Math.floor(user.role / USER_ROLE_ADMIN) % 2 === 1
+  );
 }
 
 export async function requireDeletionUser(request: Request): Promise<DeletionUser | Response> {

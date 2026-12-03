@@ -5,6 +5,7 @@ const userSchema = new Schema(
   {
     _id: { type: String, default: randomUUID },
     username: { type: String, required: true, unique: true },
+    role: { type: Number, default: 0, min: 0 },
     passwordHash: { type: String, default: null },
     createdAt: { type: Date, default: Date.now },
     tokensSpent: { type: Number, default: 0, min: 0 },

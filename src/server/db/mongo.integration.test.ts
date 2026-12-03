@@ -132,11 +132,14 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
   });
 
   it("seeds the local bypass account and increments a daily quota with a missing count", async () => {
-    await expect(User.findById("default").lean()).resolves.toMatchObject({ username: "local" });
+    await expect(User.findById("default").lean()).resolves.toMatchObject({ username: "local", role: 0 });
     await expect(getAccount("default")).resolves.toMatchObject({ username: "local" });
     const userId = randomUUID();
     importedUsers.push(userId);
     await User.create({ _id: userId, username: `quota-${userId}` });
+    await expect(User.findById(userId).lean()).resolves.toMatchObject({ role: 0 });
+    await User.updateOne({ _id: userId }, { $set: { role: 1 } });
+    await expect(User.findById(userId).lean()).resolves.toMatchObject({ role: 1 });
     await expect(consumeDailyChatMessage(userId)).resolves.toBe(true);
     await User.updateOne({ _id: userId }, { $unset: { chatMessages: 1 } });
     await expect(consumeDailyChatMessage(userId)).resolves.toBe(true);

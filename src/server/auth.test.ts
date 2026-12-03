@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { decodeJwt, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readCookie, requireDeletionUser, requireUser, sessionCookie, signToken } from "./auth";
+import { hasAdminRole, readCookie, requireDeletionUser, requireUser, sessionCookie, signToken } from "./auth";
 
-const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), userExists: vi.fn() }));
+const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), userExists: vi.fn(), userFindOne: vi.fn() }));
 vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
-vi.mock("./db/models", () => ({ User: { exists: mocks.userExists } }));
+vi.mock("./db/models", () => ({ User: { exists: mocks.userExists, findOne: mocks.userFindOne } }));
 
 const secret = "fixture-signing-secret-with-more-than-32-bytes";
 const key = new TextEncoder().encode(secret);
@@ -17,6 +17,9 @@ const req = (token: string, user = "user-1") =>
 beforeEach(() => {
   mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
   mocks.userExists.mockReset().mockResolvedValue({ _id: "user-1" });
+  mocks.userFindOne.mockReset().mockReturnValue({
+    select: () => ({ lean: async () => ({ role: 0 }) }),
+  });
   vi.stubEnv("JWT_SECRET", secret);
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("AUTH_ENABLED", "false");
@@ -100,6 +103,26 @@ describe("JWT admission", () => {
       expect(user.tokenExpiresAt).toEqual(new Date(Math.min(payload.exp!, payload.iat! + 7 * 24 * 60 * 60) * 1000));
     }
     expect(await requireDeletionUser(req(token, "other-user"))).toMatchObject({ status: 401 });
+  });
+});
+
+describe("admin role lookup", () => {
+  it("reads the role from the current account document", async () => {
+    mocks.userFindOne.mockReturnValueOnce({ select: () => ({ lean: async () => ({ role: 1 }) }) });
+    await expect(hasAdminRole("user-1")).resolves.toBe(true);
+    expect(mocks.userFindOne).toHaveBeenCalledWith({ _id: "user-1", deletionPending: { $ne: true } });
+  });
+
+  it.each([0, 2, undefined, "1", Number.MAX_SAFE_INTEGER + 1])("rejects non-admin role value %s", async (role) => {
+    mocks.userFindOne.mockReturnValueOnce({ select: () => ({ lean: async () => ({ role }) }) });
+    await expect(hasAdminRole("user-1")).resolves.toBe(false);
+  });
+
+  it("does not grant the local auth-bypass account admin access", async () => {
+    vi.stubEnv("AUTH_ENABLED", "false");
+    vi.stubEnv("NODE_ENV", "development");
+    await expect(hasAdminRole("default")).resolves.toBe(false);
+    expect(mocks.userFindOne).not.toHaveBeenCalled();
   });
 });
 
