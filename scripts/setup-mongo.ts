@@ -20,13 +20,13 @@ function resolveProjectDirectory(): string {
 
 const projectDir = resolveProjectDirectory();
 const envPath = resolve(projectDir, ".env");
-const composeFiles = [
+const composeArguments = [
   "--project-directory",
   projectDir,
   "-f",
   resolve(projectDir, "docker-compose.yml"),
-  "-f",
-  resolve(projectDir, "docker-compose.local.yml"),
+  "--profile",
+  "local-mongo",
 ];
 
 function runDocker(args: string[], input?: string): string {
@@ -101,7 +101,7 @@ async function writeMongoEnv(credentials: MongoCredentials): Promise<void> {
 
 async function waitForHealthyMongo(): Promise<void> {
   for (let attempt = 0; attempt < 60; attempt++) {
-    const result = spawnSync("docker", ["compose", ...composeFiles, "ps", "--format", "json", "mongo"], {
+    const result = spawnSync("docker", ["compose", ...composeArguments, "ps", "--format", "json", "mongo"], {
       encoding: "utf8",
       env: process.env,
     });
@@ -136,7 +136,7 @@ async function main(): Promise<void> {
   process.env.MONGODB_APP_USERNAME = appUsername;
   process.env.MONGODB_APP_PASSWORD = appPassword;
 
-  runDocker(["compose", ...composeFiles, "--profile", "local-mongo", "up", "-d", "mongo"]);
+  runDocker(["compose", ...composeArguments, "up", "-d", "mongo"]);
   await waitForHealthyMongo();
 
   const appUri = `mongodb://${encodeURIComponent(appUsername)}:${encodeURIComponent(appPassword)}@localhost:${positiveIntegerEnv("MONGODB_PORT", 27017, 65_535)}/reodite?authSource=reodite&directConnection=true&replicaSet=rs0`;

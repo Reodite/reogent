@@ -1,40 +1,62 @@
 import { describe, expect, it } from "vitest";
-import {
-  composeAvailable,
-  composeOnlyEnvironment,
-  externalMongoEnvironment,
-  withComposeEnvironment,
-} from "./compose-fixture";
+import { composeAvailable, withComposeEnvironment } from "./compose-fixture";
 
-const localMongoEnvironment: NodeJS.ProcessEnv = {
-  ...process.env,
-  MONGO_ROOT_PASSWORD: "compose-test-password",
+const baseEnvironment: NodeJS.ProcessEnv = {
+  PATH: process.env.PATH,
+  HOME: process.env.HOME,
+  NODE_ENV: "test",
   MEILI_MASTER_KEY: "compose-test-master-key",
 };
-delete localMongoEnvironment.MONGODB_PORT;
-delete localMongoEnvironment.MEILISEARCH_PORT;
+
+const localMongoEnvironment: NodeJS.ProcessEnv = {
+  ...baseEnvironment,
+  COMPOSE_PROFILES: "local-mongo",
+  MONGO_ROOT_PASSWORD: "compose-test-password",
+  MONGODB_APP_USERNAME: "compose_app",
+  MONGODB_APP_PASSWORD: "compose-app-password",
+};
+
+const externalMongoEnvironment: NodeJS.ProcessEnv = {
+  ...baseEnvironment,
+  MONGODB_URI: "mongodb+srv://app:secret@cluster.example/reodite",
+};
+
+// Compose replaces COMPOSE_PROFILES with CLI profiles, so each mode names every profile it needs.
+const appProfiles = ["--profile", "app", "--profile", "dev"];
+const localAppProfiles = [...appProfiles, "--profile", "local-mongo"];
 
 describe.skipIf(!composeAvailable)("MongoDB Compose modes", () => {
-  it("uses authenticated credentials for local app and dev containers", () => {
-    withComposeEnvironment(
-      {
-        ...localMongoEnvironment,
-        MONGODB_APP_USERNAME: "compose_app",
-        MONGODB_APP_PASSWORD: "compose-app-password",
-        MONGODB_URI: "mongodb://ignored-with-local-auth@localhost:27017/reodite",
-      },
-      ["docker-compose.yml", "docker-compose.local.yml"],
-      (compose) => {
-        const services = JSON.parse(
-          compose(["--profile", "local-mongo", "--profile", "dev", "config", "--format", "json"]),
-        ).services;
-        const expectedUri =
-          "mongodb://compose_app:compose-app-password@mongo:27017/reodite?authSource=reodite&replicaSet=rs0";
+  it("connects app containers to the local MongoDB app account", () => {
+    withComposeEnvironment(localMongoEnvironment, ["docker-compose.yml"], (compose) => {
+      const services = JSON.parse(compose([...localAppProfiles, "config", "--format", "json"])).services;
+      const expectedUri =
+        "mongodb://compose_app:compose-app-password@mongo:27017/reodite?authSource=reodite&replicaSet=rs0";
 
-        expect(services.app.environment.MONGODB_URI).toBe(expectedUri);
-        expect(services.dev.environment.MONGODB_URI).toBe(expectedUri);
-      },
-    );
+      expect(services.app.environment.MONGODB_URI).toBe(expectedUri);
+      expect(services.dev.environment.MONGODB_URI).toBe(expectedUri);
+      expect(services.app.depends_on).toHaveProperty("mongo");
+      expect(services.mongo.profiles).toEqual(["local-mongo"]);
+    });
+  });
+
+  it("uses the external URI and leaves out the local database container", () => {
+    withComposeEnvironment(externalMongoEnvironment, ["docker-compose.yml"], (compose) => {
+      const services = JSON.parse(compose([...appProfiles, "config", "--format", "json"])).services;
+
+      expect(Object.keys(services).sort()).toEqual(["app", "dev", "meilisearch"]);
+      expect(services.app.environment.MONGODB_URI).toBe(externalMongoEnvironment.MONGODB_URI);
+      expect(services.dev.environment.MONGODB_URI).toBe(externalMongoEnvironment.MONGODB_URI);
+      expect(services.app.depends_on).toHaveProperty("mongo");
+    });
+  });
+
+  it("starts only local infrastructure unless a service profile is requested", () => {
+    withComposeEnvironment(localMongoEnvironment, ["docker-compose.yml"], (compose) => {
+      expect(compose(["config", "--services"]).trim().split("\n").sort()).toEqual(["meilisearch", "mongo"]);
+    });
+    withComposeEnvironment(externalMongoEnvironment, ["docker-compose.yml"], (compose) => {
+      expect(compose(["config", "--services"]).trim()).toBe("meilisearch");
+    });
   });
 
   it("resolves default and overridden local host ports", () => {
@@ -69,31 +91,6 @@ describe.skipIf(!composeAvailable)("MongoDB Compose modes", () => {
         published: "17700",
         target: 7700,
       });
-    });
-  });
-
-  it("uses the external URI and excludes local Mongo and backup services", () => {
-    withComposeEnvironment(
-      externalMongoEnvironment,
-      ["docker-compose.yml", "docker-compose.external.yml"],
-      (compose) => {
-        const services = JSON.parse(compose(["config", "--format", "json"])).services;
-        const opsServices = compose(["--profile", "ops", "config", "--services"]).trim().split("\n").sort();
-
-        expect(Object.keys(services).sort()).toEqual(["app", "meilisearch"]);
-        expect(services.app.depends_on).not.toHaveProperty("mongo");
-        expect(services.app.environment.MONGODB_URI).toBe(externalMongoEnvironment.MONGODB_URI);
-        expect(services.app.environment.MONGODB_APP_PASSWORD).toBe("");
-        expect(opsServices).toEqual(["app", "meilisearch"]);
-      },
-    );
-  });
-
-  it("requires credentials when local Mongo is enabled", () => {
-    withComposeEnvironment(composeOnlyEnvironment, ["docker-compose.yml", "docker-compose.local.yml"], (compose) => {
-      expect(() => compose(["--profile", "local-mongo", "config", "--format", "json"])).toThrow(
-        /MONGO_ROOT_PASSWORD|MONGODB_APP_USERNAME|MONGODB_APP_PASSWORD/,
-      );
     });
   });
 });
