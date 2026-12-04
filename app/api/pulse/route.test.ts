@@ -41,29 +41,35 @@ describe("GET /api/pulse", () => {
     expect(res.status).toBe(401);
   });
 
-  it("passes through a null round when nothing is active", async () => {
-    getActiveFeed.mockResolvedValue({ round: null, questions: [] });
+  it("returns empty round and question lists when nothing is active", async () => {
+    getActiveFeed.mockResolvedValue({ rounds: [], questions: [] });
     const res = await GET(req());
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ round: null, questions: [] });
+    expect(await res.json()).toEqual({ rounds: [], questions: [] });
     expect(getActiveFeed).toHaveBeenCalledWith("u1");
   });
 
   it("includes tallies for voted questions and strips them for unvoted ones", async () => {
     getActiveFeed.mockResolvedValue({
-      round: { id: 3, title: "Week 1", publishedAt: "2026-08-25T00:00:00.000Z" },
+      rounds: [
+        { id: 3, title: "Week 1", publishedAt: "2026-08-25T00:00:00.000Z", status: "active" },
+        { id: 4, title: null, publishedAt: "2026-08-26T00:00:00.000Z", status: "active" },
+      ],
       questions: [
-        { id: 10, text: "Q1", myAgree: true, agreeCount: 6, disagreeCount: 4 },
-        { id: 11, text: "Q2", myAgree: null, agreeCount: 9, disagreeCount: 1 },
+        { id: 10, text: "Q1", roundId: 3, roundTitle: "Week 1", myAgree: true, agreeCount: 6, disagreeCount: 4 },
+        { id: 11, text: "Q2", roundId: 4, roundTitle: null, myAgree: null, agreeCount: 9, disagreeCount: 1 },
       ],
     });
     const res = await GET(req());
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
-      round: { id: 3, title: "Week 1", published_at: "2026-08-25T00:00:00.000Z" },
+      rounds: [
+        { id: 3, title: "Week 1", published_at: "2026-08-25T00:00:00.000Z", status: "active" },
+        { id: 4, title: null, published_at: "2026-08-26T00:00:00.000Z", status: "active" },
+      ],
       questions: [
-        { id: 10, text: "Q1", my_agree: true, agree_count: 6, disagree_count: 4 },
-        { id: 11, text: "Q2" },
+        { id: 10, text: "Q1", round_id: 3, round_title: "Week 1", my_agree: true, agree_count: 6, disagree_count: 4 },
+        { id: 11, text: "Q2", round_id: 4, round_title: null },
       ],
     });
   });

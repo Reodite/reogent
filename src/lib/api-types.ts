@@ -216,18 +216,20 @@ export interface BuildingDetails {
 
 export type GeoName = "buildings" | "entrances" | "walking-routes";
 
-// GET /api/pulse — active-round feed. Vote fields appear only after the caller votes.
+// GET /api/pulse — all active rounds. Vote fields appear only after the caller votes.
 
 export interface PulseQuestion {
   id: number;
   text: string;
+  round_id: number;
+  round_title: string | null;
   my_agree?: boolean;
   agree_count?: number;
   disagree_count?: number;
 }
 
 export interface PulseFeed {
-  round: { id: number; title: string | null; published_at: string } | null;
+  rounds: { id: number; title: string | null; published_at: string; status: "active" }[];
   questions: PulseQuestion[];
 }
 
@@ -239,13 +241,20 @@ export interface PulseVoteResult {
   disagree_count: number;
 }
 
-/** GET /api/pulse/history — locked rounds newest first with final tallies; `my_agree` is null when the caller didn't vote. */
+/** GET /api/pulse/history — active and locked rounds; unvoted active questions omit tallies. */
 export interface PulseHistory {
   rounds: {
     id: number;
     title: string | null;
     published_at: string;
-    questions: { id: number; text: string; my_agree: boolean | null; agree_count: number; disagree_count: number }[];
+    status: "active" | "locked";
+    questions: {
+      id: number;
+      text: string;
+      my_agree?: boolean;
+      agree_count?: number;
+      disagree_count?: number;
+    }[];
   }[];
 }
 

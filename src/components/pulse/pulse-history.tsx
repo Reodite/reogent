@@ -8,7 +8,7 @@ import { useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { PulseCardsLoading, ShadowCard } from "./question-card";
 
-/** Read-only list of locked rounds with their final tallies, under the active feed. */
+/** Read-only list of public active and locked rounds with their tallies. */
 export function PulseHistory() {
   const api = useApi();
   const reduce = useReducedMotion();
@@ -20,7 +20,7 @@ export function PulseHistory() {
     try {
       setRounds((await api.getPulseHistory()).rounds);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load previous rounds");
+      setError(e instanceof Error ? e.message : "Failed to load public rounds");
     }
   }, [api]);
 
@@ -34,17 +34,18 @@ export function PulseHistory() {
     <section aria-labelledby="pulse-history-heading" className="flex flex-col gap-3">
       <header className="flex flex-col gap-1">
         <Heading as="h2" size="section" id="pulse-history-heading">
-          Previous rounds
+          Public round history
         </Heading>
-        {rounds?.length === 0 ? <p className="ui-content-enter text-muted text-sm">No previous rounds yet.</p> : null}
+        {rounds?.length === 0 ? <p className="ui-content-enter text-muted text-sm">No public rounds yet.</p> : null}
       </header>
-      {loading ? <PulseCardsLoading label="Loading previous rounds" /> : null}
+      {loading ? <PulseCardsLoading label="Loading public rounds" /> : null}
       {error ? (
         <RetryState message={error} onRetry={() => void fetchHistory()} compact className="ui-notice-enter py-4" />
       ) : null}
       {rounds?.map((round) => (
         <div key={round.id} className="flex flex-col gap-3">
           <Heading as="h3" size="label" tone="muted" className="tracking-[0.05em] uppercase">
+            {round.status === "active" ? "Active · " : ""}
             {round.title ??
               new Date(round.published_at).toLocaleDateString(undefined, {
                 month: "short",
@@ -56,6 +57,7 @@ export function PulseHistory() {
             <ShadowCard
               key={q.id}
               reduce={!!reduce}
+              active={round.status === "active"}
               card={{
                 id: q.id,
                 text: q.text,

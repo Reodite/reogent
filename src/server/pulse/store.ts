@@ -9,12 +9,15 @@ export interface PulseRound {
   id: number;
   title: string | null;
   publishedAt: string;
+  status: "active" | "locked";
 }
 
 /** A feed question with the caller's stored vote and the current tallies. */
 export interface PulseFeedQuestion {
   id: number;
   text: string;
+  roundId: number;
+  roundTitle: string | null;
   /** Null until the caller votes. */
   myAgree: boolean | null;
   agreeCount: number;
@@ -28,15 +31,19 @@ export interface PulseVoteTally {
   disagreeCount: number;
 }
 
-async function questionsForRound(
-  roundId: number,
+async function questionsForRounds(
+  rounds: { _id: number; title?: string | null }[],
   userId: string,
   session?: ClientSession,
 ): Promise<PulseFeedQuestion[]> {
-  const questions = await PulseQuestion.find({ roundId })
+  if (rounds.length === 0) return [];
+  const roundIds = rounds.map(({ _id }) => _id);
+  const roundOrder = new Map(rounds.map((round, index) => [round._id, index]));
+  const questions = await PulseQuestion.find({ roundId: { $in: roundIds } })
     .sort({ position: 1 })
     .session(session ?? null)
     .lean();
+  if (questions.length === 0) return [];
   const questionIds = questions.map(({ _id }) => _id);
   const votesQuery = PulseVote.aggregate([
     { $match: { questionId: { $in: questionIds } } },
@@ -50,40 +57,75 @@ async function questionsForRound(
     : await Promise.all([votesQuery, callerVotesQuery]);
   const myVotes = new Map(callerVotes.map((vote) => [vote.questionId, vote.agree]));
   const tallies = new Map<number, { agree: number; disagree: number }>();
+  const roundTitles = new Map(rounds.map(({ _id, title }) => [_id, title ?? null]));
+  const positions = new Map(questions.map(({ _id, position }) => [_id, position]));
   for (const vote of votes as { _id: { questionId: number; agree: boolean }; count: number }[]) {
     const tally = tallies.get(vote._id.questionId) ?? { agree: 0, disagree: 0 };
     tally[vote._id.agree ? "agree" : "disagree"] = vote.count;
     tallies.set(vote._id.questionId, tally);
   }
-  return questions.map((question) => {
-    const tally = tallies.get(question._id) ?? { agree: 0, disagree: 0 };
-    return {
-      id: question._id,
-      text: question.text,
-      myAgree: myVotes.get(question._id) ?? null,
-      agreeCount: tally.agree,
-      disagreeCount: tally.disagree,
-    };
-  });
+  return questions
+    .map((question) => {
+      const tally = tallies.get(question._id) ?? { agree: 0, disagree: 0 };
+      return {
+        id: question._id,
+        text: question.text,
+        roundId: question.roundId,
+        roundTitle: roundTitles.get(question.roundId) ?? null,
+        myAgree: myVotes.get(question._id) ?? null,
+        agreeCount: tally.agree,
+        disagreeCount: tally.disagree,
+      };
+    })
+    .sort(
+      (left, right) =>
+        (roundOrder.get(left.roundId) ?? Number.MAX_SAFE_INTEGER) -
+          (roundOrder.get(right.roundId) ?? Number.MAX_SAFE_INTEGER) ||
+        (positions.get(left.id) ?? 0) - (positions.get(right.id) ?? 0),
+    );
 }
 
-function toRound(round: { _id: number; title?: string | null; publishedAt: Date }): PulseRound {
-  return { id: round._id, title: round.title ?? null, publishedAt: round.publishedAt.toISOString() };
+function toRound(round: {
+  _id: number;
+  title?: string | null;
+  publishedAt: Date;
+  status: "active" | "locked" | "unpublished";
+}): PulseRound {
+  if (round.status === "unpublished") throw new Error("Cannot expose an unpublished Pulse round");
+  return {
+    id: round._id,
+    title: round.title ?? null,
+    publishedAt: round.publishedAt.toISOString(),
+    status: round.status,
+  };
 }
 
-/** The active round's questions in seed order, with the caller's votes and tallies. */
-export async function getActiveFeed(
-  userId: string,
-): Promise<{ round: PulseRound | null; questions: PulseFeedQuestion[] }> {
+/** All active round questions in publication order, with caller votes and tallies. */
+export async function getActiveFeed(userId: string): Promise<{ rounds: PulseRound[]; questions: PulseFeedQuestion[] }> {
   await connectDatabase();
-  const round = await PulseRoundModel.findOne({ status: "active" }).lean();
-  if (!round) return { round: null, questions: [] };
-  return { round: toRound(round), questions: await questionsForRound(round._id, userId) };
+  const session = await PulseRoundModel.startSession();
+  try {
+    let feed: { rounds: PulseRound[]; questions: PulseFeedQuestion[] } = { rounds: [], questions: [] };
+    await session.withTransaction(
+      async () => {
+        const rounds = await PulseRoundModel.find({ status: "active" })
+          .sort({ publishedAt: 1, _id: 1 })
+          .session(session)
+          .lean();
+        feed = { rounds: rounds.map(toRound), questions: await questionsForRounds(rounds, userId, session) };
+      },
+      { readConcern: { level: "snapshot" } },
+    );
+    return feed;
+  } finally {
+    await session.endSession();
+  }
 }
 
 /**
- * Locked rounds newest first (at most `limit`), each with its questions in
- * seed order, final tallies, and the caller's vote.
+ * Public active and locked rounds newest first (at most `limit`), each with its
+ * questions in seed order, tallies, and the caller's vote. The route hides
+ * active tallies until the caller votes.
  */
 export async function getRoundHistory(
   userId: string,
@@ -95,14 +137,14 @@ export async function getRoundHistory(
     let history: { round: PulseRound; questions: PulseFeedQuestion[] }[] = [];
     await session.withTransaction(
       async () => {
-        const rounds = await PulseRoundModel.find({ status: "locked" })
+        const rounds = await PulseRoundModel.find({ status: { $in: ["active", "locked"] } })
           .sort({ publishedAt: -1, _id: -1 })
           .limit(limit)
           .session(session)
           .lean();
         history = [];
         for (const round of rounds) {
-          history.push({ round: toRound(round), questions: await questionsForRound(round._id, userId, session) });
+          history.push({ round: toRound(round), questions: await questionsForRounds([round], userId, session) });
         }
       },
       { readConcern: { level: "snapshot" } },
@@ -115,7 +157,7 @@ export async function getRoundHistory(
 
 /**
  * Records a vote. First write wins and the active-round check and vote insert
- * share a transaction. Returns null for unknown questions or locked rounds.
+ * share a transaction. Returns null for unknown questions or inactive rounds.
  */
 export async function castVote(userId: string, questionId: number, agree: boolean): Promise<PulseVoteTally | null> {
   await connectDatabase();
@@ -133,13 +175,14 @@ export async function castVote(userId: string, questionId: number, agree: boolea
         if (!user) return;
         const question = await PulseQuestion.findById(questionId).session(session).lean();
         if (!question) return;
+        const round = await PulseRoundModel.findById(question.roundId).session(session).lean();
+        if (round?.status === "unpublished") return;
         const existing = await PulseVote.findOne({ questionId, userId }).session(session).lean();
         if (existing) {
           const votes = await voteCounts(questionId, session);
           result = voteTally(existing.agree, votes);
           return;
         }
-        const round = await PulseRoundModel.findById(question.roundId).session(session).lean();
         if (round?.status !== "active") return;
         const active = await PulseRoundModel.updateOne(
           { _id: question.roundId, status: "active" },

@@ -51,7 +51,7 @@ import {
   updatePulseDraft,
   validatePulseDraft,
 } from "../pulse/admin";
-import { castVote, getRoundHistory, publishRound } from "../pulse/store";
+import { castVote, getActiveFeed, getRoundHistory, publishRound } from "../pulse/store";
 import { getSchedule, saveSchedule } from "../schedules";
 import {
   appendExchange,
@@ -893,7 +893,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
 
     await publishRound({ title: `${pulseTitlePrefix}next`, questions: [] });
     const before = await getRoundHistory(userIds[1]);
-    expect(before[0]?.questions[0]?.agreeCount).toBe(1);
+    expect(before.find(({ round }) => round.id === first.roundId)?.questions[0]?.agreeCount).toBe(1);
     await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
     await expect(getRoundHistory(userIds[1])).resolves.toEqual(before);
     await expect(castVote(userIds[0], question._id, false)).resolves.toMatchObject({
@@ -962,18 +962,35 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     const question = await PulseQuestion.findOne({ roundId: published.roundId }).lean();
     if (!question) throw new Error("Published draft question was not created");
     pulseQuestionIds.push(question._id);
+    const activeFeed = await getActiveFeed(userIds[2]);
+    expect(activeFeed.rounds.map(({ id }) => id)).toContain(existing.roundId);
+    expect(activeFeed.rounds.map(({ id }) => id)).toContain(published.roundId);
+    expect(activeFeed.questions).toContainEqual(
+      expect.objectContaining({ id: question._id, roundId: published.roundId, roundTitle: "Integration round" }),
+    );
     await expect(castVote(userIds[0], question._id, true)).resolves.toMatchObject({ agree: true, agreeCount: 1 });
 
     const unpublished = await transitionPulseRound(published.roundId, 0, "unpublish");
     expect(unpublished).toMatchObject({ status: "unpublished", revision: 1 });
     await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
+    await expect(castVote(userIds[0], question._id, false)).resolves.toBeNull();
     await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(1);
+    const feedAfterUnpublish = await getActiveFeed(userIds[2]);
+    expect(feedAfterUnpublish.rounds.map(({ id }) => id)).not.toContain(published.roundId);
+    const historyAfterUnpublish = await getRoundHistory(userIds[2]);
+    expect(historyAfterUnpublish.map(({ round }) => round.id)).not.toContain(published.roundId);
 
     const restored = await transitionPulseRound(published.roundId, 1, "republish");
     expect(restored).toMatchObject({ id: published.roundId, status: "active", revision: 2 });
     await expect(PulseQuestion.findOne({ roundId: restored.id }).select({ _id: 1 }).lean()).resolves.toMatchObject({
       _id: question._id,
     });
+    await expect(getActiveFeed(userIds[2])).resolves.toMatchObject({
+      questions: expect.arrayContaining([expect.objectContaining({ id: question._id, roundId: published.roundId })]),
+    });
+    await expect(getRoundHistory(userIds[2])).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ round: expect.objectContaining({ id: published.roundId }) })]),
+    );
     await expect(castVote(userIds[1], question._id, false)).resolves.toMatchObject({
       agree: false,
       agreeCount: 1,
