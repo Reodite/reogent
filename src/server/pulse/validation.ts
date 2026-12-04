@@ -1,6 +1,6 @@
-export const MAX_PULSE_QUESTIONS = 64;
-export const MAX_PULSE_QUESTION_LENGTH = 280;
-export const MAX_PULSE_PUBLISH_BYTES = 32 * 1024;
+import { MAX_PULSE_QUESTION_LENGTH, MAX_PULSE_QUESTIONS } from "@/src/shared/pulse-limits";
+
+export { MAX_PULSE_QUESTIONS, MAX_PULSE_QUESTION_LENGTH, MAX_PULSE_PUBLISH_BYTES } from "@/src/shared/pulse-limits";
 
 export interface PulseRoundInput {
   title: string | null;
