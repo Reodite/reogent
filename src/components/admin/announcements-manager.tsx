@@ -2,7 +2,6 @@
 
 import { useAppAuth } from "@/src/components/auth/app-auth";
 import { Button } from "@/src/components/ui/button";
-import { DialogActions, DialogHeader, DialogPanel, DialogRoot } from "@/src/components/ui/dialog";
 import { RetryAlert, StatusLine } from "@/src/components/ui/feedback";
 import {
   clearAnnouncementRecoveryCopy,
@@ -13,6 +12,7 @@ import {
 import { readApiError } from "@/src/lib/api-error";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AdminPageHeader } from "./admin-chrome";
+import { AdminConfirmDialog } from "./admin-confirm-dialog";
 import { AdminPageFrame } from "./admin-page-frame";
 import { AnnouncementEditor } from "./announcement-editor";
 import { AnnouncementList } from "./announcement-list";
@@ -407,54 +407,28 @@ export function AnnouncementsManager() {
       )}
 
       {deleteTarget ? (
-        <DialogRoot onDismiss={() => setDeleteTarget(null)} backdropLabel="Cancel announcement deletion">
-          <DialogPanel aria-labelledby="delete-announcement-title" aria-describedby="delete-announcement-description">
-            <DialogHeader
-              title="Delete announcement?"
-              titleId="delete-announcement-title"
-              description={
-                <span id="delete-announcement-description">
-                  This permanently deletes “{deleteTarget.title}” and its admin history.
-                </span>
-              }
-            />
-            <DialogActions>
-              <Button data-dialog-initial-focus variant="ghost" onClick={() => setDeleteTarget(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                disabled={pendingAction !== null}
-                onClick={() => void transition(deleteTarget, "delete")}
-              >
-                Delete permanently
-              </Button>
-            </DialogActions>
-          </DialogPanel>
-        </DialogRoot>
+        <AdminConfirmDialog
+          title="Delete announcement?"
+          description={`This permanently deletes “${deleteTarget.title}” and its admin history.`}
+          confirmLabel="Delete permanently"
+          danger
+          pending={pendingAction !== null}
+          error={null}
+          onConfirm={() => void transition(deleteTarget, "delete")}
+          onCancel={() => setDeleteTarget(null)}
+        />
       ) : null}
       {confirmDiscard ? (
-        <DialogRoot onDismiss={() => setConfirmDiscard(false)} backdropLabel="Cancel discarding announcement changes">
-          <DialogPanel aria-labelledby="discard-announcement-title" aria-describedby="discard-announcement-description">
-            <DialogHeader
-              title="Discard unsaved changes?"
-              titleId="discard-announcement-title"
-              description={
-                <span id="discard-announcement-description">
-                  This discards the current form values and clears their local recovery copy.
-                </span>
-              }
-            />
-            <DialogActions>
-              <Button data-dialog-initial-focus variant="ghost" onClick={() => setConfirmDiscard(false)}>
-                Cancel
-              </Button>
-              <Button variant="danger" onClick={confirmDiscardAction}>
-                Discard changes
-              </Button>
-            </DialogActions>
-          </DialogPanel>
-        </DialogRoot>
+        <AdminConfirmDialog
+          title="Discard unsaved changes?"
+          description="This discards the current form values and clears their local recovery copy."
+          confirmLabel="Discard changes"
+          danger
+          pending={false}
+          error={null}
+          onConfirm={confirmDiscardAction}
+          onCancel={() => setConfirmDiscard(false)}
+        />
       ) : null}
     </AdminPageFrame>
   );

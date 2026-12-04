@@ -6,8 +6,8 @@ import { RetryAlert, StatusLine } from "@/src/components/ui/feedback";
 import { readApiError } from "@/src/lib/api-error";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AdminPageHeader } from "./admin-chrome";
+import { AdminConfirmDialog } from "./admin-confirm-dialog";
 import { AdminPageFrame } from "./admin-page-frame";
-import { PulseConfirmDialog } from "./pulse-confirm-dialog";
 import { PulseDraftEditor } from "./pulse-draft-editor";
 import { PulseDraftList, PulseRoundList } from "./pulse-lists";
 import { PulsePublishDialog } from "./pulse-publish-dialog";
@@ -562,7 +562,7 @@ export function PulseManager() {
         />
       ) : null}
       {confirmation ? (
-        <PulseConfirmDialog
+        <AdminConfirmDialog
           title={
             confirmation.kind === "leave-editor"
               ? "Discard unsaved draft changes?"
