@@ -23,6 +23,12 @@ type AnnouncementEditable = {
   content: string;
 };
 
+const ANNOUNCEMENT_STATUSES = new Set<AnnouncementStatus>(["draft", "published", "unpublished"]);
+
+export function isAnnouncementStatusFilter(value: string): value is AnnouncementStatusFilter {
+  return value === "all" || ANNOUNCEMENT_STATUSES.has(value as AnnouncementStatus);
+}
+
 export class AnnouncementError extends Error {
   constructor(
     readonly code: "validation" | "not_found" | "conflict",
@@ -130,7 +136,7 @@ function revisionFilter(revision: number) {
 }
 
 export async function listAnnouncements(status: AnnouncementStatusFilter = "all") {
-  if (status !== "all" && !["draft", "published", "unpublished"].includes(status)) {
+  if (!isAnnouncementStatusFilter(status)) {
     throw new AnnouncementError("validation", "Invalid announcement status filter", ["status"]);
   }
   await connectDatabase();

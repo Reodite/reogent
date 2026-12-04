@@ -126,4 +126,16 @@ describe("listAnnouncements", () => {
     expect(mocks.connectDatabase).not.toHaveBeenCalled();
     expect(mocks.find).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["all", true],
+    ["draft", true],
+    ["published", true],
+    ["unpublished", true],
+    ["archived", false],
+    ["", false],
+  ])("classifies announcement status filter %j", async (value, expected) => {
+    const { isAnnouncementStatusFilter } = await import("./publishing");
+    expect(isAnnouncementStatusFilter(value)).toBe(expected);
+  });
 });
