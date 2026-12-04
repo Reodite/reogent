@@ -1008,6 +1008,69 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await expect(PulseDraft.exists({ _id: draft.id })).resolves.toBeNull();
   });
 
+  it("preserves round state and votes during concurrent publication and visibility changes", async () => {
+    const userIds = [randomUUID(), randomUUID()];
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id) => ({ _id: id, username: `pulse-lifecycle-race-${id}` })),
+      { ordered: true },
+    );
+
+    for (const action of ["unpublish", "republish"] as const) {
+      const existingDraft = await createPulseDraft({ title: `Existing ${action}`, questions: [`Existing ${action}`] });
+      pulseDraftIds.push(existingDraft.id);
+      const existing = await publishPulseDraft(existingDraft.id, existingDraft.revision);
+      pulseRoundIds.push(existing.roundId);
+      const question = await PulseQuestion.findOne({ roundId: existing.roundId }).lean();
+      if (!question) throw new Error("Existing Pulse question was not created");
+      pulseQuestionIds.push(question._id);
+      await expect(castVote(userIds[0], question._id, true)).resolves.toMatchObject({ agree: true });
+
+      let transitionRevision = 0;
+      if (action === "republish") {
+        const unpublished = await transitionPulseRound(existing.roundId, transitionRevision, "unpublish");
+        transitionRevision = unpublished.revision;
+      }
+      const nextDraft = await createPulseDraft({ title: `Concurrent ${action}`, questions: [`Concurrent ${action}`] });
+      pulseDraftIds.push(nextDraft.id);
+      const race = await Promise.allSettled([
+        publishPulseDraft(nextDraft.id, nextDraft.revision),
+        transitionPulseRound(existing.roundId, transitionRevision, action),
+      ]);
+      const [publishResult, transitionResult] = race;
+      expect(publishResult?.status).toBe("fulfilled");
+      if (publishResult?.status !== "fulfilled") {
+        throw new Error("Concurrent draft publication did not produce a round");
+      }
+      pulseRoundIds.push(publishResult.value.roundId);
+
+      const current = await PulseRound.findById(existing.roundId).lean();
+      expect(current?.status).toBe(action === "unpublish" ? "unpublished" : "active");
+      expect(current?.revision).toBe(transitionRevision + 1);
+      if (transitionResult?.status === "rejected") {
+        expect(transitionResult.reason).toMatchObject({ code: "conflict" });
+      } else {
+        expect(transitionResult?.value).toMatchObject({
+          id: existing.roundId,
+          status: action === "unpublish" ? "unpublished" : "active",
+          revision: transitionRevision + 1,
+        });
+      }
+      if (current?.status === "unpublished") {
+        await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
+        await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(1);
+      } else {
+        await expect(castVote(userIds[1], question._id, false)).resolves.toMatchObject({
+          agree: false,
+          agreeCount: 1,
+          disagreeCount: 1,
+        });
+        await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(2);
+      }
+    }
+    await expect(PulseRound.countDocuments({ status: "active" })).resolves.toBeGreaterThanOrEqual(1);
+  });
+
   it("rolls back the draft, round, and counters when a publication insert fails", async () => {
     const draft = await createPulseDraft({ title: "Rollback round", questions: ["Rollback statement"] });
     pulseDraftIds.push(draft.id);

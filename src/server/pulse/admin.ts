@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { InferSchemaType } from "mongoose";
 import { connectDatabase } from "../db";
-import { PulseDraft as PulseDraftModel, PulseQuestion, PulseRound as PulseRoundModel, PulseVote } from "../db/models";
+import {
+  Counter,
+  PulseDraft as PulseDraftModel,
+  PulseQuestion,
+  PulseRound as PulseRoundModel,
+  PulseVote,
+} from "../db/models";
 import { PulseAdminError } from "./errors";
 import { publishDraftRound } from "./store";
 import { MAX_PULSE_QUESTIONS } from "./validation";
@@ -135,26 +141,46 @@ export async function transitionPulseRound(
   action: "unpublish" | "republish",
 ) {
   await connectDatabase();
-  const now = new Date();
-  const from: PulseRoundStatus[] = action === "unpublish" ? ["active", "locked"] : ["unpublished"];
-  const set: {
-    status: PulseRoundStatus;
-    unpublishedAt: Date | null;
-    lockedAt?: Date | null;
-    revision: number;
-  } =
-    action === "unpublish"
-      ? { status: "unpublished", unpublishedAt: now, revision: expectedRevision + 1 }
-      : { status: "active", unpublishedAt: null, lockedAt: null, revision: expectedRevision + 1 };
-  const document = await PulseRoundModel.findOneAndUpdate(
-    { _id: roundId, status: { $in: from }, ...revisionFilter(expectedRevision) },
-    { $set: set },
-    { returnDocument: "after", runValidators: true },
-  ).lean();
-  if (document) return toRound(document as PulseRoundDocument);
-  if (!(await PulseRoundModel.exists({ _id: roundId })))
-    throw new PulseAdminError("not_found", "Pulse round not found");
-  throw new PulseAdminError("conflict", `Pulse round changed or cannot be ${action}d from its current state`);
+  const session = await PulseRoundModel.startSession();
+  try {
+    let updatedRound: PulseRoundDocument | null = null;
+    await session.withTransaction(async () => {
+      updatedRound = null;
+      const now = new Date();
+      const from: PulseRoundStatus[] = action === "unpublish" ? ["active", "locked"] : ["unpublished"];
+      const set: {
+        status: PulseRoundStatus;
+        unpublishedAt: Date | null;
+        lockedAt?: Date | null;
+        revision: number;
+      } =
+        action === "unpublish"
+          ? { status: "unpublished", unpublishedAt: now, revision: expectedRevision + 1 }
+          : { status: "active", unpublishedAt: null, lockedAt: null, revision: expectedRevision + 1 };
+      const counter = await Counter.findOneAndUpdate(
+        { _id: "pulse-round" },
+        [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, 1] } } }],
+        { upsert: true, returnDocument: "after", updatePipeline: true, session },
+      ).lean();
+      if (!counter) throw new Error("Could not coordinate Pulse round transition");
+      const document = await PulseRoundModel.findOneAndUpdate(
+        { _id: roundId, status: { $in: from }, ...revisionFilter(expectedRevision) },
+        { $set: set },
+        { returnDocument: "after", runValidators: true, session },
+      ).lean();
+      if (document) {
+        updatedRound = document as PulseRoundDocument;
+        return;
+      }
+      if (!(await PulseRoundModel.exists({ _id: roundId }).session(session)))
+        throw new PulseAdminError("not_found", "Pulse round not found");
+      throw new PulseAdminError("conflict", `Pulse round changed or cannot be ${action}d from its current state`);
+    });
+    if (!updatedRound) throw new Error("Could not transition Pulse round");
+    return toRound(updatedRound);
+  } finally {
+    await session.endSession();
+  }
 }
 
 export async function deletePulseRound(roundId: number, expectedRevision: number) {

@@ -224,6 +224,7 @@ describe("Pulse draft persistence", () => {
       unpublishedAt: new Date("2026-11-03T00:00:00Z"),
     };
     mocks.roundFindOneAndUpdate.mockReturnValue(lean(round));
+    mocks.roundExists.mockReturnValue({ session: async () => true });
     const { transitionPulseRound } = await import("./admin");
 
     await expect(transitionPulseRound(12, 3, "unpublish")).resolves.toMatchObject({
@@ -234,7 +235,12 @@ describe("Pulse draft persistence", () => {
     expect(mocks.roundFindOneAndUpdate).toHaveBeenCalledWith(
       { _id: 12, status: { $in: ["active", "locked"] }, revision: 3 },
       { $set: { status: "unpublished", unpublishedAt: expect.any(Date), revision: 4 } },
-      { returnDocument: "after", runValidators: true },
+      { returnDocument: "after", runValidators: true, session },
+    );
+    expect(mocks.counterFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: "pulse-round" },
+      [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, 1] } } }],
+      { upsert: true, returnDocument: "after", updatePipeline: true, session },
     );
 
     mocks.roundFindOneAndUpdate.mockReturnValueOnce(
@@ -249,7 +255,7 @@ describe("Pulse draft persistence", () => {
     expect(mocks.roundFindOneAndUpdate).toHaveBeenLastCalledWith(
       { _id: 12, status: { $in: ["unpublished"] }, revision: 4 },
       { $set: { status: "active", unpublishedAt: null, lockedAt: null, revision: 5 } },
-      { returnDocument: "after", runValidators: true },
+      { returnDocument: "after", runValidators: true, session },
     );
     expect(mocks.voteDeleteMany).not.toHaveBeenCalled();
   });
