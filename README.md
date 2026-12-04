@@ -50,23 +50,17 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
 
      This initializes a new local MongoDB volume and writes credentials to `.env`. It stops if the Compose MongoDB volume already exists; it will not replace or reset existing database data. For an existing volume, follow the recovery guidance under [Run the app in Docker](#run-the-app-in-docker).
 
-   - For external MongoDB, set `MONGODB_URI` to a scoped account URI. Use `docker-compose.external.yml` in the Compose commands below. The local Compose overlay builds its authenticated container-network URI from `MONGODB_APP_USERNAME` and `MONGODB_APP_PASSWORD`, so a host URI in `.env` does not override local container credentials.
+   - For external MongoDB, set `MONGODB_URI` to a scoped account URI and remove the `COMPOSE_PROFILES=local-mongo` line from `.env`. Compose then leaves out the local MongoDB container, and app containers connect with `MONGODB_URI` instead of the local app account.
 
 5. Start Meilisearch and, for local MongoDB, MongoDB; then validate and index the campus data:
 
    ```bash
-   docker compose --profile local-mongo -f docker-compose.yml -f docker-compose.local.yml up -d mongo meilisearch
+   docker compose up -d
    npm run validate:documents
    npm run ingest
    ```
 
-   For external MongoDB, omit `--profile local-mongo` and `docker-compose.local.yml`, and add `-f docker-compose.external.yml`:
-
-   ```bash
-   docker compose -f docker-compose.yml -f docker-compose.external.yml up -d meilisearch
-   npm run validate:documents
-   npm run ingest
-   ```
+   `COMPOSE_PROFILES` in `.env` decides what starts: with `local-mongo`, the command starts MongoDB and Meilisearch; without it, Meilisearch only.
 
 6. Start Reodite:
 
@@ -74,17 +68,13 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
    npm run dev
    ```
 
-   To run the development server in Docker instead, Compose runs `npm install` when the container starts. For local MongoDB, run:
+   To run the development server in Docker instead, run:
 
    ```bash
-   docker compose --profile local-mongo --profile dev -f docker-compose.yml -f docker-compose.local.yml up dev
+   docker compose up dev
    ```
 
-   For external MongoDB, run:
-
-   ```bash
-   docker compose --profile dev -f docker-compose.yml -f docker-compose.external.yml up dev
-   ```
+   Compose runs `npm install` when the container starts.
 
 7. Open [http://localhost:3000](http://localhost:3000). The server creates the required MongoDB indexes at startup.
 
@@ -141,7 +131,19 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 
 ## Run the app in Docker
 
-With an empty `MONGODB_URI`, Compose connects app containers to `mongo`; host-run apps use `localhost` and `MONGODB_PORT`. The app uses `MONGODB_APP_USERNAME` with `readWrite` access to `reodite`. Backups use the root account. For external MongoDB, set `MONGODB_URI` to a scoped account URI and add `-f docker-compose.external.yml`.
+With an empty `MONGODB_URI`, Compose connects app containers to `mongo`; host-run apps use `localhost` and `MONGODB_PORT`. The app uses `MONGODB_APP_USERNAME` with `readWrite` access to `reodite`. Backups use the root account.
+
+One file, `docker-compose.yml`, defines every service. Profiles select what a command starts, so you name a service or a profile instead of listing overlay files:
+
+| Task                                 | Command                 |
+| ------------------------------------ | ----------------------- |
+| Start MongoDB and Meilisearch        | `docker compose up -d`  |
+| Run the development server in Docker | `docker compose up dev` |
+| Build and start the production app   | `npm run docker:prod`   |
+| Stop every container                 | `npm run docker:down`   |
+| Dump the local database              | `npm run backup`        |
+
+`COMPOSE_PROFILES=local-mongo` in `.env` enables the local MongoDB container. Remove that line to use external MongoDB, and set `MONGODB_URI` in the same file. A `.env` without the line starts Meilisearch alone, so add it to run the local MongoDB container.
 
 If your LLM runs outside Docker, set `LLM_BASE_URL` to an address reachable from the app container. Inside the container, `localhost` refers to the container itself.
 
@@ -159,15 +161,13 @@ curl -fsS -X POST "http://localhost:${MEILISEARCH_PORT:-7700}/snapshots" \
   -H "Authorization: Bearer $MEILI_MASTER_KEY"
 ```
 
-The request returns a `taskUid`. Poll `GET /tasks/{taskUid}` with the same authorization header until the task status is `succeeded`, then verify a `.snapshot` file exists in `backups/meilisearch-snapshots`. The upgrade overlay mounts that host directory at `/snapshots` and sets `MEILI_SNAPSHOT_DIR=/snapshots`. Then update the pinned image version and explicitly start Meilisearch with the upgrade override. For the combined local stack:
+The request returns a `taskUid`. Poll `GET /tasks/{taskUid}` with the same authorization header until the task status is `succeeded`, then verify a `.snapshot` file exists in `backups/meilisearch-snapshots`. The upgrade overlay mounts that host directory at `/snapshots` and sets `MEILI_SNAPSHOT_DIR=/snapshots`. Then update the pinned image version and start Meilisearch with the upgrade overlay:
 
 ```bash
-docker compose --profile local-mongo \
-  -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.meili-upgrade.yml \
-  up -d meilisearch
+docker compose -f docker-compose.yml -f docker-compose.meili-upgrade.yml up -d meilisearch
 ```
 
-For external MongoDB, replace `docker-compose.local.yml` with `docker-compose.external.yml`. Check Meilisearch health and search behavior. The upgrade is not atomic; if it fails, follow the [Meilisearch upgrade recovery guide](https://www.meilisearch.com/docs/resources/migration/updating) using the saved snapshot. After a successful migration, restart without `docker-compose.meili-upgrade.yml` so routine startup does not keep requesting an upgrade.
+Check Meilisearch health and search behavior. The upgrade is not atomic; if it fails, follow the [Meilisearch upgrade recovery guide](https://www.meilisearch.com/docs/resources/migration/updating) using the saved snapshot. After a successful migration, restart with `docker compose up -d meilisearch` so routine startup does not keep requesting an upgrade.
 
 ## Deploying
 
@@ -181,11 +181,13 @@ Set these values in `.env` before deployment:
 | `MEILI_API_KEY`            | Read-only Meilisearch key.  | Create after Meilisearch starts. Production requires this key.                       |
 | `TRUSTED_CLIENT_IP_HEADER` | Proxy header name, if used. | Use only if the proxy overwrites it with one client IP and blocks direct app access. |
 
-1. Start MongoDB and Meilisearch. Keep the app stopped. For local Compose MongoDB, add `-f docker-compose.local.yml`. For external MongoDB, use `-f docker-compose.external.yml` and set `MONGODB_URI`.
+1. Start MongoDB and Meilisearch. Keep the app stopped.
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.production.yml --profile local-mongo up -d mongo meilisearch
+docker compose up -d
 ```
+
+`.env` decides the database: with `COMPOSE_PROFILES=local-mongo` the command starts the local MongoDB container, and with `MONGODB_URI` set and the profile line removed it starts Meilisearch only.
 
 2. Create the read-only `MEILI_API_KEY`. Run this command from a shell where `MEILI_MASTER_KEY` is set:
 
@@ -212,7 +214,7 @@ Compose binds app, MongoDB, and Meilisearch to loopback, so run the proxy on the
 5. Build and start the app:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
+npm run docker:prod
 ```
 
 ## Backups and maintenance

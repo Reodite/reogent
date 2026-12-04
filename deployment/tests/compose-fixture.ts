@@ -8,7 +8,7 @@ const projectDirectory = resolve(import.meta.dirname, "../..");
 export function withComposeEnvironment<T>(
   environment: NodeJS.ProcessEnv,
   files: string[],
-  run: (compose: (args: string[]) => string) => T,
+  run: (compose: (args: string[], overrides?: Partial<NodeJS.ProcessEnv>) => string) => T,
 ): T {
   const temporaryDirectory = mkdtempSync(resolve(tmpdir(), "reodite-compose-test-"));
   const envFile = resolve(temporaryDirectory, "empty.env");
@@ -40,18 +40,3 @@ export const composeAvailable = (() => {
     return false;
   }
 })();
-
-export const externalMongoEnvironment: NodeJS.ProcessEnv = {
-  PATH: process.env.PATH,
-  HOME: process.env.HOME,
-  NODE_ENV: "test",
-  MONGODB_URI: "mongodb+srv://app:secret@cluster.example/reodite",
-  MEILI_MASTER_KEY: "compose-test-master-key",
-};
-
-export const composeOnlyEnvironment: NodeJS.ProcessEnv = {
-  PATH: process.env.PATH,
-  HOME: process.env.HOME,
-  NODE_ENV: "test",
-  MEILI_MASTER_KEY: "compose-test-master-key",
-};

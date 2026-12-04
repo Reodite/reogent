@@ -1,5 +1,6 @@
 services:
   app:
+    profiles: ["app"]
     build: .
     restart: unless-stopped
     # Loopback only: serve the app through an HTTPS reverse proxy on this host.
@@ -9,12 +10,15 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+        # Local MongoDB is optional: external deployments set MONGODB_URI instead.
+        required: false
       meilisearch:
         condition: service_healthy
     volumes:
       - ./ubc-unified-data/data:/data:ro
     environment:
-      - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
+      # MONGODB_URI wins when set; otherwise the local container answers as the app account.
+      - MONGODB_URI=${MONGODB_URI:-mongodb://${MONGODB_APP_USERNAME:-reodite_app}:${MONGODB_APP_PASSWORD:-}@mongo:27017/reodite?authSource=reodite&replicaSet=rs0}
       - MONGODB_APP_USERNAME=${MONGODB_APP_USERNAME:-reodite_app}
       - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:-}
       - MONGO_ROOT_USERNAME=
@@ -42,6 +46,7 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+        required: false
       meilisearch:
         condition: service_healthy
     volumes:
@@ -49,7 +54,7 @@ services:
       - /app/node_modules
       - ./ubc-unified-data/data:/data:ro
     environment:
-      - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/reodite?replicaSet=rs0}
+      - MONGODB_URI=${MONGODB_URI:-mongodb://${MONGODB_APP_USERNAME:-reodite_app}:${MONGODB_APP_PASSWORD:-}@mongo:27017/reodite?authSource=reodite&replicaSet=rs0}
       - MONGODB_APP_USERNAME=${MONGODB_APP_USERNAME:-reodite_app}
       - MONGODB_APP_PASSWORD=${MONGODB_APP_PASSWORD:-}
       - MONGO_ROOT_USERNAME=
@@ -72,6 +77,7 @@ services:
     command: sh -c 'mongodump --uri="mongodb://$${MONGO_ROOT_USERNAME}:$${MONGO_ROOT_PASSWORD}@mongo:27017/reodite?authSource=admin&replicaSet=rs0" --archive="/backups/reodite-$$(date -u +%Y%m%dT%H%M%SZ).archive" --gzip'
 
   mongo:
+    profiles: ["local-mongo"]
     image: mongo:8
     restart: unless-stopped
     ports:
@@ -80,11 +86,14 @@ services:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-}
       MONGO_INITDB_DATABASE: reodite
+      MONGODB_APP_USERNAME: ${MONGODB_APP_USERNAME:-reodite_app}
+      MONGODB_APP_PASSWORD: ${MONGODB_APP_PASSWORD:-}
     entrypoint: ["/bin/bash", "/usr/local/bin/mongo-entrypoint-with-keyfile"]
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--auth", "--keyFile", "/data/db/.keyfile"]
     volumes:
       - mongodata:/data/db
       - ./scripts/mongo-entrypoint.sh:/usr/local/bin/mongo-entrypoint-with-keyfile:ro
+      - ./scripts/mongo-create-app-user.js:/docker-entrypoint-initdb.d/20-create-app-user.js:ro
     healthcheck:
       test:
         - CMD-SHELL
