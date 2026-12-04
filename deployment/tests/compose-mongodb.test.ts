@@ -15,6 +15,28 @@ delete localMongoEnvironment.MONGODB_PORT;
 delete localMongoEnvironment.MEILISEARCH_PORT;
 
 describe.skipIf(!composeAvailable)("MongoDB Compose modes", () => {
+  it("uses authenticated credentials for local app and dev containers", () => {
+    withComposeEnvironment(
+      {
+        ...localMongoEnvironment,
+        MONGODB_APP_USERNAME: "compose_app",
+        MONGODB_APP_PASSWORD: "compose-app-password",
+        MONGODB_URI: "mongodb://ignored-with-local-auth@localhost:27017/reodite",
+      },
+      ["docker-compose.yml", "docker-compose.local.yml"],
+      (compose) => {
+        const services = JSON.parse(
+          compose(["--profile", "local-mongo", "--profile", "dev", "config", "--format", "json"]),
+        ).services;
+        const expectedUri =
+          "mongodb://compose_app:compose-app-password@mongo:27017/reodite?authSource=reodite&replicaSet=rs0";
+
+        expect(services.app.environment.MONGODB_URI).toBe(expectedUri);
+        expect(services.dev.environment.MONGODB_URI).toBe(expectedUri);
+      },
+    );
+  });
+
   it("resolves default and overridden local host ports", () => {
     withComposeEnvironment(localMongoEnvironment, ["docker-compose.yml"], (compose) => {
       const defaults = JSON.parse(compose(["config", "--format", "json"])).services;

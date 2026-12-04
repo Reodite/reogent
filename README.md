@@ -50,7 +50,7 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
 
      This initializes a new local MongoDB volume and writes credentials to `.env`. It stops if the Compose MongoDB volume already exists; it will not replace or reset existing database data. For an existing volume, follow the recovery guidance under [Run the app in Docker](#run-the-app-in-docker).
 
-   - For external MongoDB, set `MONGODB_URI` to a scoped account URI. Use `docker-compose.external.yml` in the Compose commands below.
+   - For external MongoDB, set `MONGODB_URI` to a scoped account URI. Use `docker-compose.external.yml` in the Compose commands below. The local Compose overlay builds its authenticated container-network URI from `MONGODB_APP_USERNAME` and `MONGODB_APP_PASSWORD`, so a host URI in `.env` does not override local container credentials.
 
 5. Start Meilisearch and, for local MongoDB, MongoDB; then validate and index the campus data:
 
