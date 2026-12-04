@@ -24,21 +24,11 @@ type PulseDraftListProps = {
   pending: boolean;
   onCreate: () => void;
   onEdit: (draft: PulseDraft) => void;
-  onReview: (draft: PulseDraft) => void;
   onDelete: (draft: PulseDraft) => void;
 };
 
 /** Lists shared Pulse drafts and published draft records. */
-export function PulseDraftList({
-  drafts,
-  loading,
-  error,
-  pending,
-  onCreate,
-  onEdit,
-  onReview,
-  onDelete,
-}: PulseDraftListProps) {
+export function PulseDraftList({ drafts, loading, error, pending, onCreate, onEdit, onDelete }: PulseDraftListProps) {
   return (
     <section aria-labelledby="pulse-drafts-heading" className="flex min-w-0 flex-col gap-4">
       <header className="flex flex-col gap-1">
@@ -66,28 +56,9 @@ export function PulseDraftList({
               key={draft.id}
               className="neu-panel bg-surface flex min-w-0 flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center"
             >
-              <div className="min-w-0 flex-1">
-                {draft.status === "draft" ? (
-                  <button
-                    type="button"
-                    onClick={() => onEdit(draft)}
-                    disabled={pending}
-                    aria-label={`Edit draft ${draft.title || draft.id}`}
-                    className="focus-visible:ring-primary/40 enabled:hover:bg-surface-container-low enabled:active:bg-surface-container w-full rounded-lg p-1 text-left focus-visible:ring-2 focus-visible:ring-offset-2"
-                  >
-                    <span className="text-on-surface block text-sm font-medium break-words">
-                      {draft.title || "Untitled draft"}
-                    </span>
-                    <span className="text-muted mt-1 block text-xs break-words">{metaLine(draft)}</span>
-                  </button>
-                ) : (
-                  <div className="p-1">
-                    <span className="text-on-surface block text-sm font-medium break-words">
-                      {draft.title || "Untitled draft"}
-                    </span>
-                    <span className="text-muted mt-1 block text-xs break-words">{metaLine(draft)}</span>
-                  </div>
-                )}
+              <div className="min-w-0 flex-1 p-1">
+                <p className="text-on-surface text-sm font-medium break-words">{draft.title || "Untitled draft"}</p>
+                <p className="text-muted mt-1 text-xs break-words">{metaLine(draft)}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
                 <InfoChip>{STATUS_LABEL[draft.status]}</InfoChip>
@@ -96,11 +67,11 @@ export function PulseDraftList({
                     <Button
                       size="compact"
                       variant="primary"
-                      aria-label={`Review and publish ${draft.title || draft.id}`}
-                      onClick={() => onReview(draft)}
+                      aria-label={`Edit draft ${draft.title || draft.id}`}
+                      onClick={() => onEdit(draft)}
                       disabled={pending}
                     >
-                      Review &amp; publish
+                      Edit
                     </Button>
                     <Button
                       size="compact"

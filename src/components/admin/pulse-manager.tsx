@@ -530,7 +530,6 @@ export function PulseManager() {
             pending={pending}
             onCreate={openNew}
             onEdit={openDraft}
-            onReview={(draft) => void openReview(draft)}
             onDelete={(draft) => requestConfirmation({ kind: "delete-draft", draft })}
           />
           <PulseRoundList

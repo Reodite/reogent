@@ -283,7 +283,11 @@ describe("PulseManager", () => {
     serverDrafts = [draft({ revision: 2 })];
     serverRounds = [round({ id: 4, title: "Existing active round" })];
     render(<PulseManager />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit draft Candidate round" }));
+    const editAction = await screen.findByRole("button", { name: "Edit draft Candidate round" });
+    const draftRow = editAction.closest("li");
+    expect(draftRow?.querySelectorAll("button[aria-label='Edit draft Candidate round']")).toHaveLength(1);
+    expect(draftRow?.querySelector("button[aria-label='Delete draft Candidate round']")).toBeTruthy();
+    fireEvent.click(editAction);
     fireEvent.change(screen.getByLabelText("Question 1"), { target: { value: "Local question" } });
     serverDrafts[0] = draft({ revision: 3, questions: ["Server question"] });
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
@@ -328,13 +332,15 @@ describe("PulseManager", () => {
     serverDrafts = [draft()];
     publishFailureOnce = true;
     render(<PulseManager />);
-    fireEvent.click(await screen.findByRole("button", { name: "Review and publish Candidate round" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit draft Candidate round" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review & publish" }));
     const reviewDialog = await screen.findByRole("dialog", { name: "Review Pulse round" });
     fireEvent.click(within(reviewDialog).getByRole("button", { name: "Confirm publication" }));
     expect(await within(reviewDialog).findByRole("alert")).toBeTruthy();
     expect(serverDrafts[0]).toMatchObject({ status: "draft", revision: 0 });
     expect(serverRounds).toHaveLength(0);
     fireEvent.click(within(reviewDialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to Pulse" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Delete draft Candidate round" }));
     const deleteDialog = await screen.findByRole("dialog", { name: "Delete shared draft?" });
