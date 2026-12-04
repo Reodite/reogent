@@ -40,18 +40,30 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
 
    The sample file is [`.env.example`](.env.example). For more details, see the [configuration reference](#configuration-reference).
 
-4. If you want to use MongoDB locally, run:
+4. Choose a MongoDB setup:
+
+   - For a new local MongoDB volume, run:
+
+     ```bash
+     npm run setup:mongo
+     ```
+
+     This initializes a new local MongoDB volume and writes credentials to `.env`. It stops if the Compose MongoDB volume already exists; it will not replace or reset existing database data. For an existing volume, follow the recovery guidance under [Run the app in Docker](#run-the-app-in-docker).
+
+   - For external MongoDB, set `MONGODB_URI` to a scoped account URI. Use `docker-compose.external.yml` in the Compose commands below.
+
+5. Start Meilisearch and, for local MongoDB, MongoDB; then validate and index the campus data:
 
    ```bash
-   npm run setup:mongo
+   docker compose --profile local-mongo -f docker-compose.yml -f docker-compose.local.yml up -d mongo meilisearch
+   npm run validate:documents
+   npm run ingest
    ```
 
-   For external MongoDB, set `MONGODB_URI` to a scoped account URI and add `docker-compose.external.yml` to Compose.
-
-5. Start Meilisearch, then validate and index the campus data:
+   For external MongoDB, omit `--profile local-mongo` and `docker-compose.local.yml`, and add `-f docker-compose.external.yml`:
 
    ```bash
-   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d meilisearch
+   docker compose -f docker-compose.yml -f docker-compose.external.yml up -d meilisearch
    npm run validate:documents
    npm run ingest
    ```
@@ -60,6 +72,18 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
 
    ```bash
    npm run dev
+   ```
+
+   To run the development server in Docker instead, Compose runs `npm install` when the container starts. For local MongoDB, run:
+
+   ```bash
+   docker compose --profile local-mongo --profile dev -f docker-compose.yml -f docker-compose.local.yml up dev
+   ```
+
+   For external MongoDB, run:
+
+   ```bash
+   docker compose --profile dev -f docker-compose.yml -f docker-compose.external.yml up dev
    ```
 
 7. Open [http://localhost:3000](http://localhost:3000). The server creates the required MongoDB indexes at startup.
@@ -124,6 +148,10 @@ If your LLM runs outside Docker, set `LLM_BASE_URL` to an address reachable from
 The app is available at [http://localhost:3000](http://localhost:3000) after startup.
 
 MongoDB creates the root account when it first initializes an empty `mongodata` volume. Existing unauthenticated volumes need a root user created with `mongosh` before you enable auth. Don’t delete the volume; that erases the database.
+
+If an existing MongoDB volume is unhealthy because its root account is missing or its credentials differ from `.env`, stop and recover that volume using the credentials and database state already in it. `npm run setup:mongo` intentionally refuses to initialize an existing volume. Do not remove the volume to make setup proceed.
+
+Meilisearch stores its database in `msdata`. If a newer `getmeili/meilisearch:v1` image rejects an older database version, back up the existing data before migrating. Meilisearch supports the explicit `MEILI_UPGRADE_DB=true` setting for its database upgrade; set it for the migration startup, verify the service, then remove the setting. Do not enable it automatically for an existing database.
 
 ## Deploying
 
