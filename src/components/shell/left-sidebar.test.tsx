@@ -16,9 +16,15 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 vi.mock("@/src/components/providers", () => ({
   useApi: () => ({ listSessionPage: async () => ({ sessions: [], next_cursor: null }) }),
 }));
-const auth = vi.hoisted(() => ({ isGuest: false }));
+const auth = vi.hoisted(() => ({ isGuest: false, userId: "user-1", getUserId: vi.fn(async () => "user-1") }));
+const roleResponse = vi.hoisted(() => ({ value: false }));
 vi.mock("@/src/components/auth/app-auth", () => ({
-  useAppAuth: () => ({ status: "signedIn", isGuest: auth.isGuest }),
+  useAppAuth: () => ({
+    status: "signedIn",
+    isGuest: auth.isGuest,
+    user: { userId: auth.userId },
+    getUserId: auth.getUserId,
+  }),
 }));
 const pathname = vi.hoisted(() => ({ value: "/app" }));
 const routerPush = vi.hoisted(() => vi.fn());
@@ -73,10 +79,20 @@ beforeAll(() => {
   });
 });
 
+beforeAll(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({ isAdmin: roleResponse.value }), { status: 200 })),
+  );
+});
+
 afterEach(() => {
   pathname.value = "/app";
   window.history.replaceState(null, "", "/");
   auth.isGuest = false;
+  auth.userId = "user-1";
+  auth.getUserId.mockReset().mockResolvedValue("user-1");
+  roleResponse.value = false;
   mem.clear();
   routerPush.mockReset();
   vi.clearAllMocks();
@@ -454,5 +470,89 @@ describe("Mode navigation and sidebar", () => {
 
     expect(getByRole("button", { name: "Schedule" }).getAttribute("aria-current")).toBe("page");
     expect(getByRole("button", { name: "Pulse" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("shows the admin entry only after the current-role endpoint grants access", async () => {
+    roleResponse.value = true;
+    pathname.value = "/app/pulse";
+    const onClose = vi.fn();
+    const view = render(
+      <ChatShellProvider initialMode="unity">
+        <LeftSidebar onClose={onClose} />
+      </ChatShellProvider>,
+    );
+
+    expect(view.queryByRole("button", { name: "Admin console" })).toBeNull();
+    const adminEntry = await view.findByRole("button", { name: "Admin console" });
+    expect(fetch).toHaveBeenCalledWith("/api/auth/admin-access", {
+      headers: { "X-Reodite-User": "user-1" },
+      cache: "no-store",
+    });
+    fireEvent.click(adminEntry);
+    expect(routerPush).toHaveBeenCalledWith("/admin");
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the admin entry hidden when the role request fails", async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+    pathname.value = "/app/pulse";
+    const view = render(
+      <ChatShellProvider initialMode="unity">
+        <LeftSidebar />
+      </ChatShellProvider>,
+    );
+
+    await act(async () => {});
+    expect(view.queryByRole("button", { name: "Admin console" })).toBeNull();
+  });
+
+  it("hides a previously visible admin entry when a fresh role check fails", async () => {
+    roleResponse.value = true;
+    pathname.value = "/app/pulse";
+    const view = render(
+      <ChatShellProvider initialMode="unity">
+        <LeftSidebar />
+      </ChatShellProvider>,
+    );
+    await view.findByRole("button", { name: "Admin console" });
+
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+    auth.getUserId = vi.fn(async () => "user-1");
+    view.rerender(
+      <ChatShellProvider initialMode="unity">
+        <LeftSidebar />
+      </ChatShellProvider>,
+    );
+
+    await act(async () => {});
+    expect(view.queryByRole("button", { name: "Admin console" })).toBeNull();
+  });
+
+  it("ignores a role response after the signed-in identity changes", async () => {
+    let resolveRole: ((response: Response) => void) | undefined;
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRole = resolve;
+        }),
+    );
+    pathname.value = "/app/pulse";
+    const view = render(
+      <ChatShellProvider initialMode="unity">
+        <LeftSidebar />
+      </ChatShellProvider>,
+    );
+
+    auth.userId = "user-2";
+    auth.getUserId.mockResolvedValue("user-2");
+    view.rerender(
+      <ChatShellProvider initialMode="unity">
+        <LeftSidebar />
+      </ChatShellProvider>,
+    );
+    resolveRole?.(new Response(JSON.stringify({ isAdmin: true }), { status: 200 }));
+    await act(async () => {});
+
+    expect(view.queryByRole("button", { name: "Admin console" })).toBeNull();
   });
 });

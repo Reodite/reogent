@@ -1,11 +1,27 @@
 import { createHash } from "node:crypto";
 import { decodeJwt, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hasAdminRole, readCookie, requireDeletionUser, requireUser, sessionCookie, signToken } from "./auth";
+import {
+  hasAdminRole,
+  readCookie,
+  requireDeletionUser,
+  requirePageUser,
+  requireUser,
+  sessionCookie,
+  signToken,
+} from "./auth";
 
-const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), userExists: vi.fn(), userFindOne: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  connectDatabase: vi.fn(),
+  userExists: vi.fn(),
+  userFindOne: vi.fn(),
+  cookieValue: undefined as string | undefined,
+}));
 vi.mock("./db", () => ({ connectDatabase: mocks.connectDatabase }));
 vi.mock("./db/models", () => ({ User: { exists: mocks.userExists, findOne: mocks.userFindOne } }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => (mocks.cookieValue ? { value: mocks.cookieValue } : undefined) }),
+}));
 
 const secret = "fixture-signing-secret-with-more-than-32-bytes";
 const key = new TextEncoder().encode(secret);
@@ -20,6 +36,7 @@ beforeEach(() => {
   mocks.userFindOne.mockReset().mockReturnValue({
     select: () => ({ lean: async () => ({ role: 0 }) }),
   });
+  mocks.cookieValue = undefined;
   vi.stubEnv("JWT_SECRET", secret);
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("AUTH_ENABLED", "false");
@@ -82,6 +99,30 @@ describe("JWT admission", () => {
     expect((await requireUser(req(token))).status).toBe(401);
     expect((await requireUser(req(token))).status).toBe(401);
     expect(mocks.userExists).toHaveBeenCalledWith({ _id: "user-1", deletionPending: { $ne: true } });
+  });
+
+  it("verifies page sessions from the request cookie before checking account availability", async () => {
+    expect(await requirePageUser()).toBeNull();
+    expect(mocks.userExists).not.toHaveBeenCalled();
+
+    mocks.cookieValue = "invalid";
+    expect(await requirePageUser()).toBeNull();
+    expect(mocks.userExists).not.toHaveBeenCalled();
+
+    mocks.cookieValue = await signToken("user-1", "alice");
+    await expect(requirePageUser()).resolves.toEqual({ sub: "user-1", username: "alice" });
+    expect(mocks.userExists).toHaveBeenCalledWith({ _id: "user-1", deletionPending: { $ne: true } });
+  });
+
+  it("rejects deleted page sessions and keeps the auth-bypass user non-admin", async () => {
+    mocks.cookieValue = await signToken("user-1", "alice");
+    mocks.userExists.mockResolvedValueOnce(null);
+    await expect(requirePageUser()).resolves.toBeNull();
+
+    vi.stubEnv("AUTH_ENABLED", "false");
+    vi.stubEnv("NODE_ENV", "development");
+    await expect(requirePageUser()).resolves.toEqual({ sub: "default", username: "local" });
+    await expect(hasAdminRole("default")).resolves.toBe(false);
   });
 
   it("returns a digest and expiry for the verified deletion token only", async () => {
