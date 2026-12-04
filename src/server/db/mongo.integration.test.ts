@@ -6,6 +6,8 @@ import { consumeDailyChatMessage, deleteAccount, getAccount, hasAccountDeletionR
 import { getAnnouncement, getAnnouncements } from "../announcements";
 import {
   createAnnouncement,
+  deleteAnnouncement,
+  listAnnouncements,
   publishAnnouncement,
   unpublishAnnouncement,
   updateAnnouncement,
@@ -181,25 +183,107 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
         content: "## Details",
       }),
     );
-    expect(draft).toMatchObject({ status: "draft", publishedAt: null });
+    expect(draft).toMatchObject({ status: "draft", revision: 0, publishedAt: null });
 
-    const updated = await updateAnnouncement(slug, validateAnnouncementPatch({ summary: "Updated summary" }));
-    expect(updated).toMatchObject({ summary: "Updated summary", title: "Integration announcement", status: "draft" });
+    const updated = await updateAnnouncement(
+      slug,
+      draft.revision,
+      validateAnnouncementPatch({ summary: "Updated summary" }),
+    );
+    expect(updated).toMatchObject({
+      summary: "Updated summary",
+      title: "Integration announcement",
+      status: "draft",
+      revision: 1,
+    });
     expect(updated.updatedAt.getTime()).toBeGreaterThanOrEqual(draft.updatedAt.getTime());
     await expect(AnnouncementRecord.findOne({ slug }).lean()).resolves.toMatchObject({ content: "## Details" });
 
-    const published = await publishAnnouncement(slug);
-    expect(published).toMatchObject({ status: "published" });
+    const published = await publishAnnouncement(slug, updated.revision);
+    expect(published).toMatchObject({ status: "published", revision: 2 });
     expect(published.publishedAt).toBeInstanceOf(Date);
-    await expect(publishAnnouncement(slug)).rejects.toMatchObject({ code: "conflict" });
+    await expect(publishAnnouncement(slug, updated.revision)).rejects.toMatchObject({ code: "conflict" });
 
-    const unpublished = await unpublishAnnouncement(slug);
-    expect(unpublished).toMatchObject({ status: "unpublished", publishedAt: published.publishedAt });
-    await expect(unpublishAnnouncement(slug)).rejects.toMatchObject({ code: "conflict" });
+    const unpublished = await unpublishAnnouncement(slug, published.revision);
+    expect(unpublished).toMatchObject({ status: "unpublished", revision: 3, publishedAt: published.publishedAt });
+    await expect(unpublishAnnouncement(slug, published.revision)).rejects.toMatchObject({ code: "conflict" });
 
-    const republished = await publishAnnouncement(slug);
-    expect(republished.status).toBe("published");
+    const republished = await publishAnnouncement(slug, unpublished.revision);
+    expect(republished).toMatchObject({ status: "published", revision: 4 });
     expect(republished.publishedAt).toBeInstanceOf(Date);
+  });
+
+  it("lists announcements by status and exposes the admin revision projection", async () => {
+    const slug = `${announcementSlugPrefix}admin-list`;
+    await createAnnouncement(
+      validateAnnouncementCreate({
+        slug,
+        title: "Admin list item",
+        date: "2026-10-13",
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      }),
+    );
+    const all = await listAnnouncements();
+    const draft = all.find((item) => item.slug === slug);
+    expect(draft).toMatchObject({ slug, status: "draft", revision: 0, content: "Body" });
+    expect((await listAnnouncements("draft")).some((item) => item.slug === slug)).toBe(true);
+    expect((await listAnnouncements("published")).some((item) => item.slug === slug)).toBe(false);
+  });
+
+  it("uses missing legacy revisions as zero and rejects stale concurrent edits", async () => {
+    const slug = `${announcementSlugPrefix}legacy-revision`;
+    const draft = await createAnnouncement(
+      validateAnnouncementCreate({
+        slug,
+        title: "Legacy revision item",
+        date: "2026-10-13",
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      }),
+    );
+    await AnnouncementRecord.updateOne({ slug }, { $unset: { revision: 1 } });
+    const saves = await Promise.allSettled([
+      updateAnnouncement(slug, 0, validateAnnouncementPatch({ summary: "First update" })),
+      updateAnnouncement(slug, 0, validateAnnouncementPatch({ summary: "Second update" })),
+    ]);
+    expect(saves.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(saves.filter((result) => result.status === "rejected")).toHaveLength(1);
+    const current = await AnnouncementRecord.findOne({ slug }).lean();
+    expect(current?.revision).toBe(1);
+    expect(current?.summary).toMatch(/First update|Second update/);
+    await expect(updateAnnouncement(slug, 0, validateAnnouncementPatch({ summary: "Stale" }))).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(draft.revision).toBe(0);
+  });
+
+  it("deletes draft and unpublished announcements only at the current revision", async () => {
+    const draftSlug = `${announcementSlugPrefix}delete-draft`;
+    const unpublishedSlug = `${announcementSlugPrefix}delete-unpublished`;
+    const makeInput = (slug: string) =>
+      validateAnnouncementCreate({
+        slug,
+        title: slug,
+        date: "2026-10-13",
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      });
+    const draft = await createAnnouncement(makeInput(draftSlug));
+    await expect(deleteAnnouncement(draftSlug, 1)).rejects.toMatchObject({ code: "conflict" });
+    await expect(deleteAnnouncement(draftSlug, draft.revision)).resolves.toMatchObject({ slug: draftSlug });
+
+    const unpublishedDraft = await createAnnouncement(makeInput(unpublishedSlug));
+    const published = await publishAnnouncement(unpublishedSlug, unpublishedDraft.revision);
+    await expect(deleteAnnouncement(unpublishedSlug, published.revision)).rejects.toMatchObject({ code: "conflict" });
+    const unpublished = await unpublishAnnouncement(unpublishedSlug, published.revision);
+    await expect(deleteAnnouncement(unpublishedSlug, unpublished.revision)).resolves.toMatchObject({
+      slug: unpublishedSlug,
+      status: "unpublished",
+    });
   });
 
   it("rejects duplicate announcement slugs without replacing records", async () => {
@@ -242,8 +326,8 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await createAnnouncement(makeInput(firstSlug, "2026-10-13"));
     await createAnnouncement(makeInput(secondSlug, "2026-10-13"));
     await createAnnouncement(makeInput(draftSlug, "2026-10-14"));
-    await publishAnnouncement(firstSlug);
-    await publishAnnouncement(secondSlug);
+    await publishAnnouncement(firstSlug, 0);
+    const secondPublished = await publishAnnouncement(secondSlug, 0);
 
     const list = await getAnnouncements();
     expect(list.filter(({ slug }) => [firstSlug, secondSlug].includes(slug)).map(({ slug }) => slug)).toEqual([
@@ -260,7 +344,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     });
     expect(await getAnnouncement(draftSlug)).toBeUndefined();
 
-    await unpublishAnnouncement(secondSlug);
+    await unpublishAnnouncement(secondSlug, secondPublished.revision);
     expect((await getAnnouncements()).some(({ slug }) => slug === secondSlug)).toBe(false);
     expect(await getAnnouncement(secondSlug)).toBeUndefined();
   });

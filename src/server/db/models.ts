@@ -156,6 +156,7 @@ const announcementSchema = new Schema(
     author: { type: String, required: true },
     content: { type: String, required: true },
     status: { type: String, required: true, enum: ["draft", "published", "unpublished"], default: "draft" },
+    revision: { type: Number, required: true, default: 0, min: 0 },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now },
     publishedAt: { type: Date, default: null },
