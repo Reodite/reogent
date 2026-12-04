@@ -10,6 +10,7 @@ import {
   writeAnnouncementRecoveryCopy,
   type AnnouncementRecoveryFields,
 } from "@/src/lib/announcement-recovery";
+import { readApiError } from "@/src/lib/api-error";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AdminPageHeader } from "./admin-chrome";
 import { AdminPageFrame } from "./admin-page-frame";
@@ -24,17 +25,6 @@ import {
   type EditorTarget,
   type StatusFilter,
 } from "./announcement-types";
-
-type ApiError = { error?: string; fields?: string[] };
-
-async function readApiError(response: Response): Promise<ApiError> {
-  try {
-    const value: unknown = await response.json();
-    return value !== null && typeof value === "object" ? (value as ApiError) : {};
-  } catch {
-    return {};
-  }
-}
 
 export function AnnouncementsManager() {
   const { user, getUserId, refresh: refreshAuth } = useAppAuth();

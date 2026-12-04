@@ -3,6 +3,7 @@
 import { useAppAuth } from "@/src/components/auth/app-auth";
 import { Button } from "@/src/components/ui/button";
 import { RetryAlert, StatusLine } from "@/src/components/ui/feedback";
+import { readApiError } from "@/src/lib/api-error";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AdminPageHeader } from "./admin-chrome";
 import { AdminPageFrame } from "./admin-page-frame";
@@ -18,7 +19,6 @@ import {
   type PulseRoundRecord,
 } from "./pulse-types";
 
-type ApiError = { error?: string; fields?: string[] };
 type EditorState = { draft: PulseDraft | null; isNew: boolean };
 type Confirmation =
   | { kind: "delete-draft"; draft: PulseDraft }
@@ -26,15 +26,6 @@ type Confirmation =
   | { kind: "leave-editor" };
 
 const EMPTY_FIELDS: PulseFields = { title: "", questions: [""] };
-
-async function readApiError(response: Response): Promise<ApiError> {
-  try {
-    const value: unknown = await response.json();
-    return value !== null && typeof value === "object" ? (value as ApiError) : {};
-  } catch {
-    return {};
-  }
-}
 
 function cloneFields(fields: PulseFields): PulseFields {
   return { title: fields.title, questions: [...fields.questions] };
