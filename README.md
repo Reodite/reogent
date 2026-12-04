@@ -16,7 +16,11 @@ Reodite can answer both parts in one conversation. Some answers include a map or
 
 ## Run Reodite on your computer
 
-Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports OpenAI-compatible services, Anthropic, and Google.
+Requirements:
+
+- Node.js 24 or newer
+- Docker
+- An LLM API key from OpenAI, Anthropic, Google, or an OpenAI-compatible provider
 
 1. Clone the repository:
 
@@ -25,42 +29,36 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
    cd reogent
    ```
 
-2. Install dependencies and fetch the campus data:
+2. Install dependencies and fetch campus data:
 
    ```bash
    npm install
    git submodule update --init
    ```
 
-3. Create `.env` from the sample:
+3. Create `.env` and configure your LLM provider:
 
    ```bash
    cp .env.example .env
    ```
 
-   The sample file is [`.env.example`](.env.example). For more details, see the [configuration reference](#configuration-reference).
+   Set `LLM_API_TYPE` and `LLM_API_KEY`. For local development without OAuth, set `AUTH_ENABLED=false`. See the [configuration reference](#configuration-reference) for other settings.
 
-4. Choose a MongoDB setup:
-
-   - For a new local MongoDB volume, run:
-
-     ```bash
-     npm run setup:mongo
-     ```
-
-     This initializes a new local MongoDB volume and writes credentials to `.env`. It stops if the Compose MongoDB volume already exists; it will not replace or reset existing database data. For an existing volume, follow the recovery guidance under [Run the app in Docker](#run-the-app-in-docker).
-
-   - For external MongoDB, set `MONGODB_URI` to a scoped account URI and remove the `COMPOSE_PROFILES=local-mongo` line from `.env`. Compose then leaves out the local MongoDB container, and app containers connect with `MONGODB_URI` instead of the local app account.
-
-5. Start Meilisearch and, for local MongoDB, MongoDB; then validate and index the campus data:
+4. Set up a new local MongoDB volume and start the local services:
 
    ```bash
+   npm run setup:mongo
    docker compose up -d
+   ```
+
+   `setup:mongo` writes MongoDB credentials to `.env` and stops if the Compose volume already exists. To use external MongoDB instead, set `MONGODB_URI` to a scoped account URI and remove `COMPOSE_PROFILES=local-mongo` from `.env`. See [Run the app in Docker](#run-the-app-in-docker) for existing-volume recovery.
+
+5. Validate and index the campus data:
+
+   ```bash
    npm run validate:documents
    npm run ingest
    ```
-
-   `COMPOSE_PROFILES` in `.env` decides what starts: with `local-mongo`, the command starts MongoDB and Meilisearch; without it, Meilisearch only.
 
 6. Start Reodite:
 
@@ -68,15 +66,7 @@ Requirements: Node.js 24 or newer, Docker, and an LLM provider. Reodite supports
    npm run dev
    ```
 
-   To run the development server in Docker instead, run:
-
-   ```bash
-   docker compose up dev
-   ```
-
-   Compose runs `npm install` when the container starts.
-
-7. Open [http://localhost:3000](http://localhost:3000). The server creates the required MongoDB indexes at startup.
+7. Open [http://localhost:3000](http://localhost:3000). Reodite creates the required MongoDB indexes at startup.
 
 ## Configuration reference
 
