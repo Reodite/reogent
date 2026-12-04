@@ -31,8 +31,19 @@ const nextConfig: NextConfig = {
   redirects: async () => [
     { source: "/chat", destination: "/app", permanent: true },
     {
-      source: "/:area(chat|tools|pulse|settings|account|about)/:path*",
+      source: "/:area(chat|tools|settings|account|about)/:path*",
       destination: "/app/:area/:path*",
+      permanent: true,
+    },
+    {
+      source: "/:area(chat|tools|settings|account|about)",
+      destination: "/app/:area",
+      permanent: true,
+    },
+    { source: "/pulse", destination: "/app/pulse", permanent: true },
+    {
+      source: "/pulse/:path((?!announcements(?:/|$)).*)",
+      destination: "/app/pulse/:path",
       permanent: true,
     },
   ],

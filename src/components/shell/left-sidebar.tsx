@@ -12,7 +12,7 @@ import { UserMenu } from "@/src/components/shell/user-menu";
 import { Button, CloseButton } from "@/src/components/ui/button";
 
 const UNITY_ITEMS: { path: string; label: string; icon: IconName }[] = [
-  { path: "/app/pulse/announcements", label: "Announcements", icon: "announcement" },
+  { path: "/app/announcements", label: "Announcements", icon: "announcement" },
   { path: "/app/pulse", label: "Pulse", icon: "group" },
   { path: "/app/pulse/schedule", label: "Schedule", icon: "calendar" },
 ];

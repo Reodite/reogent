@@ -3,11 +3,21 @@ import type { StudentProfile } from "@/src/shared/profile";
 import mongoose, { Schema } from "mongoose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { consumeDailyChatMessage, deleteAccount, getAccount, hasAccountDeletionReceipt } from "../account";
+import { getAnnouncement, getAnnouncements } from "../announcements";
+import {
+  createAnnouncement,
+  publishAnnouncement,
+  unpublishAnnouncement,
+  updateAnnouncement,
+  validateAnnouncementCreate,
+  validateAnnouncementPatch,
+} from "../announcements/publishing";
 import { listBuildingFavorites, setBuildingFavorite } from "../building-favorites";
 import { closeDatabase } from "../db";
 import { migrate } from "../db/migrate";
 import {
   AccountDeletionReceipt,
+  AnnouncementRecord,
   BuildingFavorite,
   DegreePlan,
   Message,
@@ -54,6 +64,7 @@ const oauthSubjects: string[] = [];
 const pulseRoundIds: number[] = [];
 const pulseQuestionIds: number[] = [];
 const pulseTitlePrefix = `integration-${runId}:`;
+const announcementSlugPrefix = `integration-${runId}-`;
 const originalMongoUri = process.env.MONGODB_URI;
 const originalAuthEnabled = process.env.AUTH_ENABLED;
 const originalJwtSecret = process.env.JWT_SECRET;
@@ -84,6 +95,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
         await Promise.all([
           Record.collection.drop().catch(() => {}),
           AccountDeletionReceipt.deleteMany({ _id: { $in: deletionReceiptIds } }),
+          AnnouncementRecord.deleteMany({ slug: { $regex: `^${announcementSlugPrefix}` } }),
           Session.deleteMany({ _id: { $in: sessionIds } }),
           Message.deleteMany({ sessionId: { $in: sessionIds } }),
           SharerGroupMember.deleteMany({ groupCode: { $in: groupCodes } }),
@@ -155,6 +167,102 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
   it("creates the deletion receipt TTL index", async () => {
     const indexes = await AccountDeletionReceipt.collection.indexes();
     expect(indexes).toContainEqual(expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 0 }));
+  });
+
+  it("creates, edits, publishes, unpublishes, and republishes announcements", async () => {
+    const slug = `${announcementSlugPrefix}welcome`;
+    const draft = await createAnnouncement(
+      validateAnnouncementCreate({
+        slug,
+        title: "Integration announcement",
+        date: "2026-10-13",
+        summary: "Initial summary",
+        author: "Test operator",
+        content: "## Details",
+      }),
+    );
+    expect(draft).toMatchObject({ status: "draft", publishedAt: null });
+
+    const updated = await updateAnnouncement(slug, validateAnnouncementPatch({ summary: "Updated summary" }));
+    expect(updated).toMatchObject({ summary: "Updated summary", title: "Integration announcement", status: "draft" });
+    expect(updated.updatedAt.getTime()).toBeGreaterThanOrEqual(draft.updatedAt.getTime());
+    await expect(AnnouncementRecord.findOne({ slug }).lean()).resolves.toMatchObject({ content: "## Details" });
+
+    const published = await publishAnnouncement(slug);
+    expect(published).toMatchObject({ status: "published" });
+    expect(published.publishedAt).toBeInstanceOf(Date);
+    await expect(publishAnnouncement(slug)).rejects.toMatchObject({ code: "conflict" });
+
+    const unpublished = await unpublishAnnouncement(slug);
+    expect(unpublished).toMatchObject({ status: "unpublished", publishedAt: published.publishedAt });
+    await expect(unpublishAnnouncement(slug)).rejects.toMatchObject({ code: "conflict" });
+
+    const republished = await publishAnnouncement(slug);
+    expect(republished.status).toBe("published");
+    expect(republished.publishedAt).toBeInstanceOf(Date);
+  });
+
+  it("rejects duplicate announcement slugs without replacing records", async () => {
+    const slug = `${announcementSlugPrefix}duplicate`;
+    const input = (title: string) =>
+      validateAnnouncementCreate({
+        slug,
+        title,
+        date: "2026-10-13",
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      });
+    await createAnnouncement(input("Original"));
+    await expect(createAnnouncement(input("Replacement"))).rejects.toMatchObject({
+      code: "conflict",
+      fields: ["slug"],
+    });
+    await expect(AnnouncementRecord.findOne({ slug }).lean()).resolves.toMatchObject({ title: "Original" });
+  });
+
+  it("creates a unique canonical announcement slug index", async () => {
+    const indexes = await AnnouncementRecord.collection.indexes();
+    expect(indexes).toContainEqual(expect.objectContaining({ key: { slug: 1 }, unique: true }));
+  });
+
+  it("exposes only published announcements in stable order", async () => {
+    const makeInput = (slug: string, date: string) =>
+      validateAnnouncementCreate({
+        slug,
+        title: slug,
+        date,
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      });
+    const firstSlug = `${announcementSlugPrefix}a`;
+    const secondSlug = `${announcementSlugPrefix}b`;
+    const draftSlug = `${announcementSlugPrefix}draft`;
+    await createAnnouncement(makeInput(firstSlug, "2026-10-13"));
+    await createAnnouncement(makeInput(secondSlug, "2026-10-13"));
+    await createAnnouncement(makeInput(draftSlug, "2026-10-14"));
+    await publishAnnouncement(firstSlug);
+    await publishAnnouncement(secondSlug);
+
+    const list = await getAnnouncements();
+    expect(list.filter(({ slug }) => [firstSlug, secondSlug].includes(slug)).map(({ slug }) => slug)).toEqual([
+      firstSlug,
+      secondSlug,
+    ]);
+    expect(list.find(({ slug }) => slug === firstSlug)).toEqual({
+      slug: firstSlug,
+      title: firstSlug,
+      date: "2026-10-13",
+      summary: "Summary",
+      author: "Test operator",
+      content: "Body",
+    });
+    expect(await getAnnouncement(draftSlug)).toBeUndefined();
+
+    await unpublishAnnouncement(secondSlug);
+    expect((await getAnnouncements()).some(({ slug }) => slug === secondSlug)).toBe(false);
+    expect(await getAnnouncement(secondSlug)).toBeUndefined();
   });
 
   it("persists per-user profile, schedule, plan, and favorite records", async () => {

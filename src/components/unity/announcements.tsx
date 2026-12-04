@@ -29,7 +29,7 @@ export function AnnouncementsFeed({ announcements }: { announcements: Announceme
             {announcements.map((announcement) => (
               <li key={announcement.slug}>
                 <Link
-                  href={`/app/pulse/announcements/${announcement.slug}`}
+                  href={`/app/announcements/${announcement.slug}`}
                   aria-labelledby={`announcement-${announcement.slug}`}
                   className="neu-raised neu-shadow-on-surface-container-low bg-surface hover:bg-surface-container-high focus-visible:ring-primary/40 block rounded-xl p-4 transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-offset-2 sm:p-6"
                 >
@@ -69,7 +69,7 @@ export function AnnouncementDetails({ announcement }: { announcement: Announceme
       title={announcement.title}
       description={<AnnouncementByline {...announcement} />}
       keepDescriptionOnPhones
-      leading={<BackLink href="/app/pulse/announcements" label="Back to Announcements" />}
+      leading={<BackLink href="/app/announcements" label="Back to Announcements" />}
     >
       <WorkspaceCanvas padding="md" role="region" aria-label="Announcement details" tabIndex={0}>
         <article className="mx-auto w-full max-w-[70ch] text-sm">

@@ -147,6 +147,24 @@ const pulseVoteSchema = new Schema(
 pulseVoteSchema.index({ questionId: 1, userId: 1 }, { unique: true });
 pulseVoteSchema.index({ userId: 1 });
 
+const announcementSchema = new Schema(
+  {
+    slug: { type: String, required: true, match: /^[a-z0-9]+(?:-[a-z0-9]+)*$/ },
+    title: { type: String, required: true },
+    date: { type: String, required: true },
+    summary: { type: String, required: true },
+    author: { type: String, required: true },
+    content: { type: String, required: true },
+    status: { type: String, required: true, enum: ["draft", "published", "unpublished"], default: "draft" },
+    createdAt: { type: Date, default: Date.now },
+    updatedAt: { type: Date, default: Date.now },
+    publishedAt: { type: Date, default: null },
+  },
+  { versionKey: false },
+);
+announcementSchema.index({ slug: 1 }, { unique: true });
+announcementSchema.index({ status: 1, date: -1, slug: 1 });
+
 const personSchema = new Schema(
   {
     _id: { type: String },
@@ -207,6 +225,7 @@ export const PulseQuestion = model<InferSchemaType<typeof pulseQuestionSchema> &
   pulseQuestionSchema,
 );
 export const PulseVote = model<InferSchemaType<typeof pulseVoteSchema>>("PulseVote", pulseVoteSchema);
+export const AnnouncementRecord = model<InferSchemaType<typeof announcementSchema>>("Announcement", announcementSchema);
 export const SharerPerson = model<InferSchemaType<typeof personSchema> & { _id: string }>("SharerPerson", personSchema);
 export const SharerGroup = model<InferSchemaType<typeof groupSchema> & { _id: string }>("SharerGroup", groupSchema);
 export const SharerGroupMember = model<InferSchemaType<typeof memberSchema>>("SharerGroupMember", memberSchema);
