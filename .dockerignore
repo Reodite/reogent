@@ -3,7 +3,9 @@ node_modules
 .git
 .env*
 *.log
+# Runtime data stays out of the image; the campus map imports this tracked file at build time.
 data
+!data/campus-hull.json
 ubc-unified-data
 .cache
 backups
