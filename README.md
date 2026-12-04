@@ -113,8 +113,8 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 
 | Variable                              | Purpose                                                      | Default or guidance                                                       |
 | ------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| `LLM_MODEL`                           | Model name                                                   | Provider default                                                            |
-| `LLM_BASE_URL`                        | Custom LLM endpoint                                          | Provider default                                                            |
+| `LLM_MODEL`                           | Model name                                                   | Provider default                                                          |
+| `LLM_BASE_URL`                        | Custom LLM endpoint                                          | Provider default                                                          |
 | `MONGODB_URI`                         | MongoDB connection URI                                       | Leave empty for local Compose; set to a scoped URI for external MongoDB   |
 | `MONGO_ROOT_USERNAME`                 | Local Compose MongoDB username                               | `root`                                                                    |
 | `MONGODB_PORT`                        | Local MongoDB host port                                      | `27017`                                                                   |

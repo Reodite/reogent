@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import fixture from "@/src/test/fixtures/calendar-events.json";
 import { CalendarPane } from "@/src/components/calendar/calendar-pane";
 import type { CalendarEvent } from "@/src/shared/calendar/event";
+import fixture from "@/src/test/fixtures/calendar-events.json";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 

@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import fixtureJson from "@/src/test/fixtures/agent-turns.json";
 import { injectChips } from "@/src/components/chat/citations/chip-injector";
 import { CitationChip } from "@/src/components/chat/citations/citation-chip";
 import { SourcesPanel } from "@/src/components/chat/citations/sources-panel";
 import { createChatApi } from "@/src/lib/api";
 import type { Citation } from "@/src/shared/citations/citation";
+import fixtureJson from "@/src/test/fixtures/agent-turns.json";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 

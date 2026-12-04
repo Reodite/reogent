@@ -1,8 +1,8 @@
-import fixture from "@/src/test/fixtures/calendar-events.json";
 import { GET } from "@/app/api/calendar/route";
 import { projectCalendarEvents, projectCampusEvents } from "@/src/server/calendar-events";
 import type { KeyDateDoc } from "@/src/server/modules/calendar";
 import type { EventDoc } from "@/src/server/modules/events";
+import fixture from "@/src/test/fixtures/calendar-events.json";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const input = fixture.input as KeyDateDoc[];
