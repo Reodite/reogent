@@ -305,7 +305,7 @@ describe("AnnouncementsManager", () => {
     expect(storage.has("reodite.admin.announcement-recovery.v1:admin-1:new-announcement")).toBe(false);
   });
 
-  it("offers account-matched recovery and confirms discarding unsaved edits", async () => {
+  it("restores matching local edits once without prompting and confirms discarding unsaved edits", async () => {
     serverRecords = [record({ revision: 3 })];
     writeAnnouncementRecoveryCopy("admin-1", "announcement:campus-update", 3, {
       ...record(),
@@ -313,28 +313,71 @@ describe("AnnouncementsManager", () => {
     });
     const view = render(<AnnouncementsManager />);
     fireEvent.click(await view.findByRole("button", { name: /A campus update/ }));
-    await view.findByText("Local edits are available.");
-    fireEvent.click(view.getByRole("button", { name: "Restore local edits" }));
     expect((view.getByLabelText("Summary") as HTMLTextAreaElement).value).toBe("Recovered summary");
-
-    fireEvent.click(view.getByRole("button", { name: "Discard copy" }));
-    expect(view.getByRole("dialog", { name: "Discard local recovery copy?" })).toBeTruthy();
-    fireEvent.click(view.getByRole("button", { name: "Cancel" }));
-    expect(storage.has("reodite.admin.announcement-recovery.v1:admin-1:announcement%3Acampus-update")).toBe(true);
-    fireEvent.click(view.getByRole("button", { name: "Discard copy" }));
-    fireEvent.click(view.getByRole("button", { name: "Discard local copy" }));
+    expect(view.queryByText(/Local edits are available/)).toBeNull();
+    expect(view.queryByRole("button", { name: "Restore local edits" })).toBeNull();
+    expect(view.getByText("Unsaved changes")).toBeTruthy();
     expect(storage.has("reodite.admin.announcement-recovery.v1:admin-1:announcement%3Acampus-update")).toBe(false);
 
-    fireEvent.click(view.getByRole("button", { name: "Back to list" }));
+    fireEvent.click(view.getByRole("button", { name: "Back to announcement list" }));
     const dialog = view.getByRole("dialog", { name: "Discard unsaved changes?" });
     expect(dialog).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     expect(view.getByLabelText("Summary")).toBeTruthy();
 
-    fireEvent.click(view.getByRole("button", { name: "Back to list" }));
+    fireEvent.click(view.getByRole("button", { name: "Back to announcement list" }));
     fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
-    expect(view.getByRole("heading", { name: "All announcements" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "New announcement" })).toBeTruthy();
     expect(storage.get("reodite.admin.announcement-recovery.v1:admin-1:announcement%3Acampus-update")).toBeUndefined();
+  });
+
+  it("saves automatically restored values against the loaded server revision", async () => {
+    serverRecords = [record({ revision: 6 })];
+    writeAnnouncementRecoveryCopy("admin-1", "announcement:campus-update", 6, {
+      ...record(),
+      summary: "Recovered summary",
+    });
+    const view = render(<AnnouncementsManager />);
+    fireEvent.click(await view.findByRole("button", { name: /A campus update/ }));
+    fireEvent.click(view.getByRole("button", { name: "Save draft" }));
+
+    await view.findByText("Announcement changes saved.");
+    const patchCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/campus-update") && init?.method === "PATCH",
+    );
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toMatchObject({
+      summary: "Recovered summary",
+      revision: 6,
+    });
+  });
+
+  it("keeps server fields when the recovery copy belongs to an older revision", async () => {
+    serverRecords = [record({ revision: 4, summary: "Current server summary" })];
+    writeAnnouncementRecoveryCopy("admin-1", "announcement:campus-update", 3, {
+      ...record(),
+      summary: "Stale local summary",
+    });
+    const view = render(<AnnouncementsManager />);
+    fireEvent.click(await view.findByRole("button", { name: /A campus update/ }));
+
+    expect((view.getByLabelText("Summary") as HTMLTextAreaElement).value).toBe("Current server summary");
+    expect(storage.has("reodite.admin.announcement-recovery.v1:admin-1:announcement%3Acampus-update")).toBe(false);
+  });
+
+  it("does not restore the same local copy again after reopening an announcement", async () => {
+    serverRecords = [record({ revision: 3 })];
+    writeAnnouncementRecoveryCopy("admin-1", "announcement:campus-update", 3, {
+      ...record(),
+      summary: "Recovered once",
+    });
+    const view = render(<AnnouncementsManager />);
+    fireEvent.click(await view.findByRole("button", { name: /A campus update/ }));
+    expect((view.getByLabelText("Summary") as HTMLTextAreaElement).value).toBe("Recovered once");
+    fireEvent.click(view.getByRole("button", { name: "Back to announcement list" }));
+    fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
+    fireEvent.click(view.getByRole("button", { name: /A campus update/ }));
+
+    expect((view.getByLabelText("Summary") as HTMLTextAreaElement).value).toBe("Initial summary");
   });
 
   it("keeps the editor usable when browser storage is unavailable", async () => {
@@ -348,13 +391,22 @@ describe("AnnouncementsManager", () => {
     fireEvent.click(await view.findByRole("button", { name: "New announcement" }));
     fireEvent.change(view.getByLabelText("Title"), { target: { value: "Still editable" } });
 
-    await view.findByText("Local recovery is unavailable in this browser.");
+    await view.findByText("Could not save local recovery in this browser. Your edits remain here.");
     expect((view.getByLabelText("Title") as HTMLInputElement).value).toBe("Still editable");
   });
 
   it("shows safe Markdown in the preview tab and returns to the form without losing input", async () => {
     const view = render(<AnnouncementsManager />);
     fireEvent.click(await view.findByRole("button", { name: "New announcement" }));
+    const editor = view.getByRole("region", { name: "New announcement editor" });
+    const fields = Array.from(editor.querySelectorAll("label")).map((label) => label.textContent?.trim());
+    expect(fields).toEqual(["Title", "Slug", "Date", "Author", "Summary", "Markdown content"]);
+    const tablist = view.getByRole("tablist", { name: "Announcement editor view" });
+    expect(tablist.className).toContain("lg:hidden");
+    expect(view.container.querySelector("#announcement-form-panel")?.className).toContain("lg:block");
+    const formPanel = view.container.querySelector("#announcement-form-panel");
+    expect(formPanel).not.toBeNull();
+    expect(tablist.compareDocumentPosition(formPanel!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.change(view.getByLabelText("Markdown content"), {
       target: { value: "## Preview heading\n\n<script>bad()</script>" },
     });
@@ -362,6 +414,12 @@ describe("AnnouncementsManager", () => {
 
     expect(view.getByRole("heading", { name: "Preview heading" })).toBeTruthy();
     expect(view.container.querySelector("script")).toBeNull();
+    const previewPanel = view.getByRole("tabpanel", { name: "Preview" });
+    expect(previewPanel.className).toContain("block");
+    expect(previewPanel.getAttribute("aria-hidden")).toBeNull();
+    const hiddenFormPanel = view.container.querySelector("#announcement-form-panel");
+    expect(hiddenFormPanel?.className).toContain("hidden");
+    expect(hiddenFormPanel?.getAttribute("aria-hidden")).toBeNull();
     fireEvent.click(view.getByRole("tab", { name: "Form" }));
     expect((view.getByLabelText("Markdown content") as HTMLTextAreaElement).value).toBe(
       "## Preview heading\n\n<script>bad()</script>",

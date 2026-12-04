@@ -1,19 +1,18 @@
 "use client";
 
 import { useAppAuth } from "@/src/components/auth/app-auth";
-import { Icon } from "@/src/components/icons";
-import { Button, ButtonLink } from "@/src/components/ui/button";
+import { Button } from "@/src/components/ui/button";
 import { DialogActions, DialogHeader, DialogPanel, DialogRoot } from "@/src/components/ui/dialog";
-import { RetryAlert } from "@/src/components/ui/feedback";
-import { Heading } from "@/src/components/ui/heading";
+import { RetryAlert, StatusLine } from "@/src/components/ui/feedback";
 import {
   clearAnnouncementRecoveryCopy,
   readAnnouncementRecoveryCopy,
   writeAnnouncementRecoveryCopy,
-  type AnnouncementRecoveryCopy,
   type AnnouncementRecoveryFields,
 } from "@/src/lib/announcement-recovery";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AdminPageHeader } from "./admin-chrome";
+import { AdminPageFrame } from "./admin-page-frame";
 import { AnnouncementEditor } from "./announcement-editor";
 import { AnnouncementList } from "./announcement-list";
 import {
@@ -52,11 +51,11 @@ export function AnnouncementsManager() {
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [editorTab, setEditorTab] = useState<"form" | "preview">("form");
-  const [recovery, setRecovery] = useState<AnnouncementRecoveryCopy | null>(null);
-  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  const attemptedRecoveryKeys = useRef(new Set<string>());
+  const recoveryCopyIds = useRef(new Map<string, string>());
   const [conflictSlug, setConflictSlug] = useState<string | null>(null);
   const [conflictRecord, setConflictRecord] = useState<AnnouncementAdmin | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState<"copy" | "leave" | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const listRequestId = useRef(0);
   const fieldsRef = useRef(fields);
   const editorRef = useRef(editor);
@@ -107,29 +106,14 @@ export function AnnouncementsManager() {
   }, [loadRecords]);
 
   useEffect(() => {
-    if (!editor || !user?.userId) {
-      setRecovery(null);
-      setRecoveryNotice(null);
-      return;
-    }
-    const current = readAnnouncementRecoveryCopy(user.userId, editorKey(editor));
-    setRecovery(current);
-    setRecoveryNotice(null);
-  }, [user?.userId, editor]);
-
-  useEffect(() => {
     if (!editor || !user?.userId || !dirty) return;
     const accountId = user.userId;
     const key = editorKey(editor);
     const baseRevision = editor.kind === "existing" ? editor.record.revision : null;
     const timer = window.setTimeout(() => {
       const copy = writeAnnouncementRecoveryCopy(accountId, key, baseRevision, fields);
-      if (copy) {
-        setRecovery(copy);
-        setRecoveryNotice(null);
-      } else {
-        setRecoveryNotice("Local recovery is unavailable in this browser.");
-      }
+      if (copy) recoveryCopyIds.current.set(key, copy.copyId);
+      else setMessage("Could not save local recovery in this browser. Your edits remain here.");
     }, 180);
     return () => window.clearTimeout(timer);
   }, [dirty, editor, fields, user?.userId]);
@@ -138,7 +122,6 @@ export function AnnouncementsManager() {
     setEditor({ kind: "new" });
     setFields(EMPTY_FIELDS);
     setSavedFields(EMPTY_FIELDS);
-    setRecovery(null);
     setValidationErrors([]);
     setMessage(null);
     setConflictRecord(null);
@@ -146,24 +129,23 @@ export function AnnouncementsManager() {
   };
 
   const openExisting = (record: AnnouncementAdmin) => {
-    const nextFields = fieldsFor({ kind: "existing", record });
+    const key = editorKey({ kind: "existing", record });
+    const serverFields = fieldsFor({ kind: "existing", record });
+    const copy =
+      user?.userId && !attemptedRecoveryKeys.current.has(key) ? readAnnouncementRecoveryCopy(user.userId, key) : null;
+    attemptedRecoveryKeys.current.add(key);
+    const recover = copy?.baseRevision === record.revision;
+    if (copy && user?.userId) clearAnnouncementRecoveryCopy(user.userId, key, copy.copyId);
+    const nextFields = recover ? copy.fields : serverFields;
+    if (recover && copy) recoveryCopyIds.current.set(key, copy.copyId);
     setEditor({ kind: "existing", record });
     setFields(nextFields);
-    setSavedFields(nextFields);
+    setSavedFields(serverFields);
     setValidationErrors([]);
     setMessage(null);
     setConflictRecord(null);
     setEditorTab("form");
   };
-
-  const restoreRecovery = () => {
-    if (!recovery) return;
-    setFields(recovery.fields);
-    setRecoveryNotice("Recovered local edits. Save to keep them on the server.");
-    setMessage(null);
-  };
-
-  const requestDiscardRecovery = () => setConfirmDiscard("copy");
 
   const save = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -228,7 +210,10 @@ export function AnnouncementsManager() {
       setMessage(editor.kind === "new" ? "Announcement draft created." : "Announcement changes saved.");
       if (accountId) {
         if (sameEditor && fieldsUnchanged) {
-          clearAnnouncementRecoveryCopy(accountId, key);
+          if (submittedCopy) {
+            clearAnnouncementRecoveryCopy(accountId, key, submittedCopy.copyId);
+            if (recoveryCopyIds.current.get(key) === submittedCopy.copyId) recoveryCopyIds.current.delete(key);
+          }
         } else if (sameEditor) {
           if (submittedCopy) clearAnnouncementRecoveryCopy(accountId, key, submittedCopy.copyId);
           const rebasedCopy = writeAnnouncementRecoveryCopy(
@@ -237,13 +222,12 @@ export function AnnouncementsManager() {
             saved.revision,
             fieldsRef.current,
           );
-          setRecovery(rebasedCopy);
-          if (!rebasedCopy) setRecoveryNotice("Local recovery is unavailable in this browser.");
+          if (rebasedCopy) recoveryCopyIds.current.set(key, rebasedCopy.copyId);
+          if (!rebasedCopy) setMessage("Local recovery is unavailable in this browser.");
         } else if (submittedCopy) {
           clearAnnouncementRecoveryCopy(accountId, key, submittedCopy.copyId);
         }
       }
-      if (sameEditor && fieldsUnchanged) setRecovery(null);
       await loadRecords();
     } catch {
       setMessage("Could not reach the server. Your changes are still here.");
@@ -272,9 +256,10 @@ export function AnnouncementsManager() {
     setConflictSlug(null);
     setConflictRecord(null);
     setMessage("Loaded the latest server version.");
-    if (user?.userId)
-      clearAnnouncementRecoveryCopy(user.userId, editorKey({ kind: "existing", record: conflictRecord }));
-    setRecovery(null);
+    const key = editorKey({ kind: "existing", record: conflictRecord });
+    const copyId = recoveryCopyIds.current.get(key);
+    if (user?.userId && copyId) clearAnnouncementRecoveryCopy(user.userId, key, copyId);
+    recoveryCopyIds.current.delete(key);
   };
 
   const retryConflictLoad = async () => {
@@ -320,14 +305,16 @@ export function AnnouncementsManager() {
           : `Announcement ${action === "publish" ? "published" : "unpublished"}.`,
       );
       if (action === "delete" && user?.userId) {
-        clearAnnouncementRecoveryCopy(user.userId, editorKey({ kind: "existing", record }));
+        const key = editorKey({ kind: "existing", record });
+        const copyId = recoveryCopyIds.current.get(key);
+        if (copyId) clearAnnouncementRecoveryCopy(user.userId, key, copyId);
+        recoveryCopyIds.current.delete(key);
       }
       if (editor?.kind === "existing" && editor.record.slug === record.slug) {
         if (action === "delete") {
           setEditor(null);
           setFields(EMPTY_FIELDS);
           setSavedFields(EMPTY_FIELDS);
-          setRecovery(null);
         } else {
           const result = (await response.json()) as { announcement: AnnouncementAdmin };
           openExisting(result.announcement);
@@ -352,68 +339,47 @@ export function AnnouncementsManager() {
   const returnToList = () => {
     if (saving) return;
     if (dirty) {
-      setConfirmDiscard("leave");
+      setConfirmDiscard(true);
       return;
     }
     setEditor(null);
-    setRecovery(null);
   };
 
   const confirmDiscardAction = () => {
-    if (confirmDiscard === "copy") {
-      if (editor && user?.userId) clearAnnouncementRecoveryCopy(user.userId, editorKey(editor));
-      setRecovery(null);
-      setRecoveryNotice("Local recovery copy discarded.");
-      setConfirmDiscard(null);
-      return;
+    if (editor && user?.userId) {
+      const key = editorKey(editor);
+      const copyId = recoveryCopyIds.current.get(key);
+      if (copyId) clearAnnouncementRecoveryCopy(user.userId, key, copyId);
+      recoveryCopyIds.current.delete(key);
     }
-    if (editor && user?.userId) clearAnnouncementRecoveryCopy(user.userId, editorKey(editor));
     setEditor(null);
     setFields(EMPTY_FIELDS);
     setSavedFields(EMPTY_FIELDS);
-    setRecovery(null);
-    setRecoveryNotice(null);
-    setConfirmDiscard(null);
+    setConfirmDiscard(false);
   };
 
   const visibleRecords = status === "all" ? records : records.filter((record) => record.status === status);
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-7xl flex-col gap-6 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">
-      <header className="flex flex-wrap items-center gap-3">
-        {editor ? (
-          <Button variant="ghost" onClick={returnToList}>
-            Back to list
-          </Button>
-        ) : (
-          <ButtonLink
-            href="/admin"
-            prefetch={false}
-            variant="ghost"
-            size="fieldIcon"
-            aria-label="Back to admin console"
-          >
-            <Icon name="arrowLeft" size={20} />
-          </ButtonLink>
-        )}
-        <div className="min-w-0 flex-1">
-          <Heading as="h1" size="title">
-            Announcements
-          </Heading>
-          <p className="text-muted mt-1 text-sm">Create, edit, and publish campus updates.</p>
-        </div>
-        {!editor ? (
-          <Button onClick={beginNew} variant="primary">
-            New announcement
-          </Button>
-        ) : null}
-      </header>
+    <AdminPageFrame reserveBottom>
+      <AdminPageHeader
+        back={
+          editor
+            ? { label: "Back to announcement list", onBack: returnToList }
+            : { label: "Back to admin console", href: "/admin" }
+        }
+        title="Announcements"
+        description="Create, edit, and publish campus updates."
+        actions={
+          editor ? null : (
+            <Button onClick={beginNew} variant="primary">
+              New announcement
+            </Button>
+          )
+        }
+      />
 
-      {!editor && message ? (
-        <p role="status" aria-live="polite" className="text-on-surface-variant text-sm">
-          {message}
-        </p>
-      ) : null}
+      {!editor && message ? <StatusLine>{message}</StatusLine> : null}
       {editor && loadError ? <RetryAlert onRetry={() => void loadRecords()}>{loadError}</RetryAlert> : null}
 
       {editor ? (
@@ -425,15 +391,11 @@ export function AnnouncementsManager() {
           errors={validationErrors}
           message={message}
           tab={editorTab}
-          recovery={recovery}
-          recoveryNotice={recoveryNotice}
           conflict={conflictRecord}
           conflictPending={conflictSlug !== null}
           onChange={setFields}
           onSave={save}
           onTabChange={setEditorTab}
-          onRestoreRecovery={restoreRecovery}
-          onDiscardRecovery={requestDiscardRecovery}
           onLoadLatest={reloadConflict}
           onRetryLatest={() => void retryConflictLoad()}
         />
@@ -482,30 +444,28 @@ export function AnnouncementsManager() {
         </DialogRoot>
       ) : null}
       {confirmDiscard ? (
-        <DialogRoot onDismiss={() => setConfirmDiscard(null)} backdropLabel="Cancel discarding announcement changes">
+        <DialogRoot onDismiss={() => setConfirmDiscard(false)} backdropLabel="Cancel discarding announcement changes">
           <DialogPanel aria-labelledby="discard-announcement-title" aria-describedby="discard-announcement-description">
             <DialogHeader
-              title={confirmDiscard === "copy" ? "Discard local recovery copy?" : "Discard unsaved changes?"}
+              title="Discard unsaved changes?"
               titleId="discard-announcement-title"
               description={
                 <span id="discard-announcement-description">
-                  {confirmDiscard === "copy"
-                    ? "This removes the saved browser recovery copy. Your current form values remain open."
-                    : "This discards the current form values and clears their local recovery copy."}
+                  This discards the current form values and clears their local recovery copy.
                 </span>
               }
             />
             <DialogActions>
-              <Button data-dialog-initial-focus variant="ghost" onClick={() => setConfirmDiscard(null)}>
+              <Button data-dialog-initial-focus variant="ghost" onClick={() => setConfirmDiscard(false)}>
                 Cancel
               </Button>
               <Button variant="danger" onClick={confirmDiscardAction}>
-                {confirmDiscard === "copy" ? "Discard local copy" : "Discard changes"}
+                Discard changes
               </Button>
             </DialogActions>
           </DialogPanel>
         </DialogRoot>
       ) : null}
-    </main>
+    </AdminPageFrame>
   );
 }
