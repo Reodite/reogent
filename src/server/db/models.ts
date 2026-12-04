@@ -116,15 +116,33 @@ favoriteSchema.index({ userId: 1, createdAt: -1, buildingCode: 1 });
 const pulseRoundSchema = new Schema(
   {
     _id: { type: Number },
+    draftId: { type: String, default: null },
     title: { type: String, default: null },
-    status: { type: String, enum: ["active", "locked"], default: "active" },
+    status: { type: String, enum: ["active", "locked", "unpublished"], default: "active" },
     publishedAt: { type: Date, default: Date.now },
     lockedAt: { type: Date, default: null },
+    unpublishedAt: { type: Date, default: null },
+    revision: { type: Number, default: 0, min: 0 },
     voteRevision: { type: Number, default: 0 },
   },
   { versionKey: false },
 );
-pulseRoundSchema.index({ status: 1 }, { unique: true, partialFilterExpression: { status: "active" } });
+pulseRoundSchema.index({ status: 1, publishedAt: -1, _id: -1 });
+const pulseDraftSchema = new Schema(
+  {
+    _id: { type: String },
+    title: { type: String, default: null },
+    questions: { type: [String], default: [] },
+    status: { type: String, enum: ["draft", "published"], default: "draft" },
+    revision: { type: Number, required: true, default: 0, min: 0 },
+    createdAt: { type: Date, default: Date.now },
+    updatedAt: { type: Date, default: Date.now },
+    publishedAt: { type: Date, default: null },
+    publishedRoundId: { type: Number, default: null },
+  },
+  { versionKey: false },
+);
+pulseDraftSchema.index({ status: 1, updatedAt: -1, _id: 1 });
 const pulseQuestionSchema = new Schema(
   {
     _id: { type: Number },
@@ -220,6 +238,10 @@ export const BuildingFavorite = model<InferSchemaType<typeof favoriteSchema>>("B
 export const PulseRound = model<InferSchemaType<typeof pulseRoundSchema> & { _id: number }>(
   "PulseRound",
   pulseRoundSchema,
+);
+export const PulseDraft = model<InferSchemaType<typeof pulseDraftSchema> & { _id: string }>(
+  "PulseDraft",
+  pulseDraftSchema,
 );
 export const PulseQuestion = model<InferSchemaType<typeof pulseQuestionSchema> & { _id: number }>(
   "PulseQuestion",

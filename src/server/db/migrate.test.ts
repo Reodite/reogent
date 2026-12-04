@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
-  createIndexes: Array.from({ length: 17 }, () => vi.fn()),
+  createIndexes: Array.from({ length: 18 }, () => vi.fn()),
+  pulseIndexes: vi.fn(),
+  pulseDropIndex: vi.fn(),
   userUpdateOne: vi.fn(),
 }));
 
@@ -16,24 +18,30 @@ vi.mock("./models", () => ({
   Message: { createIndexes: mocks.createIndexes[5] },
   OAuthAccount: { createIndexes: mocks.createIndexes[6] },
   PulseQuestion: { createIndexes: mocks.createIndexes[7] },
-  PulseRound: { createIndexes: mocks.createIndexes[8] },
-  PulseVote: { createIndexes: mocks.createIndexes[9] },
-  Schedule: { createIndexes: mocks.createIndexes[10] },
-  Session: { createIndexes: mocks.createIndexes[11] },
-  SharerGroup: { createIndexes: mocks.createIndexes[12] },
-  SharerGroupMember: { createIndexes: mocks.createIndexes[13] },
-  SharerPerson: { createIndexes: mocks.createIndexes[14] },
+  PulseRound: {
+    createIndexes: mocks.createIndexes[8],
+    collection: { indexes: mocks.pulseIndexes, dropIndex: mocks.pulseDropIndex },
+  },
+  PulseDraft: { createIndexes: mocks.createIndexes[9] },
+  PulseVote: { createIndexes: mocks.createIndexes[10] },
+  Schedule: { createIndexes: mocks.createIndexes[11] },
+  Session: { createIndexes: mocks.createIndexes[12] },
+  SharerGroup: { createIndexes: mocks.createIndexes[13] },
+  SharerGroupMember: { createIndexes: mocks.createIndexes[14] },
+  SharerPerson: { createIndexes: mocks.createIndexes[15] },
   User: {
-    createIndexes: mocks.createIndexes[15],
+    createIndexes: mocks.createIndexes[16],
     updateOne: mocks.userUpdateOne,
   },
-  UserProfile: { createIndexes: mocks.createIndexes[16] },
+  UserProfile: { createIndexes: mocks.createIndexes[17] },
 }));
 
 beforeEach(() => {
   vi.stubEnv("AUTH_ENABLED", "true");
   vi.stubEnv("NODE_ENV", "test");
   mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
+  mocks.pulseIndexes.mockReset().mockResolvedValue([]);
+  mocks.pulseDropIndex.mockReset().mockResolvedValue(undefined);
   mocks.userUpdateOne.mockReset().mockResolvedValue({ acknowledged: true });
   for (const createIndexes of mocks.createIndexes) createIndexes.mockReset().mockResolvedValue(undefined);
 });
@@ -46,6 +54,55 @@ describe("MongoDB startup migration", () => {
 
     expect(mocks.connectDatabase).toHaveBeenCalledOnce();
     for (const createIndexes of mocks.createIndexes) expect(createIndexes).toHaveBeenCalledOnce();
+    expect(mocks.pulseIndexes).toHaveBeenCalledOnce();
+    expect(mocks.pulseDropIndex).not.toHaveBeenCalled();
+  });
+
+  it("drops only the legacy unique active-round index before creating indexes", async () => {
+    mocks.pulseIndexes.mockResolvedValueOnce([
+      { name: "_id_", key: { _id: 1 } },
+      {
+        name: "status_1",
+        key: { status: 1 },
+        unique: true,
+        partialFilterExpression: { status: "active" },
+      },
+      { name: "other_unique", key: { title: 1 }, unique: true },
+    ]);
+    mocks.createIndexes[0].mockImplementationOnce(async () => {
+      expect(mocks.pulseDropIndex).toHaveBeenCalledExactlyOnceWith("status_1");
+    });
+    const { migrate } = await import("./migrate");
+
+    await migrate();
+
+    expect(mocks.pulseDropIndex).toHaveBeenCalledExactlyOnceWith("status_1");
+  });
+
+  it("ignores a concurrently removed legacy index but propagates other drop failures", async () => {
+    mocks.pulseIndexes.mockResolvedValue([
+      {
+        name: "status_1",
+        key: { status: 1 },
+        unique: true,
+        partialFilterExpression: { status: "active" },
+      },
+    ]);
+    mocks.pulseDropIndex.mockRejectedValueOnce({ code: 27 });
+    const { migrate } = await import("./migrate");
+
+    await expect(migrate()).resolves.toBeUndefined();
+    mocks.pulseDropIndex.mockRejectedValueOnce({ code: 13 });
+    await expect(migrate()).rejects.toMatchObject({ code: 13 });
+  });
+
+  it("creates Pulse indexes when the collection does not exist yet", async () => {
+    mocks.pulseIndexes.mockRejectedValueOnce({ code: 26 });
+    const { migrate } = await import("./migrate");
+
+    await expect(migrate()).resolves.toBeUndefined();
+    expect(mocks.createIndexes[8]).toHaveBeenCalledOnce();
+    expect(mocks.createIndexes[9]).toHaveBeenCalledOnce();
   });
 
   it("rejects startup when an index cannot be created", async () => {

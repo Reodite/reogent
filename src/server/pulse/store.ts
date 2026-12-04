@@ -1,6 +1,8 @@
 import type { ClientSession } from "mongoose";
 import { connectDatabase } from "../db";
-import { Counter, PulseQuestion, PulseRound as PulseRoundModel, PulseVote, User } from "../db/models";
+import { Counter, PulseDraft, PulseQuestion, PulseRound as PulseRoundModel, PulseVote, User } from "../db/models";
+import { PulseAdminError } from "./errors";
+import { validatePulseRound } from "./validation";
 
 /** Metadata for the round currently accepting votes. */
 export interface PulseRound {
@@ -217,33 +219,11 @@ export async function publishRound(input: {
         const publishedAt = new Date();
         const active = await PulseRoundModel.findOneAndUpdate(
           { status: "active" },
-          { $set: { status: "locked", lockedAt: new Date() } },
+          { $set: { status: "locked", lockedAt: new Date() }, $inc: { revision: 1 } },
           { returnDocument: "after", session },
         ).lean();
-        const counter = await Counter.findOneAndUpdate(
-          { _id: "pulse-round" },
-          [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, 1] } } }],
-          { upsert: true, returnDocument: "after", updatePipeline: true, session },
-        ).lean();
-        const roundId = counter?.value;
-        if (!roundId) throw new Error("Could not allocate a Pulse round ID");
-        await PulseRoundModel.create([{ _id: roundId, title: input.title, status: "active", publishedAt }], {
-          session,
-        });
-        if (input.questions.length) {
-          const questionCounter = await Counter.findOneAndUpdate(
-            { _id: "pulse-question" },
-            [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, input.questions.length] } } }],
-            { upsert: true, returnDocument: "after", updatePipeline: true, session },
-          ).lean();
-          if (!questionCounter) throw new Error("Could not allocate Pulse question IDs");
-          const firstQuestionId = questionCounter.value - input.questions.length + 1;
-          await PulseQuestion.insertMany(
-            input.questions.map((text, position) => ({ _id: firstQuestionId + position, roundId, position, text })),
-            { session },
-          );
-        }
-        result = { lockedRoundId: active?._id ?? null, roundId, publishedAt: publishedAt.toISOString() };
+        const round = await insertRoundAndQuestions(input, { publishedAt, session });
+        result = { lockedRoundId: active?._id ?? null, roundId: round.id, publishedAt: publishedAt.toISOString() };
       });
       if (!result) throw new Error("Could not publish pulse round");
       return result;
@@ -255,4 +235,101 @@ export async function publishRound(input: {
     await waitForTransactionRetry(attempt);
   }
   throw new Error("Could not publish pulse round");
+}
+
+export async function publishDraftRound(draftId: string, expectedRevision: number) {
+  await connectDatabase();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const session = await PulseRoundModel.startSession();
+    const result: { value: { roundId: number; title: string | null; publishedAt: string } | null } = { value: null };
+    try {
+      await session.withTransaction(async () => {
+        result.value = null;
+        const draft = await PulseDraft.findOne({
+          _id: draftId,
+          status: "draft",
+          ...pulseRevisionFilter(expectedRevision),
+        })
+          .session(session)
+          .lean();
+        if (!draft) {
+          if (!(await PulseDraft.exists({ _id: draftId }).session(session))) {
+            throw new PulseAdminError("not_found", "Pulse draft not found");
+          }
+          throw new PulseAdminError("conflict", "Pulse draft changed or has already been published");
+        }
+        const checked = validatePulseRound({ title: draft.title, questions: draft.questions });
+        if (!checked.ok) throw new PulseAdminError("validation", "Invalid Pulse draft", checked.errors);
+        const publishedAt = new Date();
+        const round = await insertRoundAndQuestions(checked.value, { publishedAt, session, draftId });
+        const updated = await PulseDraft.updateOne(
+          { _id: draftId, status: "draft", ...pulseRevisionFilter(expectedRevision) },
+          {
+            $set: {
+              status: "published",
+              revision: expectedRevision + 1,
+              updatedAt: publishedAt,
+              publishedAt,
+              publishedRoundId: round.id,
+            },
+          },
+          { session },
+        );
+        if (!updated.matchedCount) throw new PulseAdminError("conflict", "Pulse draft changed during publication");
+        result.value = { roundId: round.id, title: checked.value.title, publishedAt: publishedAt.toISOString() };
+      });
+      if (!result.value) throw new Error("Could not publish Pulse draft");
+      return result.value;
+    } catch (error) {
+      if (error instanceof PulseAdminError || !isTransientTransactionError(error) || attempt === 2) throw error;
+    } finally {
+      await session.endSession();
+    }
+    await waitForTransactionRetry(attempt);
+  }
+  throw new Error("Could not publish Pulse draft");
+}
+
+async function insertRoundAndQuestions(
+  input: { title: string | null; questions: string[] },
+  options: { publishedAt: Date; session: ClientSession; draftId?: string },
+): Promise<{ id: number }> {
+  const counter = await Counter.findOneAndUpdate(
+    { _id: "pulse-round" },
+    [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, 1] } } }],
+    { upsert: true, returnDocument: "after", updatePipeline: true, session: options.session },
+  ).lean();
+  const roundId = counter?.value;
+  if (!roundId) throw new Error("Could not allocate a Pulse round ID");
+  await PulseRoundModel.create(
+    [
+      {
+        _id: roundId,
+        draftId: options.draftId ?? null,
+        title: input.title,
+        status: "active",
+        revision: 0,
+        publishedAt: options.publishedAt,
+      },
+    ],
+    { session: options.session },
+  );
+  if (input.questions.length) {
+    const questionCounter = await Counter.findOneAndUpdate(
+      { _id: "pulse-question" },
+      [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, input.questions.length] } } }],
+      { upsert: true, returnDocument: "after", updatePipeline: true, session: options.session },
+    ).lean();
+    if (!questionCounter) throw new Error("Could not allocate Pulse question IDs");
+    const firstQuestionId = questionCounter.value - input.questions.length + 1;
+    await PulseQuestion.insertMany(
+      input.questions.map((text, position) => ({ _id: firstQuestionId + position, roundId, position, text })),
+      { session: options.session },
+    );
+  }
+  return { id: roundId };
+}
+
+function pulseRevisionFilter(revision: number) {
+  return revision === 0 ? { $or: [{ revision: 0 }, { revision: { $exists: false } }] } : { revision };
 }

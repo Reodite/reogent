@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   connectDatabase: vi.fn(),
+  draftFind: vi.fn(),
+  draftFindOne: vi.fn(),
+  draftExists: vi.fn(),
+  draftUpdateOne: vi.fn(),
   roundFindOne: vi.fn(),
   roundFind: vi.fn(),
   roundFindById: vi.fn(),
@@ -28,6 +32,12 @@ const mongoSession = {
 
 vi.mock("../db", () => ({ connectDatabase: mocks.connectDatabase }));
 vi.mock("../db/models", () => ({
+  PulseDraft: {
+    find: mocks.draftFind,
+    findOne: mocks.draftFindOne,
+    exists: mocks.draftExists,
+    updateOne: mocks.draftUpdateOne,
+  },
   PulseRound: {
     findOne: mocks.roundFindOne,
     find: mocks.roundFind,
@@ -60,6 +70,7 @@ function sessionLean(value: unknown) {
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.connectDatabase.mockResolvedValue(undefined);
+  mocks.draftUpdateOne.mockResolvedValue({ matchedCount: 1 });
   mocks.voteStartSession.mockResolvedValue(mongoSession);
   mocks.roundStartSession.mockResolvedValue(mongoSession);
   mocks.userFindOneAndUpdate.mockResolvedValue({ _id: "u1" });
@@ -216,12 +227,21 @@ describe("round publishing", () => {
         publishedAt: "2026-12-03T00:00:00.000Z",
       });
       expect(mocks.roundCreate).toHaveBeenCalledWith(
-        [{ _id: 3, title: "Week 3", status: "active", publishedAt: new Date("2026-12-03T00:00:00.000Z") }],
+        [
+          {
+            _id: 3,
+            draftId: null,
+            title: "Week 3",
+            status: "active",
+            revision: 0,
+            publishedAt: new Date("2026-12-03T00:00:00.000Z"),
+          },
+        ],
         { session: mongoSession },
       );
       expect(mocks.roundFindOneAndUpdate).toHaveBeenCalledWith(
         { status: "active" },
-        { $set: { status: "locked", lockedAt: expect.any(Date) } },
+        { $set: { status: "locked", lockedAt: expect.any(Date) }, $inc: { revision: 1 } },
         { returnDocument: "after", session: mongoSession },
       );
       expect(mocks.questionInsertMany).toHaveBeenCalledWith(
@@ -254,5 +274,56 @@ describe("round publishing", () => {
     expect(mocks.counterFindOneAndUpdate.mock.calls[0]?.[2]).toMatchObject({ updatePipeline: true });
     expect(mongoSession.withTransaction).toHaveBeenCalledTimes(2);
     expect(mongoSession.endSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("publishes a revision-checked draft through the shared round transaction", async () => {
+    const publishedAt = new Date("2026-12-03T00:00:00.000Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(publishedAt);
+    mocks.draftFindOne.mockReturnValue({
+      session: () =>
+        lean({ _id: "draft-1", title: "Week 1", questions: ["First", "Second"], status: "draft", revision: 3 }),
+    });
+    mocks.counterFindOneAndUpdate.mockReturnValueOnce(lean({ value: 12 })).mockReturnValueOnce(lean({ value: 22 }));
+    mocks.roundCreate.mockResolvedValue([]);
+    mocks.questionInsertMany.mockResolvedValue([]);
+    const { publishDraftRound } = await import("./store");
+
+    try {
+      await expect(publishDraftRound("draft-1", 3)).resolves.toEqual({
+        roundId: 12,
+        title: "Week 1",
+        publishedAt: publishedAt.toISOString(),
+      });
+      expect(mocks.draftFindOne).toHaveBeenCalledWith({ _id: "draft-1", status: "draft", revision: 3 });
+      expect(mocks.roundCreate).toHaveBeenCalledWith(
+        [{ _id: 12, draftId: "draft-1", title: "Week 1", status: "active", revision: 0, publishedAt }],
+        { session: mongoSession },
+      );
+      expect(mocks.questionInsertMany).toHaveBeenCalledWith(
+        [
+          { _id: 21, roundId: 12, position: 0, text: "First" },
+          { _id: 22, roundId: 12, position: 1, text: "Second" },
+        ],
+        { session: mongoSession },
+      );
+      expect(mocks.draftUpdateOne).toHaveBeenCalledWith(
+        { _id: "draft-1", status: "draft", revision: 3 },
+        {
+          $set: {
+            status: "published",
+            revision: 4,
+            updatedAt: publishedAt,
+            publishedAt,
+            publishedRoundId: 12,
+          },
+        },
+        { session: mongoSession },
+      );
+      expect(mocks.roundFindOneAndUpdate).not.toHaveBeenCalled();
+      expect(mongoSession.withTransaction).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
