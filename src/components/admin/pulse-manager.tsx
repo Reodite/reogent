@@ -1,11 +1,11 @@
 "use client";
 
 import { useAppAuth } from "@/src/components/auth/app-auth";
-import { Icon } from "@/src/components/icons";
-import { Button, ButtonLink } from "@/src/components/ui/button";
-import { RetryAlert } from "@/src/components/ui/feedback";
-import { Heading } from "@/src/components/ui/heading";
+import { Button } from "@/src/components/ui/button";
+import { RetryAlert, StatusLine } from "@/src/components/ui/feedback";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { AdminPageHeader } from "./admin-chrome";
+import { AdminPageFrame } from "./admin-page-frame";
 import { PulseConfirmDialog } from "./pulse-confirm-dialog";
 import { PulseDraftEditor } from "./pulse-draft-editor";
 import { PulseDraftList, PulseRoundList } from "./pulse-lists";
@@ -486,38 +486,23 @@ export function PulseManager() {
   };
 
   const activeRoundCount = rounds.filter((round) => round.status === "active").length;
-  const pendingLabel = pendingAction;
   const focusPulseList = () => document.getElementById("pulse-new-draft");
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-7xl flex-col gap-6 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">
+    <AdminPageFrame>
       {!editor ? (
-        <header className="flex flex-wrap items-center gap-3">
-          <ButtonLink
-            href="/admin"
-            prefetch={false}
-            variant="ghost"
-            size="fieldIcon"
-            aria-label="Back to admin console"
-          >
-            <Icon name="arrowLeft" size={20} />
-          </ButtonLink>
-          <div className="min-w-0 flex-1">
-            <Heading as="h1" size="title">
-              Pulse
-            </Heading>
-            <p className="text-muted mt-1 text-sm">Prepare shared drafts and manage public round visibility.</p>
-          </div>
-          <Button id="pulse-new-draft" variant="primary" onClick={openNew} disabled={pending}>
-            New draft
-          </Button>
-        </header>
+        <AdminPageHeader
+          back={{ label: "Back to admin console", href: "/admin" }}
+          title="Pulse"
+          description="Prepare shared drafts and manage public round visibility."
+          actions={
+            <Button id="pulse-new-draft" variant="primary" onClick={openNew} disabled={pending}>
+              New draft
+            </Button>
+          }
+        />
       ) : null}
-      {!editor && message ? (
-        <p role="status" aria-live="polite" className="text-on-surface-variant text-sm">
-          {message}
-        </p>
-      ) : null}
+      {!editor && message ? <StatusLine>{message}</StatusLine> : null}
       {loadError ? <RetryAlert onRetry={() => void loadData()}>{loadError}</RetryAlert> : null}
 
       {editor ? (
@@ -530,7 +515,6 @@ export function PulseManager() {
           errors={fieldErrors}
           message={message}
           conflict={conflictDraft}
-          conflictMessage={message}
           conflictPending={editor.draft !== null && conflictDraftId === editor.draft.id}
           onTitleChange={(title) => {
             setFields((current) => ({ ...current, title }));
@@ -547,7 +531,7 @@ export function PulseManager() {
           onBack={backToList}
         />
       ) : (
-        <div className="grid min-w-0 gap-8 lg:grid-cols-2">
+        <div className="grid min-w-0 gap-6 xl:grid-cols-2">
           <PulseDraftList
             drafts={drafts}
             loading={loading}
@@ -575,7 +559,7 @@ export function PulseManager() {
           draft={reviewDraft}
           fields={reviewFields}
           activeRoundCount={activeRoundCount}
-          pending={pendingLabel === `publish:${reviewDraft.id}`}
+          pending={pendingAction === `publish:${reviewDraft.id}`}
           error={reviewError}
           returnFocusFallback={focusPulseList}
           onConfirm={() => void publishReviewedDraft()}
@@ -630,6 +614,6 @@ export function PulseManager() {
           }}
         />
       ) : null}
-    </main>
+    </AdminPageFrame>
   );
 }

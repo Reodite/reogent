@@ -1,9 +1,13 @@
 "use client";
 
+import { Icon } from "@/src/components/icons";
 import { Button } from "@/src/components/ui/button";
+import { StatusLine } from "@/src/components/ui/feedback";
 import { Field, TextInput } from "@/src/components/ui/form-controls";
 import { Heading } from "@/src/components/ui/heading";
+import { MAX_PULSE_QUESTION_LENGTH, MAX_PULSE_QUESTIONS } from "@/src/shared/pulse-limits";
 import type { FormEvent } from "react";
+import { AdminPageHeader, ConflictNotice } from "./admin-chrome";
 import type { PulseDraft, PulseFieldError, PulseFields } from "./pulse-types";
 
 type PulseDraftEditorProps = {
@@ -15,7 +19,6 @@ type PulseDraftEditorProps = {
   errors: PulseFieldError[];
   message: string | null;
   conflict: PulseDraft | null;
-  conflictMessage: string | null;
   conflictPending: boolean;
   onTitleChange: (title: string) => void;
   onQuestionChange: (index: number, value: string) => void;
@@ -39,7 +42,6 @@ export function PulseDraftEditor({
   errors,
   message,
   conflict,
-  conflictMessage,
   conflictPending,
   onTitleChange,
   onQuestionChange,
@@ -62,45 +64,32 @@ export function PulseDraftEditor({
       aria-label={draft ? `Edit Pulse draft ${draft.id}` : "New Pulse draft"}
       className="flex min-h-0 flex-1 flex-col gap-4"
     >
-      <header className="flex flex-wrap items-center gap-3">
-        <Button variant="ghost" onClick={onBack} disabled={saving}>
-          Back to Pulse
-        </Button>
-        <div className="min-w-0 flex-1">
-          <Heading as="h1" size="title">
-            {draft ? "Edit Pulse draft" : "New Pulse draft"}
-          </Heading>
-          <p className="text-muted mt-1 text-sm">
-            {draft ? `Shared draft · Revision ${draft.revision}` : "Save a shared draft before publishing."}
-          </p>
-        </div>
-      </header>
+      <AdminPageHeader
+        back={{ label: "Back to Pulse", onBack }}
+        title={draft ? "Edit Pulse draft" : "New Pulse draft"}
+        description={draft ? `Shared draft · Revision ${draft.revision}` : "Save a shared draft before publishing."}
+      />
 
-      {message && !conflictPending ? (
-        <p role="status" aria-live="polite" className="text-on-surface-variant text-sm">
-          {message}
-        </p>
-      ) : null}
+      {message && !conflictPending ? <StatusLine>{message}</StatusLine> : null}
       {conflictPending ? (
-        <div
-          role="alert"
-          className="border-error/30 bg-error-container/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm"
-        >
-          <p>{conflictMessage ?? "This draft changed on the server."} Your form values are unchanged.</p>
-          {conflict ? (
-            <Button size="compact" onClick={onLoadLatest}>
-              Load latest server version
-            </Button>
-          ) : (
-            <Button size="compact" onClick={onRetryLatest}>
-              Retry loading latest
-            </Button>
-          )}
-        </div>
+        <ConflictNotice
+          message={`${message ?? "This draft changed on the server."} Your form values are unchanged.`}
+          action={
+            conflict ? (
+              <Button size="compact" onClick={onLoadLatest}>
+                Load latest server version
+              </Button>
+            ) : (
+              <Button size="compact" onClick={onRetryLatest}>
+                Retry loading latest
+              </Button>
+            )
+          }
+        />
       ) : null}
 
       <form onSubmit={onSave} className="flex min-h-0 flex-1 flex-col gap-4">
-        <div className="neu-panel bg-surface flex flex-col gap-4 rounded-2xl p-4 sm:p-6">
+        <div className="neu-panel bg-surface flex flex-col gap-5 rounded-2xl p-4 sm:p-6">
           <Field label="Title (optional)" htmlFor="pulse-draft-title" error={titleError?.message}>
             <TextInput
               id="pulse-draft-title"
@@ -111,95 +100,101 @@ export function PulseDraftEditor({
               disabled={saving}
             />
           </Field>
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <Heading as="h2" size="subsection">
-                Ordered questions
-              </Heading>
-              <p className="text-muted mt-1 text-xs">
-                Publication requires 1–64 unique questions, each up to 280 characters.
-              </p>
+
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="min-w-0">
+                <Heading as="h2" size="subsection">
+                  Ordered questions
+                </Heading>
+                <p className="text-muted mt-1 text-xs">
+                  Publication requires 1–{MAX_PULSE_QUESTIONS} unique questions, each up to {MAX_PULSE_QUESTION_LENGTH}{" "}
+                  characters.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="compact"
+                onClick={onAddQuestion}
+                disabled={saving || fields.questions.length >= MAX_PULSE_QUESTIONS}
+              >
+                <Icon name="add" size={14} />
+                Add question
+              </Button>
             </div>
-            <Button
-              type="button"
-              size="compact"
-              onClick={onAddQuestion}
-              disabled={saving || fields.questions.length >= 64}
-            >
-              Add question
-            </Button>
-          </div>
-          {listError ? (
-            <p role="alert" className="text-error text-sm">
-              {listError.message}
-            </p>
-          ) : null}
-          {fields.questions.length === 0 ? (
-            <p className="neu-inset bg-surface-container-low text-muted rounded-lg p-4 text-sm">
-              No questions yet. Add one to continue.
-            </p>
-          ) : (
-            <ol className="flex flex-col gap-3">
-              {fields.questions.map((question, index) => {
-                const key = questionKeys[index] ?? index;
-                const error = questionError(index);
-                const fieldId = `pulse-question-${key}`;
-                return (
-                  <li
-                    key={key}
-                    className="neu-inset bg-surface-container-low flex min-w-0 flex-col gap-3 rounded-xl p-3 sm:p-4"
-                  >
-                    <Field label={`Question ${index + 1}`} htmlFor={fieldId} error={error?.message}>
-                      <textarea
-                        id={fieldId}
-                        value={question}
-                        onChange={(event) => onQuestionChange(index, event.target.value)}
-                        aria-invalid={error ? true : undefined}
-                        aria-describedby={error ? `${fieldId}-error` : `${fieldId}-hint`}
-                        disabled={saving}
-                        className="neu-inset bg-surface-container-low text-on-surface placeholder:text-muted focus-visible:ring-primary/40 aria-[invalid=true]:ring-error/30 min-h-20 w-full rounded-lg px-3 py-2 text-sm leading-relaxed focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-none disabled:opacity-55 aria-[invalid=true]:ring-2"
-                      />
-                      {!error ? (
+
+            {listError ? (
+              <p role="alert" className="text-error text-sm">
+                {listError.message}
+              </p>
+            ) : null}
+
+            {fields.questions.length === 0 ? (
+              <p className="neu-inset bg-surface-container-low text-muted rounded-lg p-4 text-sm">
+                No questions yet. Add one to continue.
+              </p>
+            ) : (
+              <ol className="flex flex-col">
+                {fields.questions.map((question, index) => {
+                  const key = questionKeys[index] ?? index;
+                  const error = questionError(index);
+                  const fieldId = `pulse-question-${key}`;
+                  const length = question.trim().length;
+                  return (
+                    <li
+                      key={key}
+                      className="border-border-subtle flex min-w-0 flex-col gap-2 border-b py-4 first:pt-0 last:border-b-0 last:pb-0"
+                    >
+                      <Field label={`Question ${index + 1}`} htmlFor={fieldId} error={error?.message}>
+                        <textarea
+                          id={fieldId}
+                          value={question}
+                          onChange={(event) => onQuestionChange(index, event.target.value)}
+                          aria-invalid={error ? true : undefined}
+                          aria-describedby={error ? `${fieldId}-error` : `${fieldId}-hint`}
+                          disabled={saving}
+                          className="neu-inset bg-surface-container-low text-on-surface placeholder:text-muted focus-visible:ring-primary/40 aria-[invalid=true]:ring-error/30 min-h-20 w-full rounded-lg px-3 py-2 text-sm leading-relaxed focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-none disabled:opacity-55 aria-[invalid=true]:ring-2"
+                        />
+                      </Field>
+                      <div className="flex items-center justify-between gap-2">
                         <p id={`${fieldId}-hint`} className="text-muted text-xs">
-                          {question.trim().length} characters · Published questions must be 280 or fewer.
+                          {length} / {MAX_PULSE_QUESTION_LENGTH}
                         </p>
-                      ) : null}
-                    </Field>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        size="compact"
-                        aria-label={`Move question ${index + 1} up`}
-                        onClick={() => onMoveQuestion(index, -1)}
-                        disabled={saving || index === 0}
-                      >
-                        Move up
-                      </Button>
-                      <Button
-                        type="button"
-                        size="compact"
-                        aria-label={`Move question ${index + 1} down`}
-                        onClick={() => onMoveQuestion(index, 1)}
-                        disabled={saving || index === fields.questions.length - 1}
-                      >
-                        Move down
-                      </Button>
-                      <Button
-                        type="button"
-                        size="compact"
-                        variant="danger"
-                        aria-label={`Remove question ${index + 1}`}
-                        onClick={() => onRemoveQuestion(index)}
-                        disabled={saving}
-                      >
-                        Remove question
-                      </Button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="denseIcon"
+                            aria-label={`Move question ${index + 1} up`}
+                            onClick={() => onMoveQuestion(index, -1)}
+                            disabled={saving || index === 0}
+                          >
+                            <Icon name="arrowUp" size={16} />
+                          </Button>
+                          <Button
+                            size="denseIcon"
+                            aria-label={`Move question ${index + 1} down`}
+                            onClick={() => onMoveQuestion(index, 1)}
+                            disabled={saving || index === fields.questions.length - 1}
+                          >
+                            <Icon name="arrowDown" size={16} />
+                          </Button>
+                          <Button
+                            size="denseIcon"
+                            variant="danger"
+                            aria-label={`Remove question ${index + 1}`}
+                            onClick={() => onRemoveQuestion(index)}
+                            disabled={saving}
+                          >
+                            <Icon name="trash" size={16} />
+                          </Button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
+
           <footer className="border-border-subtle flex flex-wrap items-center justify-between gap-3 border-t pt-4">
             <p className="text-muted text-xs">
               {dirty ? "Unsaved changes" : draft ? "Saved on server" : "New shared draft"}
