@@ -10,6 +10,7 @@ const CREATE_FIELDS = ["slug", "title", "date", "summary", "author", "content"] 
 const PATCH_FIELDS = ["title", "date", "summary", "author", "content"] as const;
 
 export type AnnouncementStatus = "draft" | "published" | "unpublished";
+export type AnnouncementStatusFilter = AnnouncementStatus | "all";
 export type AnnouncementDocument = InferMongooseSchemaType<typeof AnnouncementRecord.schema>;
 export type AnnouncementCreate = Omit<AnnouncementEditable, "slug"> & { slug: string };
 export type AnnouncementPatch = Partial<Omit<AnnouncementEditable, "slug">>;
@@ -21,6 +22,12 @@ type AnnouncementEditable = {
   author: string;
   content: string;
 };
+
+const ANNOUNCEMENT_STATUSES = new Set<AnnouncementStatus>(["draft", "published", "unpublished"]);
+
+export function isAnnouncementStatusFilter(value: string): value is AnnouncementStatusFilter {
+  return value === "all" || ANNOUNCEMENT_STATUSES.has(value as AnnouncementStatus);
+}
 
 export class AnnouncementError extends Error {
   constructor(
@@ -117,16 +124,31 @@ function toAdminDocument(document: AnnouncementDocument) {
     author: document.author,
     content: document.content,
     status: document.status as AnnouncementStatus,
+    revision: document.revision ?? 0,
     createdAt: document.createdAt,
     updatedAt: document.updatedAt,
     publishedAt: document.publishedAt,
   };
 }
 
+function revisionFilter(revision: number) {
+  return revision === 0 ? { $or: [{ revision: 0 }, { revision: { $exists: false } }] } : { revision };
+}
+
+export async function listAnnouncements(status: AnnouncementStatusFilter = "all") {
+  if (!isAnnouncementStatusFilter(status)) {
+    throw new AnnouncementError("validation", "Invalid announcement status filter", ["status"]);
+  }
+  await connectDatabase();
+  const filter = status === "all" ? {} : { status };
+  const documents = await AnnouncementRecord.find(filter).sort({ date: -1, slug: 1 }).lean();
+  return documents.map((document) => toAdminDocument(document as AnnouncementDocument));
+}
+
 export async function createAnnouncement(input: AnnouncementCreate) {
   await connectDatabase();
   try {
-    const document = await AnnouncementRecord.create({ ...input, status: "draft", publishedAt: null });
+    const document = await AnnouncementRecord.create({ ...input, status: "draft", revision: 0, publishedAt: null });
     return toAdminDocument(document.toObject() as AnnouncementDocument);
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
@@ -136,37 +158,63 @@ export async function createAnnouncement(input: AnnouncementCreate) {
   }
 }
 
-export async function updateAnnouncement(slug: string, patch: AnnouncementPatch) {
+export async function updateAnnouncement(slug: string, expectedRevision: number, patch: AnnouncementPatch) {
   await connectDatabase();
   const document = await AnnouncementRecord.findOneAndUpdate(
-    { slug },
-    { $set: { ...patch, updatedAt: new Date() } },
+    { slug, ...revisionFilter(expectedRevision) },
+    { $set: { ...patch, revision: expectedRevision + 1, updatedAt: new Date() } },
     { returnDocument: "after", runValidators: true },
   ).lean();
-  if (!document) throw new AnnouncementError("not_found", "Announcement not found");
+  if (!document) {
+    if (!(await AnnouncementRecord.exists({ slug })))
+      throw new AnnouncementError("not_found", "Announcement not found");
+    throw new AnnouncementError("conflict", "Announcement changed since it was loaded");
+  }
   return toAdminDocument(document as AnnouncementDocument);
 }
 
-async function transitionAnnouncement(slug: string, from: AnnouncementStatus[], to: AnnouncementStatus) {
+export async function deleteAnnouncement(slug: string, expectedRevision: number) {
+  await connectDatabase();
+  const deleted = await AnnouncementRecord.findOneAndDelete({
+    slug,
+    status: { $in: ["draft", "unpublished"] },
+    ...revisionFilter(expectedRevision),
+  }).lean();
+  if (deleted) return toAdminDocument(deleted as AnnouncementDocument);
+  const existing = await AnnouncementRecord.findOne({ slug }).select({ status: 1, revision: 1 }).lean();
+  if (!existing) throw new AnnouncementError("not_found", "Announcement not found");
+  throw new AnnouncementError("conflict", "Announcement changed or must be unpublished before deletion");
+}
+
+async function transitionAnnouncement(
+  slug: string,
+  expectedRevision: number,
+  from: AnnouncementStatus[],
+  to: AnnouncementStatus,
+) {
   await connectDatabase();
   const now = new Date();
   const update =
     to === "published"
-      ? { $set: { status: to, publishedAt: now, updatedAt: now } }
-      : { $set: { status: to, updatedAt: now } };
-  const document = await AnnouncementRecord.findOneAndUpdate({ slug, status: { $in: from } }, update, {
-    returnDocument: "after",
-    runValidators: true,
-  }).lean();
+      ? { $set: { status: to, publishedAt: now, updatedAt: now, revision: expectedRevision + 1 } }
+      : { $set: { status: to, updatedAt: now, revision: expectedRevision + 1 } };
+  const document = await AnnouncementRecord.findOneAndUpdate(
+    { slug, status: { $in: from }, ...revisionFilter(expectedRevision) },
+    update,
+    { returnDocument: "after", runValidators: true },
+  ).lean();
   if (document) return toAdminDocument(document as AnnouncementDocument);
   if (!(await AnnouncementRecord.exists({ slug }))) throw new AnnouncementError("not_found", "Announcement not found");
-  throw new AnnouncementError("conflict", `Cannot transition announcement to ${to}`);
+  throw new AnnouncementError(
+    "conflict",
+    `Cannot transition announcement to ${to} from the current revision or status`,
+  );
 }
 
-export function publishAnnouncement(slug: string) {
-  return transitionAnnouncement(slug, ["draft", "unpublished"], "published");
+export function publishAnnouncement(slug: string, expectedRevision: number) {
+  return transitionAnnouncement(slug, expectedRevision, ["draft", "unpublished"], "published");
 }
 
-export function unpublishAnnouncement(slug: string) {
-  return transitionAnnouncement(slug, ["published"], "unpublished");
+export function unpublishAnnouncement(slug: string, expectedRevision: number) {
+  return transitionAnnouncement(slug, expectedRevision, ["published"], "unpublished");
 }

@@ -8,6 +8,14 @@ services:
     volumes:
       - ./scripts/mongo-create-app-user.js:/docker-entrypoint-initdb.d/20-create-app-user.js:ro
 
+  app:
+    environment:
+      MONGODB_URI: mongodb://${MONGODB_APP_USERNAME:?Run npm run setup:mongo}:${MONGODB_APP_PASSWORD:?Run npm run setup:mongo}@mongo:27017/reodite?authSource=reodite&replicaSet=rs0
+
+  dev:
+    environment:
+      MONGODB_URI: mongodb://${MONGODB_APP_USERNAME:?Run npm run setup:mongo}:${MONGODB_APP_PASSWORD:?Run npm run setup:mongo}@mongo:27017/reodite?authSource=reodite&replicaSet=rs0
+
   backup:
     profiles: ["ops", "local-mongo"]
     environment:

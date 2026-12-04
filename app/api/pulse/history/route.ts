@@ -2,8 +2,7 @@ import { requireUser } from "@/src/server/auth";
 import { getRoundHistory } from "@/src/server/pulse/store";
 import { json, serverError } from "../../http";
 
-/** GET /api/pulse/history — locked rounds newest first with final tallies.
- *  Tallies are always included: a locked round can no longer be anchored. */
+/** GET /api/pulse/history — public rounds newest first; active tallies appear after the caller votes. */
 export async function GET(request: Request): Promise<Response> {
   try {
     const user = await requireUser(request);
@@ -14,13 +13,18 @@ export async function GET(request: Request): Promise<Response> {
         id: round.id,
         title: round.title,
         published_at: round.publishedAt,
-        questions: questions.map((q) => ({
-          id: q.id,
-          text: q.text,
-          my_agree: q.myAgree,
-          agree_count: q.agreeCount,
-          disagree_count: q.disagreeCount,
-        })),
+        status: round.status,
+        questions: questions.map((q) =>
+          round.status === "active" && q.myAgree === null
+            ? { id: q.id, text: q.text }
+            : {
+                id: q.id,
+                text: q.text,
+                my_agree: q.myAgree,
+                agree_count: q.agreeCount,
+                disagree_count: q.disagreeCount,
+              },
+        ),
       })),
     });
   } catch (e) {

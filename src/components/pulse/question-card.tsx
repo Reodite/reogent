@@ -172,9 +172,16 @@ export function PulseQuestionCard({ card, onVote }: { card: PulseCardData; onVot
   );
 }
 
-/** The voted card: same layout, recessed and dimmed, with disagree% left and
- *  agree% right. Also renders locked-round results in the history list. */
-export function ShadowCard({ card, reduce }: { card: PulseCardData; reduce: boolean }) {
+/** The result card: shows available tallies and keeps unvoted active-round results hidden. */
+export function ShadowCard({
+  card,
+  reduce,
+  active = false,
+}: {
+  card: PulseCardData;
+  reduce: boolean;
+  active?: boolean;
+}) {
   const known = card.agreeCount !== undefined && card.disagreeCount !== undefined;
   const agreeCount = card.agreeCount ?? 0;
   const total = agreeCount + (card.disagreeCount ?? 0);
@@ -182,7 +189,9 @@ export function ShadowCard({ card, reduce }: { card: PulseCardData; reduce: bool
   const disagreePct = known && total > 0 ? 100 - agreePct : 0;
   const label = known
     ? `${disagreePct}% disagree, ${agreePct}% agree, ${total} ${total === 1 ? "vote" : "votes"}`
-    : "Recording your vote";
+    : active
+      ? "Voting is open in the Pulse feed"
+      : "Recording your vote";
 
   return (
     <motion.article
@@ -223,7 +232,11 @@ export function ShadowCard({ card, reduce }: { card: PulseCardData; reduce: bool
         </span>
       </div>
       <p className="text-muted mt-2 text-center text-xs">
-        {known ? `${total.toLocaleString()} ${total === 1 ? "vote" : "votes"}` : "Recording your vote…"}
+        {known
+          ? `${total.toLocaleString()} ${total === 1 ? "vote" : "votes"}`
+          : active
+            ? "Vote in the Pulse feed above."
+            : "Recording your vote…"}
       </p>
     </motion.article>
   );

@@ -64,6 +64,17 @@ type RetryAlertProps = Omit<ComponentPropsWithoutRef<"p">, "children"> & {
   variant?: keyof typeof ALERT_VARIANT_CLASSES;
 };
 
+type StatusLineProps = Omit<ComponentPropsWithoutRef<"p">, "children" | "role"> & { children: ReactNode };
+
+/** Announces an inline result without moving focus. */
+export function StatusLine({ children, className, ...props }: StatusLineProps) {
+  return (
+    <p role="status" aria-live="polite" className={`text-on-surface-variant text-sm ${className ?? ""}`} {...props}>
+      {children}
+    </p>
+  );
+}
+
 /** Renders a compact load-failure callout with an optional inline retry action. */
 export function RetryAlert({ children, onRetry, variant = "solid", className, ...props }: RetryAlertProps) {
   const classes = ["border-error/30 rounded-lg border px-3 py-2 text-sm", ALERT_VARIANT_CLASSES[variant], className]

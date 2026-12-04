@@ -9,8 +9,12 @@ vi.mock("@/src/server/announcements/publishing", async (importOriginal) => {
 });
 const { POST } = await import("./route");
 
-const request = () =>
-  new Request("http://localhost/api/admin/announcements/campus-update/unpublish", { method: "POST" });
+const request = (body = '{"revision":2}') =>
+  new Request("http://localhost/api/admin/announcements/campus-update/unpublish", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+  });
 
 beforeEach(() => {
   mocks.requireUser.mockReset().mockResolvedValue({ sub: "admin-1", username: "admin" });
@@ -19,12 +23,20 @@ beforeEach(() => {
 });
 
 describe("POST /api/admin/announcements/[slug]/unpublish", () => {
-  it("authorizes each transition and passes only the route slug", async () => {
+  it("authorizes each transition and passes the route slug and revision", async () => {
     mocks.requireUser.mockResolvedValueOnce(new Response(null, { status: 401 }));
     expect((await POST(request(), { params: Promise.resolve({ slug: "campus-update" }) })).status).toBe(401);
     const response = await POST(request(), { params: Promise.resolve({ slug: "campus-update" }) });
     expect(response.status).toBe(200);
-    expect(mocks.unpublishAnnouncement).toHaveBeenCalledExactlyOnceWith("campus-update");
+    expect(mocks.unpublishAnnouncement).toHaveBeenCalledExactlyOnceWith("campus-update", 2);
+  });
+
+  it("rejects missing and invalid revisions", async () => {
+    expect((await POST(request("{}"), { params: Promise.resolve({ slug: "campus-update" }) })).status).toBe(400);
+    expect(
+      (await POST(request('{"revision":-1}'), { params: Promise.resolve({ slug: "campus-update" }) })).status,
+    ).toBe(400);
+    expect(mocks.unpublishAnnouncement).not.toHaveBeenCalled();
   });
 
   it("maps missing slugs to not found", async () => {

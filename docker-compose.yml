@@ -98,7 +98,7 @@ services:
       start_period: 10s
 
   meilisearch:
-    image: getmeili/meilisearch:v1
+    image: getmeili/meilisearch:v1.58.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:${MEILISEARCH_PORT:-7700}:7700"

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import * as jose from "jose";
+import { cookies } from "next/headers";
 import { connectDatabase } from "./db";
 import { User } from "./db/models";
 
@@ -70,8 +71,7 @@ export function readCookie(request: Request, name: string): string | undefined {
 const authBypassed = () => process.env.AUTH_ENABLED === "false" && process.env.NODE_ENV !== "production";
 const LOCAL_USER: AuthedUser = { sub: "default", username: "local" };
 
-async function readVerifiedSession(request: Request): Promise<DeletionUser | null> {
-  const token = readCookie(request, SESSION_COOKIE);
+async function verifySessionToken(token: string | undefined): Promise<DeletionUser | null> {
   if (!token) return null;
   try {
     const { payload } = await jose.jwtVerify(token, getSecret(), {
@@ -98,6 +98,10 @@ async function readVerifiedSession(request: Request): Promise<DeletionUser | nul
   }
 }
 
+async function readVerifiedSession(request: Request): Promise<DeletionUser | null> {
+  return verifySessionToken(readCookie(request, SESSION_COOKIE));
+}
+
 /** Verifies the session cookie and returns its user, or null when absent, expired, or invalid. */
 export async function readSession(request: Request): Promise<AuthedUser | null> {
   if (authBypassed()) return LOCAL_USER;
@@ -121,6 +125,17 @@ export async function requireUser(request: Request): Promise<AuthedUser | Respon
     return unauthorized("Account is unavailable. Sign in again.");
   }
   return user;
+}
+
+/** Returns the authorized user for a server-rendered page, or null when signed out. */
+export async function requirePageUser(): Promise<AuthedUser | null> {
+  if (authBypassed()) return LOCAL_USER;
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const session = await verifySessionToken(token);
+  if (!session) return null;
+  await connectDatabase();
+  if (!(await User.exists({ _id: session.sub, deletionPending: { $ne: true } }))) return null;
+  return { sub: session.sub, username: session.username };
 }
 
 /** Returns whether the current database account has the admin role bit. */

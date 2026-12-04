@@ -2,10 +2,9 @@ import { Icon } from "@/src/components/icons";
 import { BackLink } from "@/src/components/ui/button";
 import { Heading } from "@/src/components/ui/heading";
 import { WorkspaceCanvas, WorkspacePage } from "@/src/components/ui/workspace";
+import { AnnouncementMarkdown } from "@/src/components/unity/announcement-markdown";
 import type { Announcement } from "@/src/server/announcements";
 import Link from "next/link";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 
 const dateFormat = new Intl.DateTimeFormat("en-CA", { dateStyle: "long", timeZone: "UTC" });
 
@@ -74,29 +73,7 @@ export function AnnouncementDetails({ announcement }: { announcement: Announceme
       <WorkspaceCanvas padding="md" role="region" aria-label="Announcement details" tabIndex={0}>
         <article className="mx-auto w-full max-w-[70ch] text-sm">
           <p className="text-on-surface-variant mb-6 text-base leading-relaxed break-words">{announcement.summary}</p>
-          <div className="assistant-markdown">
-            <Markdown
-              remarkPlugins={[remarkGfm]}
-              skipHtml
-              components={{
-                h1: ({ children }) => <Heading>{children}</Heading>,
-                table: ({ children }) => (
-                  // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users scroll wide tables within the article.
-                  <section className="markdown-table-wrap" aria-label="Announcement table" tabIndex={0}>
-                    <table>{children}</table>
-                  </section>
-                ),
-                pre: ({ children }) => (
-                  // biome-ignore lint/a11y/noNoninteractiveTabindex lint/a11y/useSemanticElements: The named pre retains code formatting and supports keyboard scrolling.
-                  <pre role="region" aria-label="Code example" tabIndex={0}>
-                    {children}
-                  </pre>
-                ),
-              }}
-            >
-              {announcement.content}
-            </Markdown>
-          </div>
+          <AnnouncementMarkdown content={announcement.content} />
         </article>
       </WorkspaceCanvas>
     </WorkspacePage>

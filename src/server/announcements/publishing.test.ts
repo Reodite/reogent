@@ -1,11 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AnnouncementError,
+  listAnnouncements,
   MAX_ANNOUNCEMENT_CONTENT_BYTES,
   MAX_ANNOUNCEMENT_REQUEST_BYTES,
   validateAnnouncementCreate,
   validateAnnouncementPatch,
 } from "./publishing";
+
+const mocks = vi.hoisted(() => ({ connectDatabase: vi.fn(), find: vi.fn() }));
+vi.mock("@/src/server/db", () => ({ connectDatabase: mocks.connectDatabase }));
+vi.mock("@/src/server/db/models", () => ({ AnnouncementRecord: { schema: {}, find: mocks.find } }));
 
 const announcement = {
   slug: "campus-update",
@@ -25,6 +30,24 @@ function expectValidationError(action: () => unknown, field: string) {
     expect(error).toMatchObject({ code: "validation", fields: expect.arrayContaining([field]) });
   }
 }
+
+beforeEach(() => {
+  mocks.connectDatabase.mockReset().mockResolvedValue(undefined);
+  mocks.find.mockReset().mockReturnValue({
+    sort: () => ({
+      lean: async () => [
+        {
+          ...announcement,
+          status: "draft",
+          revision: 2,
+          createdAt: new Date("2026-10-01T00:00:00Z"),
+          updatedAt: new Date("2026-10-02T00:00:00Z"),
+          publishedAt: null,
+        },
+      ],
+    }),
+  });
+});
 
 describe("announcement validation", () => {
   it("requires all create fields and normalizes without mutating input", () => {
@@ -80,5 +103,39 @@ describe("announcement validation", () => {
     expect(validateAnnouncementPatch({ summary: " Revised " })).toEqual({ summary: "Revised" });
     expectValidationError(() => validateAnnouncementPatch({}), "At least one editable field is required");
     expectValidationError(() => validateAnnouncementPatch({ summary: "  " }), "summary must be a non-empty string");
+  });
+});
+
+describe("listAnnouncements", () => {
+  it("lists all statuses with a stable date and slug order", async () => {
+    const result = await listAnnouncements();
+    expect(mocks.find).toHaveBeenCalledExactlyOnceWith({});
+    expect(result[0]).toMatchObject({ slug: announcement.slug, status: "draft", revision: 2 });
+  });
+
+  it.each(["draft", "published", "unpublished"] as const)("filters %s records", async (status) => {
+    await listAnnouncements(status);
+    expect(mocks.find).toHaveBeenCalledExactlyOnceWith({ status });
+  });
+
+  it("rejects unsupported filters before connecting to MongoDB", async () => {
+    await expect(listAnnouncements("archived" as never)).rejects.toMatchObject({
+      code: "validation",
+      fields: ["status"],
+    });
+    expect(mocks.connectDatabase).not.toHaveBeenCalled();
+    expect(mocks.find).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["all", true],
+    ["draft", true],
+    ["published", true],
+    ["unpublished", true],
+    ["archived", false],
+    ["", false],
+  ])("classifies announcement status filter %j", async (value, expected) => {
+    const { isAnnouncementStatusFilter } = await import("./publishing");
+    expect(isAnnouncementStatusFilter(value)).toBe(expected);
   });
 });

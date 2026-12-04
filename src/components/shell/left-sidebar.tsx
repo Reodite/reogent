@@ -10,12 +10,60 @@ import { SidebarItemButton, SidebarListItem, SidebarListNav } from "@/src/compon
 import { ToolList } from "@/src/components/shell/tool-list";
 import { UserMenu } from "@/src/components/shell/user-menu";
 import { Button, CloseButton } from "@/src/components/ui/button";
+import { useEffect, useRef, useState } from "react";
 
 const UNITY_ITEMS: { path: string; label: string; icon: IconName }[] = [
   { path: "/app/announcements", label: "Announcements", icon: "announcement" },
   { path: "/app/pulse", label: "Pulse", icon: "group" },
   { path: "/app/pulse/schedule", label: "Schedule", icon: "calendar" },
 ];
+
+function AdminAccessLink({ collapsed, active, onClick }: { collapsed: boolean; active: boolean; onClick: () => void }) {
+  const { user, getUserId } = useAppAuth();
+  const [access, setAccess] = useState<{ userId: string; requestId: number; isAdmin: boolean } | null>(null);
+  const requestId = useRef(0);
+  const userId = user?.userId;
+
+  useEffect(() => {
+    const currentRequest = ++requestId.current;
+    let active = true;
+    setAccess(null);
+
+    const loadAccess = async () => {
+      const currentUserId = await getUserId();
+      if (!active || !currentUserId || currentUserId !== userId) return;
+      const response = await fetch("/api/auth/admin-access", {
+        headers: { "X-Reodite-User": currentUserId },
+        cache: "no-store",
+      });
+      if (!response.ok) return;
+      const result: unknown = await response.json();
+      const isAdmin = result !== null && typeof result === "object" && "isAdmin" in result && result.isAdmin === true;
+      if (active && requestId.current === currentRequest && currentUserId === userId) {
+        setAccess({ userId: currentUserId, requestId: currentRequest, isAdmin });
+      }
+    };
+
+    void loadAccess().catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [getUserId, userId]);
+
+  if (!userId || access?.userId !== userId || access.requestId !== requestId.current || !access.isAdmin) return null;
+
+  return (
+    <SidebarListItem>
+      <SidebarItemButton
+        label="Admin console"
+        icon={<Icon name="briefcase" size={16} className="shrink-0" />}
+        active={active}
+        collapsed={collapsed}
+        onClick={onClick}
+      />
+    </SidebarListItem>
+  );
+}
 
 function UnitySidebar({ collapsed = false, onSelect }: { collapsed?: boolean; onSelect?: () => void }) {
   const navigation = useShellNavigation();
@@ -40,6 +88,14 @@ function UnitySidebar({ collapsed = false, onSelect }: { collapsed?: boolean; on
           </SidebarListItem>
         );
       })}
+      <AdminAccessLink
+        collapsed={collapsed}
+        active={pathname === "/admin" || pathname.startsWith("/admin/")}
+        onClick={() => {
+          navigation.push("/admin");
+          onSelect?.();
+        }}
+      />
     </SidebarListNav>
   );
 }

@@ -2,6 +2,7 @@
 
 import { useApi } from "@/src/components/providers";
 import { RetryState } from "@/src/components/ui/feedback";
+import { Heading } from "@/src/components/ui/heading";
 import { announce } from "@/src/components/ui/live-region";
 import { WorkspaceCanvas, WorkspacePage } from "@/src/components/ui/workspace";
 import { ApiError } from "@/src/lib/api-types";
@@ -10,12 +11,12 @@ import { PulseHistory } from "./pulse-history";
 import { PulseCardsLoading, PulseQuestionCard, type PulseCardData } from "./question-card";
 
 interface FeedData {
-  round: { id: number; title: string | null } | null;
-  questions: PulseCardData[];
+  rounds: { id: number; title: string | null }[];
+  questions: (PulseCardData & { roundId: number; roundTitle: string | null })[];
 }
 
 /**
- * The Pulse page body: fetches the active round and orchestrates votes.
+ * The Pulse page body: fetches active rounds and orchestrates votes.
  * A vote flips the card to a pending shadow immediately, then reconciles with
  * the stored vote and tallies from the server; a failure reverts the card.
  */
@@ -30,10 +31,12 @@ export function PulseFeed() {
     try {
       const data = await api.getPulseFeed();
       setFeed({
-        round: data.round ? { id: data.round.id, title: data.round.title } : null,
+        rounds: data.rounds.map((round) => ({ id: round.id, title: round.title })),
         questions: data.questions.map((q) => ({
           id: q.id,
           text: q.text,
+          roundId: q.round_id,
+          roundTitle: q.round_title,
           myAgree: q.my_agree,
           agreeCount: q.agree_count,
           disagreeCount: q.disagree_count,
@@ -83,14 +86,23 @@ export function PulseFeed() {
   );
 
   const loading = !feed && !error;
-  const empty = feed && (!feed.round || feed.questions.length === 0);
+  const empty = feed && (feed.rounds.length === 0 || feed.questions.length === 0);
+  const groups = feed ? feed.rounds.map((round) => ({ round, questions: [] as FeedData["questions"] })) : [];
+  const groupsById = new Map(groups.map((group) => [group.round.id, group]));
+  for (const question of feed?.questions ?? []) groupsById.get(question.roundId)?.questions.push(question);
+  const description =
+    feed?.rounds.length === 1
+      ? (feed.rounds[0]?.title ?? "Vote on the questions UBC students are discussing now.")
+      : feed && feed.rounds.length > 1
+        ? `Vote on questions from ${feed.rounds.length} active rounds.`
+        : "Vote on the questions UBC students are discussing now.";
 
   return (
     <WorkspacePage
       composition="single"
       title="Pulse"
-      description={feed?.round?.title ?? "Vote on the questions UBC students are discussing now."}
-      keepDescriptionOnPhones={!!feed?.round?.title}
+      description={description}
+      keepDescriptionOnPhones={feed?.rounds.length === 1 && !!feed.rounds[0]?.title}
     >
       <WorkspaceCanvas padding="md">
         <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
@@ -106,7 +118,7 @@ export function PulseFeed() {
             ) : null}
             {empty ? (
               <p className="ui-content-enter text-muted py-8 text-center text-sm">
-                No active round right now. Check back soon.
+                No active questions right now. Check back soon.
               </p>
             ) : null}
             {feed && !empty ? (
@@ -114,12 +126,19 @@ export function PulseFeed() {
                 <p className="text-muted text-sm">
                   Swipe right to agree, left to disagree. Results show once you vote.
                 </p>
-                {feed.questions.map((question) => (
-                  <PulseQuestionCard
-                    key={question.id}
-                    card={question}
-                    onVote={(agree) => void handleVote(question.id, agree)}
-                  />
+                {groups.map(({ round, questions }) => (
+                  <section key={round.id} aria-labelledby={`pulse-round-${round.id}`} className="flex flex-col gap-3">
+                    <Heading as="h2" size="label" tone="muted" id={`pulse-round-${round.id}`}>
+                      {round.title ? `${round.title} · Round ${round.id}` : `Round ${round.id}`}
+                    </Heading>
+                    {questions.map((question) => (
+                      <PulseQuestionCard
+                        key={question.id}
+                        card={question}
+                        onVote={(agree) => void handleVote(question.id, agree)}
+                      />
+                    ))}
+                  </section>
                 ))}
               </>
             ) : null}

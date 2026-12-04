@@ -1,11 +1,30 @@
 import {
   createAnnouncement,
+  isAnnouncementStatusFilter,
+  listAnnouncements,
   MAX_ANNOUNCEMENT_REQUEST_BYTES,
   validateAnnouncementCreate,
 } from "@/src/server/announcements/publishing";
 import { hasAdminRole, requireUser } from "@/src/server/auth";
 import { json, readJsonObject } from "../../http";
 import { announcementErrorResponse } from "./http";
+
+export async function GET(request: Request): Promise<Response> {
+  try {
+    const user = await requireUser(request);
+    if (user instanceof Response) return user;
+    if (!(await hasAdminRole(user.sub))) return json({ error: "Announcement publishing permission required" }, 403);
+
+    const requestedStatus = new URL(request.url).searchParams.get("status");
+    if (requestedStatus !== null && !isAnnouncementStatusFilter(requestedStatus)) {
+      return json({ error: "Invalid announcement status filter", fields: ["status"] }, 400);
+    }
+    const status = requestedStatus ?? "all";
+    return json({ announcements: await listAnnouncements(status) });
+  } catch (error) {
+    return announcementErrorResponse(error);
+  }
+}
 
 export async function POST(request: Request): Promise<Response> {
   try {

@@ -84,11 +84,11 @@ export interface ChatApi {
   }>;
   /** GET /api/course-index: public code/title/prereq/coreq catalog for client-side prerequisite graphs. */
   getCourseIndex(): Promise<{ courses: CourseIndexEntry[] }>;
-  /** GET /api/pulse — active round feed; tallies included only for questions the caller voted on. */
+  /** GET /api/pulse — all active rounds; tallies appear only for questions the caller voted on. */
   getPulseFeed(): Promise<PulseFeed>;
   /** POST /api/pulse/vote — records a first-write-wins vote; returns the stored vote with tallies. */
   votePulse(questionId: number, agree: boolean): Promise<PulseVoteResult>;
-  /** GET /api/pulse/history — locked rounds with final tallies, newest first. */
+  /** GET /api/pulse/history — active and locked rounds; active tallies appear after voting. */
   getPulseHistory(): Promise<PulseHistory>;
   /** GET /api/plan — the caller's saved degree plan, or null. Opaque to this layer; the planner store owns the shape. */
   getPlan(): Promise<{ plan: unknown | null }>;

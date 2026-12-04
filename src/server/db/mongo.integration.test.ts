@@ -6,6 +6,8 @@ import { consumeDailyChatMessage, deleteAccount, getAccount, hasAccountDeletionR
 import { getAnnouncement, getAnnouncements } from "../announcements";
 import {
   createAnnouncement,
+  deleteAnnouncement,
+  listAnnouncements,
   publishAnnouncement,
   unpublishAnnouncement,
   updateAnnouncement,
@@ -19,9 +21,11 @@ import {
   AccountDeletionReceipt,
   AnnouncementRecord,
   BuildingFavorite,
+  Counter,
   DegreePlan,
   Message,
   OAuthAccount,
+  PulseDraft,
   PulseQuestion,
   PulseRound,
   PulseVote,
@@ -36,7 +40,18 @@ import {
 import { mongoTestUri } from "../db/test-uri";
 import { getPlan, savePlan } from "../plans";
 import { getProfile, saveProfile } from "../profile";
-import { castVote, getRoundHistory, publishRound } from "../pulse/store";
+import {
+  createPulseDraft,
+  deletePulseDraft,
+  deletePulseRound,
+  listPulseDrafts,
+  listPulseRounds,
+  publishPulseDraft,
+  transitionPulseRound,
+  updatePulseDraft,
+  validatePulseDraft,
+} from "../pulse/admin";
+import { castVote, getActiveFeed, getRoundHistory, publishRound } from "../pulse/store";
 import { getSchedule, saveSchedule } from "../schedules";
 import {
   appendExchange,
@@ -63,6 +78,7 @@ const groupCodes: string[] = [];
 const oauthSubjects: string[] = [];
 const pulseRoundIds: number[] = [];
 const pulseQuestionIds: number[] = [];
+const pulseDraftIds: string[] = [];
 const pulseTitlePrefix = `integration-${runId}:`;
 const announcementSlugPrefix = `integration-${runId}-`;
 const originalMongoUri = process.env.MONGODB_URI;
@@ -83,7 +99,16 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
         const rounds = await PulseRound.find({ title: { $regex: `^${pulseTitlePrefix}` } })
           .select({ _id: 1 })
           .lean();
-        const roundIds = [...new Set([...pulseRoundIds, ...rounds.map(({ _id }) => _id)])];
+        const drafts = await PulseDraft.find({ _id: { $in: pulseDraftIds } })
+          .select({ publishedRoundId: 1 })
+          .lean();
+        const roundIds = [
+          ...new Set([
+            ...pulseRoundIds,
+            ...rounds.map(({ _id }) => _id),
+            ...drafts.flatMap(({ publishedRoundId }) => (publishedRoundId ? [publishedRoundId] : [])),
+          ]),
+        ];
         const questions = await PulseQuestion.find({ roundId: { $in: roundIds } })
           .select({ _id: 1 })
           .lean();
@@ -109,6 +134,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
           DegreePlan.deleteMany({ _id: { $in: userDataIds } }),
           BuildingFavorite.deleteMany({ userId: { $in: userDataIds } }),
           PulseVote.deleteMany({ questionId: { $in: questionIds } }),
+          PulseDraft.deleteMany({ $or: [{ _id: { $in: pulseDraftIds } }, { publishedRoundId: { $in: roundIds } }] }),
           PulseQuestion.deleteMany({ _id: { $in: questionIds } }),
           PulseRound.deleteMany({ _id: { $in: roundIds } }),
         ]);
@@ -169,6 +195,53 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     expect(indexes).toContainEqual(expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 0 }));
   });
 
+  it("preserves round data and permits multiple active rounds after migration", async () => {
+    const publishedAt = new Date("2026-09-01T00:00:00.000Z");
+    const firstCounter = await Counter.findOneAndUpdate(
+      { _id: "pulse-round" },
+      [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, 1] } } }],
+      { upsert: true, returnDocument: "after", updatePipeline: true },
+    ).lean();
+    const roundId = firstCounter?.value;
+    if (!roundId) throw new Error("Could not allocate legacy test Pulse round ID");
+    pulseRoundIds.push(roundId);
+    await PulseRound.create({ _id: roundId, title: `${pulseTitlePrefix}legacy-index`, status: "active", publishedAt });
+
+    await migrate();
+
+    await expect(PulseRound.findById(roundId).lean()).resolves.toMatchObject({
+      _id: roundId,
+      title: `${pulseTitlePrefix}legacy-index`,
+      status: "active",
+      publishedAt,
+    });
+    const indexes = await PulseRound.collection.indexes();
+    expect(
+      indexes.some(
+        (index) =>
+          index.unique === true && index.key.status === 1 && index.partialFilterExpression?.status === "active",
+      ),
+    ).toBe(false);
+    expect(indexes).toContainEqual(expect.objectContaining({ key: { status: 1, publishedAt: -1, _id: -1 } }));
+
+    const secondCounter = await Counter.findOneAndUpdate(
+      { _id: "pulse-round" },
+      [{ $set: { value: { $add: [{ $ifNull: ["$value", 0] }, 1] } } }],
+      { upsert: true, returnDocument: "after", updatePipeline: true },
+    ).lean();
+    const secondRoundId = secondCounter?.value;
+    if (!secondRoundId) throw new Error("Could not allocate second test Pulse round ID");
+    pulseRoundIds.push(secondRoundId);
+    await expect(
+      PulseRound.create({
+        _id: secondRoundId,
+        title: `${pulseTitlePrefix}second-active`,
+        status: "active",
+        publishedAt,
+      }),
+    ).resolves.toBeTruthy();
+  });
+
   it("creates, edits, publishes, unpublishes, and republishes announcements", async () => {
     const slug = `${announcementSlugPrefix}welcome`;
     const draft = await createAnnouncement(
@@ -181,25 +254,107 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
         content: "## Details",
       }),
     );
-    expect(draft).toMatchObject({ status: "draft", publishedAt: null });
+    expect(draft).toMatchObject({ status: "draft", revision: 0, publishedAt: null });
 
-    const updated = await updateAnnouncement(slug, validateAnnouncementPatch({ summary: "Updated summary" }));
-    expect(updated).toMatchObject({ summary: "Updated summary", title: "Integration announcement", status: "draft" });
+    const updated = await updateAnnouncement(
+      slug,
+      draft.revision,
+      validateAnnouncementPatch({ summary: "Updated summary" }),
+    );
+    expect(updated).toMatchObject({
+      summary: "Updated summary",
+      title: "Integration announcement",
+      status: "draft",
+      revision: 1,
+    });
     expect(updated.updatedAt.getTime()).toBeGreaterThanOrEqual(draft.updatedAt.getTime());
     await expect(AnnouncementRecord.findOne({ slug }).lean()).resolves.toMatchObject({ content: "## Details" });
 
-    const published = await publishAnnouncement(slug);
-    expect(published).toMatchObject({ status: "published" });
+    const published = await publishAnnouncement(slug, updated.revision);
+    expect(published).toMatchObject({ status: "published", revision: 2 });
     expect(published.publishedAt).toBeInstanceOf(Date);
-    await expect(publishAnnouncement(slug)).rejects.toMatchObject({ code: "conflict" });
+    await expect(publishAnnouncement(slug, updated.revision)).rejects.toMatchObject({ code: "conflict" });
 
-    const unpublished = await unpublishAnnouncement(slug);
-    expect(unpublished).toMatchObject({ status: "unpublished", publishedAt: published.publishedAt });
-    await expect(unpublishAnnouncement(slug)).rejects.toMatchObject({ code: "conflict" });
+    const unpublished = await unpublishAnnouncement(slug, published.revision);
+    expect(unpublished).toMatchObject({ status: "unpublished", revision: 3, publishedAt: published.publishedAt });
+    await expect(unpublishAnnouncement(slug, published.revision)).rejects.toMatchObject({ code: "conflict" });
 
-    const republished = await publishAnnouncement(slug);
-    expect(republished.status).toBe("published");
+    const republished = await publishAnnouncement(slug, unpublished.revision);
+    expect(republished).toMatchObject({ status: "published", revision: 4 });
     expect(republished.publishedAt).toBeInstanceOf(Date);
+  });
+
+  it("lists announcements by status and exposes the admin revision projection", async () => {
+    const slug = `${announcementSlugPrefix}admin-list`;
+    await createAnnouncement(
+      validateAnnouncementCreate({
+        slug,
+        title: "Admin list item",
+        date: "2026-10-13",
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      }),
+    );
+    const all = await listAnnouncements();
+    const draft = all.find((item) => item.slug === slug);
+    expect(draft).toMatchObject({ slug, status: "draft", revision: 0, content: "Body" });
+    expect((await listAnnouncements("draft")).some((item) => item.slug === slug)).toBe(true);
+    expect((await listAnnouncements("published")).some((item) => item.slug === slug)).toBe(false);
+  });
+
+  it("uses missing legacy revisions as zero and rejects stale concurrent edits", async () => {
+    const slug = `${announcementSlugPrefix}legacy-revision`;
+    const draft = await createAnnouncement(
+      validateAnnouncementCreate({
+        slug,
+        title: "Legacy revision item",
+        date: "2026-10-13",
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      }),
+    );
+    await AnnouncementRecord.updateOne({ slug }, { $unset: { revision: 1 } });
+    const saves = await Promise.allSettled([
+      updateAnnouncement(slug, 0, validateAnnouncementPatch({ summary: "First update" })),
+      updateAnnouncement(slug, 0, validateAnnouncementPatch({ summary: "Second update" })),
+    ]);
+    expect(saves.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(saves.filter((result) => result.status === "rejected")).toHaveLength(1);
+    const current = await AnnouncementRecord.findOne({ slug }).lean();
+    expect(current?.revision).toBe(1);
+    expect(current?.summary).toMatch(/First update|Second update/);
+    await expect(updateAnnouncement(slug, 0, validateAnnouncementPatch({ summary: "Stale" }))).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(draft.revision).toBe(0);
+  });
+
+  it("deletes draft and unpublished announcements only at the current revision", async () => {
+    const draftSlug = `${announcementSlugPrefix}delete-draft`;
+    const unpublishedSlug = `${announcementSlugPrefix}delete-unpublished`;
+    const makeInput = (slug: string) =>
+      validateAnnouncementCreate({
+        slug,
+        title: slug,
+        date: "2026-10-13",
+        summary: "Summary",
+        author: "Test operator",
+        content: "Body",
+      });
+    const draft = await createAnnouncement(makeInput(draftSlug));
+    await expect(deleteAnnouncement(draftSlug, 1)).rejects.toMatchObject({ code: "conflict" });
+    await expect(deleteAnnouncement(draftSlug, draft.revision)).resolves.toMatchObject({ slug: draftSlug });
+
+    const unpublishedDraft = await createAnnouncement(makeInput(unpublishedSlug));
+    const published = await publishAnnouncement(unpublishedSlug, unpublishedDraft.revision);
+    await expect(deleteAnnouncement(unpublishedSlug, published.revision)).rejects.toMatchObject({ code: "conflict" });
+    const unpublished = await unpublishAnnouncement(unpublishedSlug, published.revision);
+    await expect(deleteAnnouncement(unpublishedSlug, unpublished.revision)).resolves.toMatchObject({
+      slug: unpublishedSlug,
+      status: "unpublished",
+    });
   });
 
   it("rejects duplicate announcement slugs without replacing records", async () => {
@@ -242,8 +397,8 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     await createAnnouncement(makeInput(firstSlug, "2026-10-13"));
     await createAnnouncement(makeInput(secondSlug, "2026-10-13"));
     await createAnnouncement(makeInput(draftSlug, "2026-10-14"));
-    await publishAnnouncement(firstSlug);
-    await publishAnnouncement(secondSlug);
+    await publishAnnouncement(firstSlug, 0);
+    const secondPublished = await publishAnnouncement(secondSlug, 0);
 
     const list = await getAnnouncements();
     expect(list.filter(({ slug }) => [firstSlug, secondSlug].includes(slug)).map(({ slug }) => slug)).toEqual([
@@ -260,7 +415,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
     });
     expect(await getAnnouncement(draftSlug)).toBeUndefined();
 
-    await unpublishAnnouncement(secondSlug);
+    await unpublishAnnouncement(secondSlug, secondPublished.revision);
     expect((await getAnnouncements()).some(({ slug }) => slug === secondSlug)).toBe(false);
     expect(await getAnnouncement(secondSlug)).toBeUndefined();
   });
@@ -738,7 +893,7 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
 
     await publishRound({ title: `${pulseTitlePrefix}next`, questions: [] });
     const before = await getRoundHistory(userIds[1]);
-    expect(before[0]?.questions[0]?.agreeCount).toBe(1);
+    expect(before.find(({ round }) => round.id === first.roundId)?.questions[0]?.agreeCount).toBe(1);
     await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
     await expect(getRoundHistory(userIds[1])).resolves.toEqual(before);
     await expect(castVote(userIds[0], question._id, false)).resolves.toMatchObject({
@@ -746,5 +901,194 @@ describe.skipIf(!testUri)("MongoDB replica-set integration", () => {
       agreeCount: 1,
       disagreeCount: 0,
     });
+  });
+
+  it("publishes shared drafts without locking rounds and preserves same-round votes through visibility changes", async () => {
+    const userIds = [randomUUID(), randomUUID(), randomUUID()];
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id) => ({ _id: id, username: `pulse-admin-${id}` })),
+      { ordered: true },
+    );
+
+    const existingDraft = await createPulseDraft({
+      title: `${pulseTitlePrefix}existing-active`,
+      questions: ["Existing"],
+    });
+    pulseDraftIds.push(existingDraft.id);
+    const existing = await publishPulseDraft(existingDraft.id, existingDraft.revision);
+    pulseRoundIds.push(existing.roundId);
+    const disposableDraft = await createPulseDraft({ title: null, questions: [] });
+    pulseDraftIds.push(disposableDraft.id);
+    await expect(deletePulseDraft(disposableDraft.id, disposableDraft.revision)).resolves.toMatchObject({
+      id: disposableDraft.id,
+      status: "draft",
+    });
+    await expect(PulseRound.exists({ _id: existing.roundId })).resolves.toBeTruthy();
+    const draftInput = validatePulseDraft({ title: "  Integration round  ", questions: ["", " First "] });
+    const draft = await createPulseDraft(draftInput);
+    pulseDraftIds.push(draft.id);
+    await expect(listPulseDrafts()).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: draft.id })]),
+    );
+    const saved = await updatePulseDraft(draft.id, 0, { title: draftInput.title, questions: ["First statement"] });
+    expect(saved.revision).toBe(1);
+    await expect(updatePulseDraft(draft.id, 0, draftInput)).rejects.toMatchObject({ code: "conflict" });
+
+    const publishRace = await Promise.allSettled([
+      publishPulseDraft(draft.id, saved.revision),
+      publishPulseDraft(draft.id, saved.revision),
+    ]);
+    const publishedResults = publishRace.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+    const rejectedResults = publishRace.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+    expect(publishedResults).toHaveLength(1);
+    expect(rejectedResults).toHaveLength(1);
+    expect(rejectedResults[0]).toMatchObject({ code: "conflict" });
+    const published = publishedResults[0];
+    if (!published) throw new Error("Concurrent Pulse publication did not produce a round");
+    pulseRoundIds.push(published.roundId);
+    expect(published.title).toBe("Integration round");
+    await expect(PulseRound.countDocuments({ status: "active" })).resolves.toBeGreaterThanOrEqual(2);
+    await expect(PulseDraft.findById(draft.id).lean()).resolves.toMatchObject({
+      status: "published",
+      revision: 2,
+      publishedRoundId: published.roundId,
+    });
+    await expect(publishPulseDraft(draft.id, saved.revision)).rejects.toMatchObject({ code: "conflict" });
+    await expect(listPulseRounds()).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: published.roundId, revision: 0 })]),
+    );
+
+    const question = await PulseQuestion.findOne({ roundId: published.roundId }).lean();
+    if (!question) throw new Error("Published draft question was not created");
+    pulseQuestionIds.push(question._id);
+    const activeFeed = await getActiveFeed(userIds[2]);
+    expect(activeFeed.rounds.map(({ id }) => id)).toContain(existing.roundId);
+    expect(activeFeed.rounds.map(({ id }) => id)).toContain(published.roundId);
+    expect(activeFeed.questions).toContainEqual(
+      expect.objectContaining({ id: question._id, roundId: published.roundId, roundTitle: "Integration round" }),
+    );
+    await expect(castVote(userIds[0], question._id, true)).resolves.toMatchObject({ agree: true, agreeCount: 1 });
+
+    const unpublished = await transitionPulseRound(published.roundId, 0, "unpublish");
+    expect(unpublished).toMatchObject({ status: "unpublished", revision: 1 });
+    await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
+    await expect(castVote(userIds[0], question._id, false)).resolves.toBeNull();
+    await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(1);
+    const feedAfterUnpublish = await getActiveFeed(userIds[2]);
+    expect(feedAfterUnpublish.rounds.map(({ id }) => id)).not.toContain(published.roundId);
+    const historyAfterUnpublish = await getRoundHistory(userIds[2]);
+    expect(historyAfterUnpublish.map(({ round }) => round.id)).not.toContain(published.roundId);
+
+    const restored = await transitionPulseRound(published.roundId, 1, "republish");
+    expect(restored).toMatchObject({ id: published.roundId, status: "active", revision: 2 });
+    await expect(PulseQuestion.findOne({ roundId: restored.id }).select({ _id: 1 }).lean()).resolves.toMatchObject({
+      _id: question._id,
+    });
+    await expect(getActiveFeed(userIds[2])).resolves.toMatchObject({
+      questions: expect.arrayContaining([expect.objectContaining({ id: question._id, roundId: published.roundId })]),
+    });
+    await expect(getRoundHistory(userIds[2])).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ round: expect.objectContaining({ id: published.roundId }) })]),
+    );
+    await expect(castVote(userIds[1], question._id, false)).resolves.toMatchObject({
+      agree: false,
+      agreeCount: 1,
+      disagreeCount: 1,
+    });
+    await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(2);
+
+    await transitionPulseRound(published.roundId, restored.revision, "unpublish");
+    await expect(deletePulseRound(published.roundId, restored.revision)).rejects.toMatchObject({ code: "conflict" });
+    const deleted = await deletePulseRound(published.roundId, restored.revision + 1);
+    expect(deleted.id).toBe(published.roundId);
+    await expect(PulseRound.exists({ _id: published.roundId })).resolves.toBeNull();
+    await expect(PulseQuestion.exists({ _id: question._id })).resolves.toBeNull();
+    await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(0);
+    await expect(PulseDraft.exists({ _id: draft.id })).resolves.toBeNull();
+  });
+
+  it("preserves round state and votes during concurrent publication and visibility changes", async () => {
+    const userIds = [randomUUID(), randomUUID()];
+    importedUsers.push(...userIds);
+    await User.create(
+      userIds.map((id) => ({ _id: id, username: `pulse-lifecycle-race-${id}` })),
+      { ordered: true },
+    );
+
+    for (const action of ["unpublish", "republish"] as const) {
+      const existingDraft = await createPulseDraft({ title: `Existing ${action}`, questions: [`Existing ${action}`] });
+      pulseDraftIds.push(existingDraft.id);
+      const existing = await publishPulseDraft(existingDraft.id, existingDraft.revision);
+      pulseRoundIds.push(existing.roundId);
+      const question = await PulseQuestion.findOne({ roundId: existing.roundId }).lean();
+      if (!question) throw new Error("Existing Pulse question was not created");
+      pulseQuestionIds.push(question._id);
+      await expect(castVote(userIds[0], question._id, true)).resolves.toMatchObject({ agree: true });
+
+      let transitionRevision = 0;
+      if (action === "republish") {
+        const unpublished = await transitionPulseRound(existing.roundId, transitionRevision, "unpublish");
+        transitionRevision = unpublished.revision;
+      }
+      const nextDraft = await createPulseDraft({ title: `Concurrent ${action}`, questions: [`Concurrent ${action}`] });
+      pulseDraftIds.push(nextDraft.id);
+      const race = await Promise.allSettled([
+        publishPulseDraft(nextDraft.id, nextDraft.revision),
+        transitionPulseRound(existing.roundId, transitionRevision, action),
+      ]);
+      const [publishResult, transitionResult] = race;
+      expect(publishResult?.status).toBe("fulfilled");
+      if (publishResult?.status !== "fulfilled") {
+        throw new Error("Concurrent draft publication did not produce a round");
+      }
+      pulseRoundIds.push(publishResult.value.roundId);
+
+      const current = await PulseRound.findById(existing.roundId).lean();
+      expect(current?.status).toBe(action === "unpublish" ? "unpublished" : "active");
+      expect(current?.revision).toBe(transitionRevision + 1);
+      if (transitionResult?.status === "rejected") {
+        expect(transitionResult.reason).toMatchObject({ code: "conflict" });
+      } else {
+        expect(transitionResult?.value).toMatchObject({
+          id: existing.roundId,
+          status: action === "unpublish" ? "unpublished" : "active",
+          revision: transitionRevision + 1,
+        });
+      }
+      if (current?.status === "unpublished") {
+        await expect(castVote(userIds[1], question._id, false)).resolves.toBeNull();
+        await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(1);
+      } else {
+        await expect(castVote(userIds[1], question._id, false)).resolves.toMatchObject({
+          agree: false,
+          agreeCount: 1,
+          disagreeCount: 1,
+        });
+        await expect(PulseVote.countDocuments({ questionId: question._id })).resolves.toBe(2);
+      }
+    }
+    await expect(PulseRound.countDocuments({ status: "active" })).resolves.toBeGreaterThanOrEqual(1);
+  });
+
+  it("rolls back the draft, round, and counters when a publication insert fails", async () => {
+    const draft = await createPulseDraft({ title: "Rollback round", questions: ["Rollback statement"] });
+    pulseDraftIds.push(draft.id);
+    const questionCounter = await Counter.findById("pulse-question").lean();
+    const nextQuestionId = (questionCounter?.value ?? 0) + 1;
+    while (await PulseQuestion.exists({ _id: nextQuestionId })) {
+      throw new Error("Pulse question counter does not point to an unused ID");
+    }
+    pulseQuestionIds.push(nextQuestionId);
+    await PulseQuestion.create({ _id: nextQuestionId, roundId: 0, position: 0, text: "Conflicting question" });
+    const roundCounterBefore = await Counter.findById("pulse-round").lean();
+    const questionCounterBefore = await Counter.findById("pulse-question").lean();
+
+    await expect(publishPulseDraft(draft.id, draft.revision)).rejects.toMatchObject({ code: 11000 });
+
+    await expect(PulseDraft.findById(draft.id).lean()).resolves.toMatchObject({ status: "draft", revision: 0 });
+    await expect(PulseRound.exists({ draftId: draft.id })).resolves.toBeNull();
+    await expect(Counter.findById("pulse-round").lean()).resolves.toEqual(roundCounterBefore);
+    await expect(Counter.findById("pulse-question").lean()).resolves.toEqual(questionCounterBefore);
   });
 });

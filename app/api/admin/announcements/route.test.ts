@@ -4,14 +4,15 @@ const mocks = vi.hoisted(() => ({
   requireUser: vi.fn(),
   hasAdminRole: vi.fn(),
   createAnnouncement: vi.fn(),
+  listAnnouncements: vi.fn(),
 }));
 
 vi.mock("@/src/server/auth", () => ({ requireUser: mocks.requireUser, hasAdminRole: mocks.hasAdminRole }));
 vi.mock("@/src/server/announcements/publishing", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/src/server/announcements/publishing")>();
-  return { ...actual, createAnnouncement: mocks.createAnnouncement };
+  return { ...actual, createAnnouncement: mocks.createAnnouncement, listAnnouncements: mocks.listAnnouncements };
 });
-const { POST } = await import("./route");
+const { GET, POST } = await import("./route");
 
 const validBody = {
   slug: "campus-update",
@@ -32,6 +33,36 @@ beforeEach(() => {
   mocks.requireUser.mockReset().mockResolvedValue({ sub: "admin-1", username: "admin" });
   mocks.hasAdminRole.mockReset().mockResolvedValue(true);
   mocks.createAnnouncement.mockReset().mockResolvedValue({ ...validBody, status: "draft" });
+  mocks.listAnnouncements.mockReset().mockResolvedValue([{ ...validBody, status: "draft", revision: 0 }]);
+});
+
+describe("GET /api/admin/announcements", () => {
+  it("authorizes before listing and defaults to every status", async () => {
+    mocks.requireUser.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect((await GET(new Request("http://localhost/api/admin/announcements"))).status).toBe(401);
+    expect(mocks.listAnnouncements).not.toHaveBeenCalled();
+
+    mocks.hasAdminRole.mockResolvedValueOnce(false);
+    expect((await GET(new Request("http://localhost/api/admin/announcements"))).status).toBe(403);
+    expect(mocks.listAnnouncements).not.toHaveBeenCalled();
+
+    const response = await GET(new Request("http://localhost/api/admin/announcements"));
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({
+      announcements: [{ ...validBody, status: "draft", revision: 0 }],
+    });
+    expect(mocks.listAnnouncements).toHaveBeenCalledExactlyOnceWith("all");
+  });
+
+  it.each(["draft", "published", "unpublished"])("passes the %s status filter", async (status) => {
+    await GET(new Request(`http://localhost/api/admin/announcements?status=${status}`));
+    expect(mocks.listAnnouncements).toHaveBeenCalledExactlyOnceWith(status);
+  });
+
+  it("rejects unsupported status filters without querying", async () => {
+    expect((await GET(new Request("http://localhost/api/admin/announcements?status=archived"))).status).toBe(400);
+    expect(mocks.listAnnouncements).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /api/admin/announcements", () => {
