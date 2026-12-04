@@ -151,7 +151,23 @@ MongoDB creates the root account when it first initializes an empty `mongodata` 
 
 If an existing MongoDB volume is unhealthy because its root account is missing or its credentials differ from `.env`, stop and recover that volume using the credentials and database state already in it. `npm run setup:mongo` intentionally refuses to initialize an existing volume. Do not remove the volume to make setup proceed.
 
-Meilisearch stores its database in `msdata`. If a newer `getmeili/meilisearch:v1` image rejects an older database version, back up the existing data before migrating. Meilisearch supports the explicit `MEILI_UPGRADE_DB=true` setting for its database upgrade; set it for the migration startup, verify the service, then remove the setting. Do not enable it automatically for an existing database.
+Meilisearch stores its database in `msdata`; Compose pins the engine version so a floating tag cannot change underneath an existing database. When intentionally upgrading Meilisearch, create a snapshot in a host directory outside `msdata` using the current instance’s master key:
+
+```bash
+mkdir -p backups/meilisearch-snapshots
+curl -fsS -X POST "http://localhost:${MEILISEARCH_PORT:-7700}/snapshots" \
+  -H "Authorization: Bearer $MEILI_MASTER_KEY"
+```
+
+The request returns a `taskUid`. Poll `GET /tasks/{taskUid}` with the same authorization header until the task status is `succeeded`, then verify a `.snapshot` file exists in `backups/meilisearch-snapshots`. The upgrade overlay mounts that host directory at `/snapshots` and sets `MEILI_SNAPSHOT_DIR=/snapshots`. Then update the pinned image version and explicitly start Meilisearch with the upgrade override. For the combined local stack:
+
+```bash
+docker compose --profile local-mongo \
+  -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.meili-upgrade.yml \
+  up -d meilisearch
+```
+
+For external MongoDB, replace `docker-compose.local.yml` with `docker-compose.external.yml`. Check Meilisearch health and search behavior. The upgrade is not atomic; if it fails, follow the [Meilisearch upgrade recovery guide](https://www.meilisearch.com/docs/resources/migration/updating) using the saved snapshot. After a successful migration, restart without `docker-compose.meili-upgrade.yml` so routine startup does not keep requesting an upgrade.
 
 ## Deploying
 

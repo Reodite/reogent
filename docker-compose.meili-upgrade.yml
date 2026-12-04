@@ -1,0 +1,7 @@
+services:
+  meilisearch:
+    volumes:
+      - ./backups/meilisearch-snapshots:/snapshots
+    environment:
+      MEILI_SNAPSHOT_DIR: /snapshots
+      MEILI_UPGRADE_DB: "true"
