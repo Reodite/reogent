@@ -4,18 +4,19 @@ import type { Announcement } from "@/src/server/announcements";
 import { cleanup, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AnnouncementNotFound from "./[slug]/not-found";
-import AnnouncementPage, { generateMetadata, generateStaticParams } from "./[slug]/page";
+import AnnouncementPage, { generateMetadata } from "./[slug]/page";
 import AnnouncementsPage from "./page";
 
 const data = vi.hoisted(() => ({ getAnnouncements: vi.fn(), getAnnouncement: vi.fn() }));
 vi.mock("@/src/server/announcements", () => data);
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/app/pulse/announcements",
+  usePathname: () => "/app/announcements",
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   notFound: () => {
     throw new Error("NEXT_HTTP_ERROR_FALLBACK;404");
   },
 }));
+vi.mock("next/server", () => ({ connection: vi.fn().mockResolvedValue(undefined) }));
 
 const announcement: Announcement = {
   slug: "campus-update",
@@ -64,7 +65,7 @@ describe("announcement routes", () => {
       within(feed)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toEqual(["/app/pulse/announcements/campus-update", "/app/pulse/announcements/older-update"]);
+    ).toEqual(["/app/announcements/campus-update", "/app/announcements/older-update"]);
     const card = within(feed).getByRole("link", { name: announcement.title });
     expect(card.textContent).toContain(announcement.summary);
     expect(card.querySelector("time")?.getAttribute("datetime")).toBe(announcement.date);
@@ -94,11 +95,10 @@ describe("announcement routes", () => {
     expect(within(reader).getByRole("region", { name: "Code example" }).tabIndex).toBe(0);
     expect(view.container.querySelector("script, iframe, a[href^='javascript:']")).toBeNull();
     const back = view.getByRole("link", { name: "Back to Announcements" });
-    expect(back.getAttribute("href")).toBe("/app/pulse/announcements");
+    expect(back.getAttribute("href")).toBe("/app/announcements");
   });
 
-  it("prebuilds published detail URLs and supplies each post's metadata", async () => {
-    expect(await generateStaticParams()).toEqual([{ slug: announcement.slug }]);
+  it("supplies metadata for published detail pages without enumerating static params", async () => {
     expect(await generateMetadata(params())).toEqual({
       title: `${announcement.title} | Reodite`,
       description: announcement.summary,
@@ -111,8 +111,6 @@ describe("announcement routes", () => {
     await expect(generateMetadata(params("missing"))).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
     const view = render(<AnnouncementNotFound />);
     expect(view.getByRole("heading", { name: "Announcement not found" })).toBeTruthy();
-    expect(view.getByRole("link", { name: "View announcements" }).getAttribute("href")).toBe(
-      "/app/pulse/announcements",
-    );
+    expect(view.getByRole("link", { name: "View announcements" }).getAttribute("href")).toBe("/app/announcements");
   });
 });

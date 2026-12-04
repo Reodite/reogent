@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vitest";
+import {
+  AnnouncementError,
+  MAX_ANNOUNCEMENT_CONTENT_BYTES,
+  MAX_ANNOUNCEMENT_REQUEST_BYTES,
+  validateAnnouncementCreate,
+  validateAnnouncementPatch,
+} from "./publishing";
+
+const announcement = {
+  slug: "campus-update",
+  title: "A campus update",
+  date: "2026-10-13",
+  summary: "A short description.",
+  author: "Reodite team",
+  content: "## Details",
+};
+
+function expectValidationError(action: () => unknown, field: string) {
+  try {
+    action();
+    throw new Error("Expected validation to fail");
+  } catch (error) {
+    expect(error).toBeInstanceOf(AnnouncementError);
+    expect(error).toMatchObject({ code: "validation", fields: expect.arrayContaining([field]) });
+  }
+}
+
+describe("announcement validation", () => {
+  it("requires all create fields and normalizes without mutating input", () => {
+    const input = { ...announcement, title: " A campus update ", content: "  ## Details  " };
+    expect(validateAnnouncementCreate(input)).toEqual({
+      ...announcement,
+      title: "A campus update",
+      content: "## Details",
+    });
+    expect(input.title).toBe(" A campus update ");
+    expect(input.content).toBe("  ## Details  ");
+    expectValidationError(() => validateAnnouncementCreate({ title: announcement.title }), "slug is required");
+  });
+
+  it("rejects unknown, server-owned, and mutable slug fields", () => {
+    expectValidationError(
+      () => validateAnnouncementCreate({ ...announcement, status: "published" }),
+      "status is not allowed",
+    );
+    expectValidationError(() => validateAnnouncementPatch({ slug: "new-slug" }), "slug is not allowed");
+    expectValidationError(() => validateAnnouncementPatch({ actorId: "admin-1" }), "actorId is not allowed");
+  });
+
+  it.each(["Uppercase", "two--hyphens", "-leading", "trailing-", "with space"])(
+    "rejects non-canonical slug %s",
+    (slug) =>
+      expectValidationError(
+        () => validateAnnouncementCreate({ ...announcement, slug }),
+        "slug must be lowercase letters, numbers, and hyphens",
+      ),
+  );
+
+  it.each(["2026-02-30", "2026-2-03", "2026-13-01"])("rejects invalid calendar date %s", (date) => {
+    expectValidationError(
+      () => validateAnnouncementCreate({ ...announcement, date }),
+      "date must be a valid YYYY-MM-DD calendar date",
+    );
+  });
+
+  it("checks raw UTF-8 content bytes at the exact boundary", () => {
+    expect(MAX_ANNOUNCEMENT_REQUEST_BYTES).toBe(64 * 1024);
+    expect(
+      validateAnnouncementCreate({ ...announcement, content: "é".repeat(MAX_ANNOUNCEMENT_CONTENT_BYTES / 2) }).content,
+    ).toHaveLength(MAX_ANNOUNCEMENT_CONTENT_BYTES / 2);
+    expectValidationError(
+      () =>
+        validateAnnouncementCreate({ ...announcement, content: ` ${"é".repeat(MAX_ANNOUNCEMENT_CONTENT_BYTES / 2)}` }),
+      `content must not exceed ${MAX_ANNOUNCEMENT_CONTENT_BYTES} UTF-8 bytes`,
+    );
+  });
+
+  it("accepts only non-empty editable patches", () => {
+    expect(validateAnnouncementPatch({ summary: " Revised " })).toEqual({ summary: "Revised" });
+    expectValidationError(() => validateAnnouncementPatch({}), "At least one editable field is required");
+    expectValidationError(() => validateAnnouncementPatch({ summary: "  " }), "summary must be a non-empty string");
+  });
+});

@@ -422,7 +422,7 @@ describe("Mode navigation and sidebar", () => {
     expect(modeLink(view.container, "Tools").getAttribute("aria-current")).toBe("page");
   });
 
-  it.each(["/app/pulse/announcements", "/app/pulse/announcements/welcome"])(
+  it.each(["/app/announcements", "/app/announcements/welcome"])(
     "puts Announcements first and marks it current at %s",
     (path) => {
       pathname.value = path;
@@ -437,7 +437,7 @@ describe("Mode navigation and sidebar", () => {
       expect(announcement.getAttribute("aria-current")).toBe("page");
       expect(view.getByRole("button", { name: "Pulse" }).getAttribute("aria-current")).toBeNull();
       fireEvent.click(announcement);
-      expect(routerPush).toHaveBeenCalledWith("/app/pulse/announcements");
+      expect(routerPush).toHaveBeenCalledWith("/app/announcements");
       expect(onClose).toHaveBeenCalledOnce();
     },
   );
