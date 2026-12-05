@@ -56,12 +56,14 @@ describe("provider token usage", () => {
       chunks([
         { choices: [{ delta: { content: "Hi" }, finish_reason: null }], usage: { total_tokens: 110 } },
         { choices: [{ delta: {}, finish_reason: "stop" }] },
-        { choices: [], usage: { total_tokens: 150 } },
+        { choices: [], usage: { total_tokens: 150, prompt_tokens: 100, completion_tokens: 50 } },
       ]),
     );
     const events = await Array.fromAsync(adapter.converseStream(request));
     expect(sdk.openai.mock.calls[1][0].stream_options).toEqual({ include_usage: true });
-    expect(events.filter((event) => event.type === "usage")).toEqual([{ type: "usage", totalTokens: 150 }]);
+    expect(events.filter((event) => event.type === "usage")).toEqual([
+      { type: "usage", totalTokens: 150, inputTokens: 100, outputTokens: 50, cachedTokens: 0 },
+    ]);
     expect(events).toContainEqual({ type: "text", delta: "Hi" });
   });
 
@@ -84,7 +86,9 @@ describe("provider token usage", () => {
       Object.assign(chunks([{ type: "message_stop" }]), { finalMessage: async () => message }),
     );
     const events = await Array.fromAsync(adapter.converseStream(request));
-    expect(events.filter((event) => event.type === "usage")).toEqual([{ type: "usage", totalTokens: 250 }]);
+    expect(events.filter((event) => event.type === "usage")).toEqual([
+      { type: "usage", totalTokens: 250, inputTokens: 200, outputTokens: 50, cachedTokens: 25 },
+    ]);
   });
 
   it("uses Google's final cumulative total including thoughts and cached input", async () => {
@@ -105,7 +109,9 @@ describe("provider token usage", () => {
       chunks([{ usageMetadata: { totalTokenCount: 100 } }, response, { candidates: [{ finishReason: "STOP" }] }]),
     );
     const events = await Array.fromAsync(adapter.converseStream(request));
-    expect(events.filter((event) => event.type === "usage")).toEqual([{ type: "usage", totalTokens: 170 }]);
+    expect(events.filter((event) => event.type === "usage")).toEqual([
+      { type: "usage", totalTokens: 170, inputTokens: 100, outputTokens: 70, cachedTokens: 25 },
+    ]);
   });
 
   it("rejects Google stream EOF without a finish reason", async () => {

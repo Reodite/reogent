@@ -59,6 +59,20 @@ export function describeToolCall(name: string, input: Record<string, unknown>): 
   const has = (k: string) => input[k] !== undefined && input[k] !== null && input[k] !== "";
 
   switch (name) {
+    case "search":
+      return has("query") ? `Searched for ${s("query")}` : `Searched${has("type") ? ` ${s("type")}s` : ""}`;
+    case "get":
+      return has("ref")
+        ? `Read ${s("ref")
+            .replace(/^[a-z]:(doc|page)\//, "")
+            .replace(/^[a-z]:/, "")}${has("part") ? ` (${s("part")})` : ""}`
+        : "Read a record";
+    case "route":
+      return has("from") && has("to")
+        ? `Searched for walking route from ${s("from")} to ${s("to")}`
+        : "Searched for walking route";
+    case "show":
+      return "Showing results";
     case "walking_distance":
       return has("from_building") && has("to_building")
         ? `Searched for walking route from ${s("from_building")} to ${s("to_building")}`

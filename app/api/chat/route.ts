@@ -1,5 +1,7 @@
 import { consumeDailyChatMessage, DAILY_CHAT_LIMIT, recordTokenUsage } from "@/src/server/account";
-import { streamAgent } from "@/src/server/agent/stream";
+import { streamAgent, type StreamEvent } from "@/src/server/agent/stream";
+import { withStoredActivity } from "@/src/server/agent2/history";
+import { streamAgent as streamAgentV2 } from "@/src/server/agent2/loop";
 import { requireUser } from "@/src/server/auth";
 import type { ActivityBlock } from "@/src/server/core/types";
 import { validateChatRequest } from "@/src/server/core/validate";
@@ -16,6 +18,8 @@ const MAX_BODY_BYTES = 256 * 1024; // 256 KB
 const CHAT_LIMIT = { windowMs: 60_000, maxRequests: 20 };
 const acquireChat = createCapacityLimit(positiveIntegerEnv("CHAT_MAX_CONCURRENT", 8));
 const CHAT_TIMEOUT_MS = positiveIntegerEnv("CHAT_TIMEOUT_MS", 180_000, MAX_TIMER_MS);
+/** Runs the four-tool harness in src/server/agent2 instead of the original one. */
+const AGENT_V2 = process.env.AGENT_V2 === "true";
 const FAILURE_MESSAGE = "Could not complete the response. Please try again.";
 
 export async function POST(request: Request): Promise<Response> {
@@ -95,14 +99,22 @@ export async function POST(request: Request): Promise<Response> {
       if (rejectProfileOnAbort) owner.signal.removeEventListener("abort", rejectProfileOnAbort);
     }
     const encoder = new TextEncoder();
-    let iterator: ReturnType<typeof streamAgent>;
+    let iterator: AsyncIterator<StreamEvent>;
     try {
-      iterator = streamAgent(parsed.value.messages, {
-        modules,
-        search: getSearch(),
-        profile,
-        signal: owner.signal,
-      })[Symbol.asyncIterator]();
+      iterator = (
+        AGENT_V2
+          ? streamAgentV2(await withStoredActivity(user.sub, parsed.value.session_id, parsed.value.messages), {
+              search: getSearch(),
+              profile,
+              signal: owner.signal,
+            })
+          : streamAgent(parsed.value.messages, {
+              modules,
+              search: getSearch(),
+              profile,
+              signal: owner.signal,
+            })
+      )[Symbol.asyncIterator]();
     } catch (error) {
       clearTimeout(deadline);
       request.signal.removeEventListener("abort", abortOwner);

@@ -1,0 +1,127 @@
+import { expect, it, vi } from "vitest";
+import type { SearchClient } from "../core/types";
+import type { LlmAdapter } from "../llm/types";
+import { streamAgent, toConverse } from "./loop";
+import { SYSTEM_PROMPT } from "./prompt";
+import { CitationMap } from "./refs";
+
+const llm = vi.hoisted(() => ({ converseStream: vi.fn<LlmAdapter["converseStream"]>() }));
+vi.mock("../llm", () => ({ converse: vi.fn(), converseStream: llm.converseStream }));
+const tools = vi.hoisted(() => ({ executeTool: vi.fn() }));
+vi.mock("./tools", async (original) => ({ ...(await original<object>()), executeTool: tools.executeTool }));
+
+const run = (content: string) =>
+  Array.fromAsync(
+    streamAgent([{ role: "user", content }], { search: {} as SearchClient, now: new Date("2026-12-05T23:00:00Z") }),
+  );
+
+it("runs every tool call in a step together, then answers with refs swapped for numbers", async () => {
+  const started: string[] = [];
+  tools.executeTool.mockImplementation(async (name: string, input: { query?: string }) => {
+    started.push(name);
+    if (name === "show")
+      return {
+        result: { shown: 1 },
+        cards: [{ tool: "show_widget", input: { type: "course" }, result: { type: "course" } }],
+      };
+    return { result: { results: [{ ref: `c:${input.query}`, title: "Course" }] } };
+  });
+  llm.converseStream
+    .mockImplementationOnce(async function* (req) {
+      expect(req.system).toBe(SYSTEM_PROMPT);
+      expect(req.messages[0].content[0].text).toContain("December 5, 2026");
+      yield { type: "text", delta: "Let me look." };
+      yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "CPSC 110" } };
+      yield { type: "tool_use", toolUseId: "b", name: "search", input: { query: "CPSC 121" } };
+      yield { type: "stop", reason: "tool_use" };
+    })
+    .mockImplementationOnce(async function* () {
+      yield { type: "tool_use", toolUseId: "c", name: "show", input: { refs: ["c:CPSC 121"] } };
+      yield { type: "stop", reason: "tool_use" };
+    })
+    .mockImplementationOnce(async function* (req) {
+      const results = req.messages.at(-1)?.content.map((b) => b.toolResult?.toolUseId);
+      expect(results).toEqual(["c"]);
+      yield { type: "text", delta: "Take CPSC 121 [c:CPSC 121] after 110 [c:CPSC" };
+      yield { type: "text", delta: " 110]." };
+      yield { type: "stop", reason: "end_turn" };
+    });
+
+  const events = await run("What comes after CPSC 110?");
+  expect(started).toEqual(["search", "search", "show"]);
+  expect(events.map((e) => e.type)).toContain("text_clear");
+  expect(events.filter((e) => e.type === "tool_end").map((e) => e.name)).toEqual([
+    "search",
+    "search",
+    "show",
+    "show_widget",
+  ]);
+  const done = events.at(-1);
+  expect(done).toMatchObject({ type: "done", message: "Take CPSC 121 [1] after 110 [2]." });
+  if (done?.type === "done")
+    expect(done.citations.map((c) => c.label)).toEqual(["CPSC 121 — Course", "CPSC 110 — Course"]);
+  const streamed = events
+    .filter((e) => e.type === "text")
+    .map((e) => (e.type === "text" ? e.delta : ""))
+    .join("");
+  expect(streamed.endsWith("Take CPSC 121 [1] after 110 [2].")).toBe(true);
+});
+
+it("replays earlier tool results so old refs still cite, and clears the oldest past the budget", () => {
+  const big = { results: [{ ref: "d:doc/1", title: "Old", text: "x".repeat(90_000) }] };
+  const citations = new CitationMap();
+  const convo = toConverse(
+    [
+      { role: "user", content: "first" },
+      {
+        role: "assistant",
+        content: "a",
+        activity: [{ type: "tool_call", content: "get", input: { ref: "d:doc/1" }, result: big }],
+      },
+      { role: "user", content: "second" },
+      {
+        role: "assistant",
+        content: "b",
+        activity: [
+          {
+            type: "tool_call",
+            content: "search",
+            input: { query: "x" },
+            result: { results: [{ ref: "c:CPSC 110", title: "C" }] },
+          },
+          { type: "tool_call", content: "show_widget", input: {}, result: {} },
+        ],
+      },
+      { role: "user", content: "third" },
+    ],
+    "[note]",
+    citations,
+  );
+  expect(convo.map((m) => m.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+  ]);
+  expect(JSON.stringify(convo[2])).toContain("Older result removed");
+  expect(convo.at(-1)?.content.map((b) => b.text)).toEqual(["[note]", "third"]);
+  expect([...citations.seeds.keys()]).toEqual(["c:CPSC 110"]);
+});
+
+it("passes tool errors back to the model as data instead of ending the turn", async () => {
+  tools.executeTool.mockResolvedValueOnce({ result: { error: 'No part "x". Parts: intro' }, error: true });
+  llm.converseStream
+    .mockImplementationOnce(async function* () {
+      yield { type: "tool_use", toolUseId: "a", name: "get", input: { ref: "d:doc/1", part: "x" } };
+    })
+    .mockImplementationOnce(async function* (req) {
+      expect(req.messages.at(-1)?.content[0].toolResult?.status).toBe("error");
+      yield { type: "text", delta: "I couldn't find that section." };
+    });
+  expect((await run("q")).at(-1)).toMatchObject({ type: "done", message: "I couldn't find that section." });
+});

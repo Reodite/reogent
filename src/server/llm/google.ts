@@ -201,6 +201,9 @@ export function createGoogleAdapter(): LlmAdapter {
 
     let hasToolUse = false;
     let totalTokens: number | undefined;
+    let inputTokens: number | undefined;
+    let outputTokens: number | undefined;
+    let cachedTokens: number | undefined;
     let finished = false;
 
     // Idle watchdog: fail when the provider stops sending chunks before completion.
@@ -239,6 +242,12 @@ export function createGoogleAdapter(): LlmAdapter {
           break;
         }
         totalTokens = next.value.usageMetadata?.totalTokenCount ?? totalTokens;
+        if (next.value.usageMetadata) {
+          inputTokens = next.value.usageMetadata.promptTokenCount;
+          outputTokens =
+            (next.value.usageMetadata.candidatesTokenCount ?? 0) + (next.value.usageMetadata.thoughtsTokenCount ?? 0);
+          cachedTokens = next.value.usageMetadata.cachedContentTokenCount ?? 0;
+        }
         if (next.value.candidates?.[0]?.finishReason) finished = true;
         for (const part of next.value.candidates?.[0]?.content?.parts ?? []) {
           if (part.text) {
@@ -264,7 +273,7 @@ export function createGoogleAdapter(): LlmAdapter {
     }
     if (!finished) throw new Error("Google model stream ended without a finish reason");
 
-    if (totalTokens !== undefined) yield { type: "usage", totalTokens };
+    if (totalTokens !== undefined) yield { type: "usage", totalTokens, inputTokens, outputTokens, cachedTokens };
     yield { type: "stop", reason: hasToolUse ? "tool_use" : "end_turn" };
   }
 
