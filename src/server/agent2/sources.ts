@@ -19,7 +19,7 @@ export function run(name: string, input: Rec, search: SearchClient): Promise<Rec
 }
 
 const DROP =
-  /^(id|lat|lon|photo|photos|aliases|_.*|.*_sha256|source_records?|api_url|upstream_id|format|warnings|producer|routing|extraction|alternate_urls|hours_id|branch_id|location_term_id|selectionKey|variant|depth)$/;
+  /^(id|lat|lon|latitude|longitude|map_url|photo|photos|aliases|_.*|.*_sha256|source_records?|source_record_id|source_id|retrieved_at|campus|timezone|api_url|upstream_id|format|warnings|producer|routing|extraction|alternate_urls|hours_id|branch_id|booking_lid|location_term_id|selectionKey|variant|depth)$/;
 
 /** Drops ids, coordinates, nulls and markup; caps long strings and lists. */
 export function compact(value: unknown, depth = 0): unknown {
@@ -155,7 +155,16 @@ const SEARCHERS: Record<RecordType, Searcher> = {
   async place(q, f, s) {
     const res = await run(
       "find_places",
-      { query: q.query || undefined, category: f.category, near_building: q.near, limit: 20 },
+      {
+        query: q.query || undefined,
+        category: f.category,
+        near_building: q.near,
+        ev_charging: f.ev === "true" || undefined,
+        accessible_stalls: f.accessible === "true" || undefined,
+        motorcycle: f.motorcycle === "true" || undefined,
+        bike_cage: f.bike === "true" || undefined,
+        limit: 20,
+      },
       s,
     );
     const parking = f.category === "parking";
@@ -232,11 +241,21 @@ const SEARCHERS: Record<RecordType, Searcher> = {
   },
   async hours(q, _f, s) {
     const res = await run("get_library_hours", { query: q.query || undefined, date: q.date, limit: 20 }, s);
-    return ((res.branches as Rec[]) ?? []).map((b) => ({
-      ref: ref("p", String(b.branch_id ?? b.title)),
-      ...b,
-      url: (b.scheduled as Rec | undefined)?.source_url ?? b.source_url,
-    }));
+    return ((res.branches as Rec[]) ?? []).map((b) => {
+      const day = (b.scheduled ?? {}) as Rec;
+      const facts = (b.facts ?? {}) as Rec;
+      return {
+        ref: ref("p", String(b.title)),
+        title: b.title,
+        date: day.date,
+        status: day.status,
+        opens: day.opens,
+        closes: day.closes,
+        hours: day.hours_text,
+        address: facts.address_text,
+        url: day.source_url ?? b.source_url,
+      };
+    });
   },
   async page(q, _f, s) {
     return searchPages(q, s);
@@ -245,6 +264,22 @@ const SEARCHERS: Record<RecordType, Searcher> = {
 
 const PAGE_INDEXES = ["documents", "pages"] as const;
 
+const STOP_WORDS = new Set(
+  `a about after all also am an and any are as at be been before but by can could did do does doing for from get
+  got had has have how i if in into is it its just me might more most much my need no not now of on or our out
+  over please should so some than that the their them then there these they this those to too up us was we were
+  what when where which while who why will with would you your yours i'm can't don't`.split(/\s+/),
+);
+
+/** Keeps the words that carry meaning. Common words make keyword search slow and noisy over long pages. */
+export function keywords(query: string): string {
+  const kept = query
+    .replace(/[?!.,;:"]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w && !STOP_WORDS.has(w.toLowerCase()));
+  return kept.length ? kept.join(" ") : query;
+}
+
 /** Keyword search over documents and pages, hybrid when MEILI_EMBEDDER names an embedder on both indexes. */
 async function searchPages(q: SearchInput, s: SearchClient): Promise<Rec[]> {
   const embedder = process.env.MEILI_EMBEDDER;
@@ -252,7 +287,7 @@ async function searchPages(q: SearchInput, s: SearchClient): Promise<Rec[]> {
     federation: { limit: 20, offset: 0 },
     queries: PAGE_INDEXES.map((indexUid) => ({
       indexUid,
-      q: q.query,
+      q: embedder ? q.query : keywords(q.query),
       attributesToCrop: indexUid === "documents" ? ["search_sections"] : ["text"],
       cropLength: 40,
       attributesToRetrieve: ["original_id", "id", "title", "source_url", "url", "source_modified_at", "date"],
@@ -276,7 +311,7 @@ async function searchPages(q: SearchInput, s: SearchClient): Promise<Rec[]> {
       title: hit.title,
       url,
       updated: String(hit.source_modified_at ?? hit.date ?? "").slice(0, 10) || undefined,
-      excerpt,
+      excerpt: excerpt && cleanMarkdown(excerpt),
     });
   }
   return out;
@@ -297,7 +332,11 @@ async function searchAll(q: SearchInput, s: SearchClient): Promise<Rec[]> {
     s
       .multiSearch({
         federation: { limit: 10 },
-        queries: Object.keys(ENTITIES).map((indexUid) => ({ indexUid, q: q.query, rankingScoreThreshold: 0.85 })),
+        queries: Object.keys(ENTITIES).map((indexUid) => ({
+          indexUid,
+          q: keywords(q.query),
+          rankingScoreThreshold: 0.85,
+        })),
       })
       .then((r) => r.hits as Rec[])
       .catch(() => [] as Rec[]),
@@ -333,10 +372,21 @@ export async function search(q: SearchInput, s: SearchClient): Promise<Rec> {
   };
 }
 
+/** Drops markdown escapes, images and link targets, which cost tokens and add nothing to read. */
+export function cleanMarkdown(text: string): string {
+  return text
+    .replace(/!?\[Image\]\([^)]*\)\n?/gi, "")
+    .replace(/\[([^\]]*)\]\((?:https?:|mailto:|#|\/)[^)]*\)/g, "$1")
+    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 const PART_TOKENS = 800;
 
 /** Splits markdown at headings into parts of roughly PART_TOKENS tokens. */
-export function splitParts(markdown: string): { name: string; text: string }[] {
+export function splitParts(raw: string): { name: string; text: string }[] {
+  const markdown = cleanMarkdown(raw);
   const sections: { name: string; text: string }[] = [];
   let current = { name: "intro", text: "" };
   for (const line of markdown.split("\n")) {
@@ -479,6 +529,10 @@ export async function get(r: string, part: string | undefined, s: SearchClient):
   }
   const index = DIRECT_INDEX[prefix];
   if (!index) throw new Error(`Records of type ${prefix} have nothing more to read; the search result is complete.`);
-  const doc = (await s.index(index).getDocument(id)) as unknown as Rec;
+  const doc = (await s
+    .index(index)
+    .getDocument(id)
+    .catch(() => null)) as unknown as Rec | null;
+  if (!doc) throw new Error(`Nothing more to read for ${r}; its search record is complete.`);
   return compact({ ref: r, ...doc }) as Rec;
 }

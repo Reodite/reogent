@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { compact, parseFilter, splitParts } from "./sources";
+import { cleanMarkdown, compact, keywords, parseFilter, splitParts } from "./sources";
 
 it("drops ids, coordinates, nulls and markup", () => {
   expect(
@@ -25,4 +25,17 @@ it("splits a document at headings, merges small sections and names every part un
   expect(parts.map((p) => p.name)).toEqual(["Intro", "Process", "Process (2)", "Process 2"]);
   expect(parts[0].text).toContain("Eligibility");
   expect(parts.every((p) => p.text.length <= 3200)).toBe(true);
+});
+
+it("strips markdown escapes, images and link targets from page text", () => {
+  expect(
+    cleanMarkdown(
+      "[Image](https://x/y.jpg)\nApply in [Workday](https://wd.ubc.ca) by Sept\\. 15 \\(Term 1\\). **Note**",
+    ),
+  ).toBe("Apply in Workday by Sept. 15 (Term 1). Note");
+});
+
+it("keeps only meaningful words for keyword page search", () => {
+  expect(keywords("Is there somewhere on campus I can see a pharmacist?")).toBe("somewhere campus see pharmacist");
+  expect(keywords("how do I")).toBe("how do I");
 });
