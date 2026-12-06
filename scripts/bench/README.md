@@ -75,7 +75,7 @@ To compare models, run the benchmark again with a different `LLM_MODEL`.
 
 Each turn gets 3 minutes, like the app's chat. A turn that errors or runs out of time ends its question there, because the app saves nothing for a failed turn.
 
-`--now` sets the date in the prompts and in the tools that take it, but a few lookups still use the real date: v1's library hours and room availability when the model doesn't give a date, and v2's tuition year until the harness passes `--now` to it. Questions that depend on the date name it, but a run on another day can still differ slightly.
+`--now` sets the date in the prompts and in the tools that take it, but a few lookups still use the real date: v1's library hours and room availability when the model doesn't give a date. Questions that depend on the date name it, but a run on another day can still differ slightly.
 
 ## Cost and time
 
