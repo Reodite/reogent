@@ -146,15 +146,15 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
   const made: { name: string; json: string }[] = [];
   const started = Date.now();
 
-  for (const turn of q.turns) {
+  for (const [t, turn] of q.turns.entries()) {
+    const last = t === q.turns.length - 1;
     messages.push({ role: "user", content: turn });
     const activity: ActivityBlock[] = [];
     const turnStart = Date.now();
     answer = "";
     try {
       for await (const event of stream(harness, messages, q)) {
-        if (event.type === "text" && firstTextMs === null && turn === q.turns.at(-1))
-          firstTextMs = Date.now() - turnStart;
+        if (event.type === "text" && firstTextMs === null && last) firstTextMs = Date.now() - turnStart;
         if (event.type === "turn_start") totals.steps++;
         if (event.type === "tool_start") {
           if (harness === "v1" || V2_TOOLS.has(event.name)) totals.toolCalls++;

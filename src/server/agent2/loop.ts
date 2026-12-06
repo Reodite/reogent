@@ -114,6 +114,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     for await (const event of converseStream({
       messages: convo,
       system,
+      cacheSystem: true,
       toolSpecs,
       signal,
     })) {

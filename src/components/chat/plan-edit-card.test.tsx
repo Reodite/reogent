@@ -58,3 +58,28 @@ it("changes nothing when the student declines", () => {
   expect(api.getPlan).not.toHaveBeenCalled();
   expect(api.savePlan).not.toHaveBeenCalled();
 });
+
+it("doesn't save again when the saved plan already has the changes", async () => {
+  const withChange = {
+    ...saved,
+    years: [
+      ...saved.years,
+      { id: "y2", label: "Year 2", terms: [{ season: "w1", kind: "study", blocks: [{ id: "b", code: "CPSC 210" }] }] },
+    ],
+  };
+  api.getPlan.mockResolvedValue({ plan: withChange });
+  usePlanner.setState({ ownerId: "u1", years: [] as never });
+  render(<PlanEditCard call={call} />);
+  expect(screen.getByText("Change your degree plan?")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  expect(api.savePlan).not.toHaveBeenCalled();
+});
+
+it("asks before removing a course even when the local planner is empty", () => {
+  usePlanner.setState({ ownerId: "u1", years: [] as never });
+  render(
+    <PlanEditCard call={{ ...call, result: { ...call.result, edits: [{ action: "remove", course: "CPSC 110" }] } }} />,
+  );
+  expect(screen.getByText("Change your degree plan?")).toBeTruthy();
+});

@@ -27,14 +27,9 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
   const { user, isGuest } = useAppAuth();
   const proposal = isProposal(call.result) ? call.result : null;
   const edits = proposal?.edits ?? [];
-  // A reloaded chat shows the card as applied when the planner already has the changes.
-  const alreadyApplied = usePlanner(
-    (s) => edits.length > 0 && edits.every((e) => isEditApplied(s as unknown as EditablePlan, e)),
-  );
   const [phase, setPhase] = useState<Phase>("pending");
   const [error, setError] = useState<string | null>(null);
   if (!proposal || !edits.length) return null;
-  const shown: Phase = phase === "pending" && alreadyApplied ? "applied" : phase;
 
   async function allow() {
     if (!user || isGuest) {
@@ -47,6 +42,11 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
     try {
       const { plan } = await api.getPlan();
       const base = migratePersistedPlan(plan ?? usePlanner.getState());
+      // Pressing Allow again on a reloaded chat leaves a plan that already has the changes alone.
+      if (edits.every((e) => isEditApplied(base as unknown as EditablePlan, e))) {
+        setPhase("applied");
+        return;
+      }
       const next = applyPlanEdits(base, edits);
       if ("error" in next) throw new Error(next.error);
       await api.savePlan(next.plan);
@@ -62,22 +62,23 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
   }
 
   return (
-    <div className="bg-surface-container-low flex flex-col gap-3 rounded-lg p-3" data-plan-edit={shown}>
+    <div className="bg-surface-container-low flex flex-col gap-3 rounded-lg p-3" data-plan-edit={phase}>
       <div className="flex items-center gap-2">
         <span className="bg-secondary-container text-on-secondary-container flex size-9 shrink-0 items-center justify-center rounded-lg">
           <Icon name="mortarboard" size={18} />
         </span>
         <span className="text-on-surface text-base leading-6 font-medium">
-          {shown === "applied"
+          {phase === "applied"
             ? "Plan updated"
-            : shown === "declined"
+            : phase === "declined"
               ? "Changes declined"
               : "Change your degree plan?"}
         </span>
       </div>
       <ul className="text-on-surface-variant flex list-disc flex-col gap-1 pl-5 text-sm">
-        {edits.map((edit) => (
-          <li key={describeEdit(edit)}>{describeEdit(edit)}</li>
+        {edits.map((edit, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the list never reorders
+          <li key={i}>{describeEdit(edit)}</li>
         ))}
       </ul>
       {error ? (
@@ -86,13 +87,13 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
           {error}
         </p>
       ) : null}
-      {shown === "pending" || shown === "saving" || shown === "failed" ? (
+      {phase === "pending" || phase === "saving" || phase === "failed" ? (
         <div className="flex gap-2">
-          <Button variant="primary" size="compact" onClick={allow} disabled={shown === "saving"}>
+          <Button variant="primary" size="compact" onClick={allow} disabled={phase === "saving"}>
             <Icon name="check" size={14} />
-            {shown === "saving" ? "Saving…" : "Allow"}
+            {phase === "saving" ? "Saving…" : "Allow"}
           </Button>
-          <Button variant="ghost" size="compact" onClick={() => setPhase("declined")} disabled={shown === "saving"}>
+          <Button variant="ghost" size="compact" onClick={() => setPhase("declined")} disabled={phase === "saving"}>
             Don't allow
           </Button>
         </div>

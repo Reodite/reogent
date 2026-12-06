@@ -124,6 +124,7 @@ export function createAnthropicAdapter(): LlmAdapter {
   async function* converseStream(req: {
     messages: ConverseMessage[];
     system: string;
+    cacheSystem?: boolean;
     toolSpecs: ToolSpec[];
     signal?: AbortSignal;
   }): AsyncGenerator<ConverseStreamEvent> {
@@ -132,8 +133,11 @@ export function createAnthropicAdapter(): LlmAdapter {
       {
         model: getModel(),
         max_tokens: 16384,
-        // Cache the fixed prefix (tools, then system) so later steps and turns reuse it.
-        system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }],
+        // Cache the fixed prefix (tools, then a system prompt that doesn't change between steps)
+        // so later steps and turns reuse it. A changing prompt would only pay for cache writes.
+        system: req.cacheSystem
+          ? [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }]
+          : req.system,
         messages: toAnthropicMessages(req.messages),
         ...(req.toolSpecs.length ? { tools: toAnthropicTools(req.toolSpecs) } : {}),
       },

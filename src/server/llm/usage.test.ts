@@ -91,6 +91,21 @@ describe("provider token usage", () => {
     ]);
   });
 
+  it("marks the Anthropic system prompt for caching only when the caller says it is fixed", async () => {
+    const message = { content: [], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } };
+    const adapter = createAnthropicAdapter();
+    for (const cacheSystem of [false, true]) {
+      sdk.anthropicStream.mockReturnValueOnce(
+        Object.assign(chunks([{ type: "message_stop" }]), { finalMessage: async () => message }),
+      );
+      await Array.fromAsync(adapter.converseStream({ ...request, cacheSystem }));
+    }
+    expect(sdk.anthropicStream.mock.calls[0][0].system).toBe("Test");
+    expect(sdk.anthropicStream.mock.calls[1][0].system).toEqual([
+      { type: "text", text: "Test", cache_control: { type: "ephemeral" } },
+    ]);
+  });
+
   it("uses Google's final cumulative total including thoughts and cached input", async () => {
     const response = {
       candidates: [{ content: { parts: [{ text: "Hi" }] } }],
