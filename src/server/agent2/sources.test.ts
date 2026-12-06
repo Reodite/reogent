@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { cleanMarkdown, compact, keywords, parseFilter, splitParts } from "./sources";
+import type { SearchClient } from "../core/types";
+import { cleanMarkdown, compact, keywords, parseFilter, search, splitParts } from "./sources";
 
 it("drops ids, coordinates, nulls and markup", () => {
   expect(
@@ -38,4 +39,36 @@ it("strips markdown escapes, images and link targets from page text", () => {
 it("keeps only meaningful words for keyword page search", () => {
   expect(keywords("Is there somewhere on campus I can see a pharmacist?")).toBe("somewhere campus see pharmacist");
   expect(keywords("how do I")).toBe("how do I");
+});
+
+/** Records every Meilisearch request and answers with one page hit and one building hit. */
+function fakeClient() {
+  const requests: unknown[] = [];
+  const client = {
+    multiSearch: async (request: unknown) => {
+      requests.push(request);
+      return {
+        hits: [
+          {
+            _federation: { indexUid: "buildings" },
+            code: "ICCS",
+            name: "ICCS",
+            original_id: "1",
+            title: "ICCS",
+            source_url: "https://example.invalid/iccs",
+          },
+        ],
+      };
+    },
+  } as unknown as SearchClient;
+  return { client, requests };
+}
+
+// Untyped search drops filter, sort and near, so the caller gets results that ignore them.
+it("applies or refuses the filter, sort and near arguments when no type is given", async () => {
+  const { client, requests } = fakeClient();
+  const out = await search({ query: "coffee", near: "ICCS", filter: "category:cafe", sort: "grade_avg_desc" }, client);
+  const forwarded = JSON.stringify(requests);
+  const applied = ["ICCS", "category:cafe", "grade_avg_desc"].every((term) => forwarded.includes(term));
+  expect(applied || "error" in out).toBe(true);
 });

@@ -125,3 +125,24 @@ it("passes tool errors back to the model as data instead of ending the turn", as
     });
   expect((await run("q")).at(-1)).toMatchObject({ type: "done", message: "I couldn't find that section." });
 });
+
+// Results accumulate for the whole turn; only replayed history is trimmed.
+it("keeps the tool results it sends back to the model within a bounded budget", async () => {
+  const sizes: number[] = [];
+  llm.converseStream.mockReset();
+  tools.executeTool.mockReset();
+  tools.executeTool.mockImplementation(async () => ({ result: { excerpt: "x".repeat(30_000) } }));
+  llm.converseStream.mockImplementation(async function* (req) {
+    sizes.push(JSON.stringify(req.messages).length);
+    if (sizes.length <= 12) {
+      yield { type: "tool_use", toolUseId: `t${sizes.length}`, name: "get", input: { ref: "d:doc/1" } };
+      return;
+    }
+    yield { type: "text", delta: "Long enough." };
+  });
+
+  const events = await run("q");
+  expect(events.at(-1)?.type).toBe("done");
+  // 12 results of 30k characters; a turn that keeps them all sends roughly 360k.
+  expect(Math.max(...sizes)).toBeLessThan(200_000);
+});

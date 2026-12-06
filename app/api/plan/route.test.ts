@@ -114,6 +114,13 @@ describe("PUT /api/plan", () => {
     expect(savePlan).not.toHaveBeenCalled();
   });
 
+  // The endpoint checks the plan's shape only, so any program id saves.
+  it("400 when the plan names a program the planner doesn't have", async () => {
+    const bogus = { ...PLAN, major: "not-a-program", faculty: "The Faculty of Science" };
+    expect((await PUT(req({ method: "PUT", body: JSON.stringify(bogus) }))).status).toBe(400);
+    expect(savePlan).not.toHaveBeenCalled();
+  });
+
   it("413 when the payload exceeds the size ceiling", async () => {
     const huge = JSON.stringify({ years: [], pad: "x".repeat(300_000) });
     expect((await PUT(req({ method: "PUT", body: huge }))).status).toBe(413);
