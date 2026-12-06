@@ -13,6 +13,7 @@ let store: typeof import("./planner-store");
 let scheduleStore: typeof import("../schedule-planner/schedule-store");
 let useScheduleSync: typeof import("../schedule-planner/use-schedule-sync").useScheduleSync;
 let usePlanSync: typeof import("./use-plan-sync").usePlanSync;
+let holdPlanSync: typeof import("./use-plan-sync").holdPlanSync;
 let AppProviders: typeof import("../providers").AppProviders;
 let useApi: typeof import("../providers").useApi;
 let useAppAuth: typeof import("../auth/app-auth").useAppAuth;
@@ -115,7 +116,7 @@ beforeAll(async () => {
   store = await import("./planner-store");
   scheduleStore = await import("../schedule-planner/schedule-store");
   ({ useScheduleSync } = await import("../schedule-planner/use-schedule-sync"));
-  ({ usePlanSync } = await import("./use-plan-sync"));
+  ({ usePlanSync, holdPlanSync } = await import("./use-plan-sync"));
   ({ AppProviders, useApi } = await import("../providers"));
   ({ useAppAuth } = await import("../auth/app-auth"));
 });
@@ -473,6 +474,37 @@ describe("planner account privacy with real auth and storage", () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ token: "normal-A", plan: { lookupQuery: "normal edit" } });
     expect(writes[0].plan).not.toHaveProperty("ownerId");
+  });
+
+  it("drops edits made while the assistant's plan saves, and saves them when it doesn't", async () => {
+    vi.useFakeTimers();
+    getPlan = async () => Response.json({ plan: { years: [] } });
+    storedLogin("hold-A");
+    render(<App />);
+    await act(async () => {});
+    act(() => store.usePlanner.getState().setLookupQuery("before allow"));
+
+    let finish!: (saved: boolean) => void;
+    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    act(() => store.usePlanner.getState().setLookupQuery("during save"));
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(writes).toHaveLength(0);
+    act(() => store.usePlanner.setState({ lookupQuery: "assistant plan" }));
+    await act(async () => {
+      finish(true);
+      await held;
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(writes).toHaveLength(0);
+
+    const unsaved = holdPlanSync(async () => false);
+    act(() => store.usePlanner.getState().setLookupQuery("kept edit"));
+    await act(async () => {
+      await unsaved;
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ token: "hold-A", plan: { lookupQuery: "kept edit" } });
   });
 
   it("keeps the same session and pending edits across duplicate cross-tab storage notifications", async () => {

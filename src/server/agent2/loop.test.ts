@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { SearchClient } from "../core/types";
 import type { LlmAdapter } from "../llm/types";
-import { streamAgent, toConverse } from "./loop";
+import { streamAgent, toConverse, WAITING_FOR_ALLOW_MESSAGE } from "./loop";
 import { SYSTEM_PROMPT } from "./prompt";
 import { CitationMap } from "./refs";
 
@@ -209,4 +209,49 @@ it("stops waiting for running tools as soon as the turn is aborted", async () =>
   await toolStarted;
   controller.abort(new Error("client disconnected"));
   await expect(pending).rejects.toThrow("client disconnected");
+});
+
+it("ends the turn on a proposed plan change until the student answers", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({
+    result: { status: "waiting_for_allow", changes: ["Add CPSC 210"], edits: [] },
+  });
+  llm.converseStream.mockImplementationOnce(async function* () {
+    yield { type: "tool_use", toolUseId: "a", name: "edit_plan", input: { changes: [] } };
+  });
+
+  const events = await run("add CPSC 210");
+  expect(llm.converseStream).toHaveBeenCalledTimes(1);
+  expect(events.map((e) => e.type)).toEqual(["tool_start", "tool_end", "text", "done"]);
+  expect(events.at(-1)).toMatchObject({ type: "done", message: WAITING_FOR_ALLOW_MESSAGE });
+  expect(events.at(-1)).toMatchObject({ tool_calls: [{ name: "edit_plan" }] });
+});
+
+it("keeps the step's own words when it pauses on a plan change", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({ result: { status: "waiting_for_allow", changes: [], edits: [] } });
+  llm.converseStream.mockImplementationOnce(async function* () {
+    yield { type: "text", delta: "Here's the change." };
+    yield { type: "tool_use", toolUseId: "a", name: "edit_plan", input: { changes: [] } };
+  });
+
+  const events = await run("add CPSC 210");
+  expect(events.at(-1)).toMatchObject({ type: "done", message: "Here's the change." });
+});
+
+it("doesn't pause when the plan change was rejected", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({ result: { error: "No course CPSC 999." }, error: true });
+  llm.converseStream
+    .mockImplementationOnce(async function* () {
+      yield { type: "tool_use", toolUseId: "a", name: "edit_plan", input: { changes: [] } };
+    })
+    .mockImplementationOnce(async function* () {
+      yield { type: "text", delta: "CPSC 999 doesn't exist." };
+    });
+
+  expect((await run("add CPSC 999")).at(-1)).toMatchObject({ type: "done", message: "CPSC 999 doesn't exist." });
 });

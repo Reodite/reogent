@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePlanner } from "../degree-planner/planner-store";
-import { PlanEditCard } from "./plan-edit-card";
+import { ChatReplyContext } from "./chat-reply-context";
+import { ALLOWED_REPLY, DECLINED_REPLY, PlanEditCard } from "./plan-edit-card";
 
 const api = vi.hoisted(() => ({ getPlan: vi.fn(), savePlan: vi.fn() }));
 vi.mock("@/src/components/providers", () => ({ useApi: () => api }));
@@ -131,4 +132,36 @@ it("starts from an empty plan when nothing is saved and the planner isn't the st
     y.terms.flatMap((t) => t.blocks.map((b) => b.code)),
   );
   expect(codes).toEqual(["CPSC 210"]);
+});
+
+it("tells the assistant what the student chose so it carries on", async () => {
+  api.getPlan.mockResolvedValue({ plan: saved });
+  api.savePlan.mockResolvedValue(undefined);
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  const reply = vi.fn();
+  render(
+    <ChatReplyContext.Provider value={reply}>
+      <PlanEditCard call={call} />
+      <PlanEditCard call={call} />
+    </ChatReplyContext.Provider>,
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: /^Allow/ })[0]);
+  await waitFor(() => expect(reply).toHaveBeenCalledWith(ALLOWED_REPLY));
+  fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+  expect(reply).toHaveBeenLastCalledWith(DECLINED_REPLY);
+});
+
+it("drops planner edits made while the allowed plan saves", async () => {
+  api.getPlan.mockResolvedValue({ plan: saved });
+  let finish!: () => void;
+  api.savePlan.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  render(<PlanEditCard call={call} />);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(api.savePlan).toHaveBeenCalled());
+  usePlanner.setState({ years: [] as never });
+  finish();
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  const codes = usePlanner.getState().years.flatMap((y) => y.terms.flatMap((t) => t.blocks.map((b) => b.code)));
+  expect(codes).toEqual(["CPSC 110", "CPSC 210"]);
 });

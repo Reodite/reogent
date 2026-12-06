@@ -78,7 +78,7 @@ export const TOOL_SPECS: ToolSpec[] = [
 export const EDIT_PLAN_SPEC: ToolSpec = {
   name: "edit_plan",
   description:
-    "Propose changes to the student's degree plan (u:plan). Nothing is saved: the student sees the changes with an Allow button, and they apply only if the student presses it. Read u:plan afterwards to see what was applied.",
+    "Propose changes to the student's degree plan (u:plan). Nothing is saved: the student sees the changes with Allow and Don't allow buttons, and they apply only if the student presses Allow. Your turn ends after this call; the student's next message says which button they pressed. Make every change you need in one call.",
   inputSchema: {
     json: {
       type: "object",
