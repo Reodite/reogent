@@ -121,6 +121,17 @@ describe("PUT /api/plan", () => {
     expect(savePlan).not.toHaveBeenCalled();
   });
 
+  it("saves registry programs and refuses a minor named as the major", async () => {
+    const major = "arts-ancient-mediterranean-and-near-eastern-studies-major";
+    const minor = "arts-african-studies-minor";
+    const ok = { ...PLAN, faculty: "The Faculty of Arts", major, minor };
+    expect((await PUT(req({ method: "PUT", body: JSON.stringify(ok) }))).status).toBe(204);
+    expect(savePlan).toHaveBeenCalledTimes(1);
+    const swapped = { ...ok, major: minor, minor: major };
+    expect((await PUT(req({ method: "PUT", body: JSON.stringify(swapped) }))).status).toBe(400);
+    expect(savePlan).toHaveBeenCalledTimes(1);
+  });
+
   it("413 when the payload exceeds the size ceiling", async () => {
     const huge = JSON.stringify({ years: [], pad: "x".repeat(300_000) });
     expect((await PUT(req({ method: "PUT", body: huge }))).status).toBe(413);

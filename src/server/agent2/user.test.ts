@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SearchClient } from "../core/types";
-import { courseStatuses } from "./progress";
+import { courseStatuses, findProgram } from "./progress";
 import { SYSTEM_PROMPT, systemPrompt } from "./prompt";
 import { executeTool } from "./tools";
 import { compactPlan, getUserRecord } from "./user";
@@ -131,5 +131,26 @@ describe("progress", () => {
       "C 200": "planned",
     });
     expect(courseStatuses(years, undefined, december).get("A 100")).toBe("planned");
+  });
+
+  it("keeps a course completed when it is placed again in a later term", () => {
+    const years = [
+      {
+        id: "1",
+        label: "Year 1",
+        terms: [{ season: "w1" as const, kind: "study" as const, blocks: [{ id: "a", code: "MATH 100" }] }],
+      },
+      {
+        id: "3",
+        label: "Year 3",
+        terms: [{ season: "w1" as const, kind: "study" as const, blocks: [{ id: "b", code: "MATH 100" }] }],
+      },
+    ];
+    expect(courseStatuses(years, 2, new Date("2026-12-05T20:00:00Z")).get("MATH 100")).toBe("completed");
+  });
+
+  it("asks for a fuller name when the program name has only short words", async () => {
+    await expect(findProgram("CS", false)).resolves.toMatch(/too short/);
+    await expect(findProgram("BA", true)).resolves.toMatch(/too short to pick a minor/);
   });
 });

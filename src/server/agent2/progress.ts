@@ -26,36 +26,67 @@ interface PlannerData {
   records: () => Promise<Map<string, DegreeRecord>>;
 }
 
-let data: Promise<PlannerData> | undefined;
 const read = async <T>(file: string): Promise<T> =>
   JSON.parse(await readFile(join(process.cwd(), "public", "data", file), "utf8")) as T;
 
-/** The planner's program files, read once from public/data. */
-export function plannerData(): Promise<PlannerData> {
-  data ??= (async () => {
-    const [registry, overlay, rules, subjectFaculty] = await Promise.all([
-      read<RegistryEntry[]>("program_registry.json"),
-      read<PlannerData["overlay"]>("program_requirements.json"),
-      read<PlannerData["rules"]>("degree_rules.json"),
-      read<Record<string, string>>("subject_faculties.json"),
-    ]);
-    let records: Promise<Map<string, DegreeRecord>> | undefined;
-    return {
-      registry,
-      overlay,
-      rules,
-      subjectFaculty,
-      records: () =>
-        (records ??= read<DegreeRecord[]>("degree_programs.json").then((list) => new Map(list.map((r) => [r.url, r])))),
-    };
-  })();
-  return data;
+/** Caches a load once it succeeds; a failed load runs again on the next call. */
+function cacheSuccess<T>(load: () => Promise<T>): () => Promise<T> {
+  let cached: Promise<T> | undefined;
+  return () => {
+    if (!cached) {
+      const loading = load();
+      cached = loading;
+      loading.catch(() => {
+        if (cached === loading) cached = undefined;
+      });
+    }
+    return cached;
+  };
 }
+
+/** The planner's program registry, read once from public/data. */
+export const programRegistry = cacheSuccess(() => read<RegistryEntry[]>("program_registry.json"));
+
+/** The planner's program files, read once from public/data. */
+export const plannerData = cacheSuccess(async (): Promise<PlannerData> => {
+  const [registry, overlay, rules, subjectFaculty] = await Promise.all([
+    programRegistry(),
+    read<PlannerData["overlay"]>("program_requirements.json"),
+    read<PlannerData["rules"]>("degree_rules.json"),
+    read<Record<string, string>>("subject_faculties.json"),
+  ]);
+  return {
+    registry,
+    overlay,
+    rules,
+    subjectFaculty,
+    records: cacheSuccess(() =>
+      read<DegreeRecord[]>("degree_programs.json").then((list) => new Map(list.map((r) => [r.url, r]))),
+    ),
+  };
+});
 
 export async function programById(id: string | null | undefined): Promise<RegistryEntry | null> {
   if (!id) return null;
-  const { registry } = await plannerData();
+  const registry = await programRegistry();
   return registry.find((e) => e.id === id || e.url === id) ?? null;
+}
+
+/**
+ * Whether a plan's major and minor are programs the planner offers: each is null, or a
+ * registry id (or legacy calendar URL) of a non-minor program for the major and of a minor
+ * for the minor. Returns what is wrong, or null when both are fine.
+ */
+export async function invalidPlanPrograms(major: unknown, minor: unknown): Promise<string | null> {
+  const registry = await programRegistry();
+  const known = (value: unknown, isMinor: boolean) =>
+    value === null ||
+    value === undefined ||
+    (typeof value === "string" &&
+      registry.some((e) => (e.id === value || e.url === value) && (e.kind === "minor") === isMinor));
+  if (!known(major, false)) return `Unknown major "${String(major)}".`;
+  if (!known(minor, true)) return `Unknown minor "${String(minor)}".`;
+  return null;
 }
 
 const norm = (s: string) =>
@@ -81,6 +112,9 @@ export async function findProgram(
   const q = norm(name);
   const words = q.split(" ").filter((w) => w.length > 2);
   const exact = pool.filter((e) => norm(e.title) === q);
+  // Only short words such as "CS" would match every program, so ask for the full title.
+  if (!exact.length && !words.length)
+    return `"${name}" is too short to pick a ${minor ? "minor" : "program"}; pass its full title or id.`;
   const hits = exact.length
     ? exact
     : pool.filter((e) => words.every((w) => norm(`${e.title} ${e.degree}`).includes(w)));
@@ -124,7 +158,13 @@ export function currentSeason(now: Date): Season {
 
 type Status = "completed" | "in_progress" | "planned";
 
-/** Sorts planned courses into completed, in progress and planned from the student's year of study. */
+const STATUS_RANK: Record<Status, number> = { planned: 0, in_progress: 1, completed: 2 };
+
+/**
+ * Sorts planned courses into completed, in progress and planned from the student's year of
+ * study. A course placed in more than one term keeps its most advanced status, so a course
+ * completed and retaken later still counts as completed.
+ */
 export function courseStatuses(years: Year[], studyYear: number | undefined, now: Date): Map<string, Status> {
   const out = new Map<string, Status>();
   const season = SEASON_ORDER.indexOf(currentSeason(now));
@@ -138,7 +178,10 @@ export function courseStatuses(years: Year[], studyYear: number | undefined, now
           : i + 1 === studyYear && order === season
             ? "in_progress"
             : "planned";
-      for (const block of term.blocks) out.set(block.code, status);
+      for (const block of term.blocks) {
+        const prev = out.get(block.code);
+        if (!prev || STATUS_RANK[status] > STATUS_RANK[prev]) out.set(block.code, status);
+      }
     }
   });
   return out;

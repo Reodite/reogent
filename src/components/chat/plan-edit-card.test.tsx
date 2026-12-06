@@ -37,7 +37,7 @@ afterEach(() => {
 it("saves the plan only after the student presses Allow", async () => {
   api.getPlan.mockResolvedValue({ plan: saved });
   api.savePlan.mockResolvedValue(undefined);
-  usePlanner.setState({ ownerId: "u1" });
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
   render(<PlanEditCard call={call} />);
   expect(screen.getByText("Add CPSC 210 to Year 2, Winter Term 1")).toBeTruthy();
   expect(api.savePlan).not.toHaveBeenCalled();
@@ -82,4 +82,53 @@ it("asks before removing a course even when the local planner is empty", () => {
     <PlanEditCard call={{ ...call, result: { ...call.result, edits: [{ action: "remove", course: "CPSC 110" }] } }} />,
   );
   expect(screen.getByText("Change your degree plan?")).toBeTruthy();
+});
+
+it("keeps a planner change that is still waiting for its save", async () => {
+  // The server still has only CPSC 110; the student just added MATH 100 in the planner.
+  api.getPlan.mockResolvedValue({ plan: saved });
+  api.savePlan.mockResolvedValue(undefined);
+  const local = structuredClone(saved.years);
+  local[0].terms[0].blocks.push({ id: "m", code: "MATH 100" });
+  usePlanner.setState({ ownerId: "u1", years: local as never });
+  render(<PlanEditCard call={call} />);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  const plan = api.savePlan.mock.calls[0][0];
+  expect(plan.years[0].terms[0].blocks.map((b: { code: string }) => b.code)).toEqual(["CPSC 110", "MATH 100"]);
+  expect(plan.years[1].terms[0].blocks.map((b: { code: string }) => b.code)).toEqual(["CPSC 210"]);
+  const codes = usePlanner.getState().years.flatMap((y) => y.terms.flatMap((t) => t.blocks.map((b) => b.code)));
+  expect(codes).toEqual(["CPSC 110", "MATH 100", "CPSC 210"]);
+});
+
+it("edits the saved plan, not another account's planner", async () => {
+  api.getPlan.mockResolvedValue({ plan: saved });
+  api.savePlan.mockResolvedValue(undefined);
+  const other = [
+    { id: "o", label: "Year 1", terms: [{ season: "w1", kind: "study", blocks: [{ id: "x", code: "ENGL 110" }] }] },
+  ];
+  usePlanner.setState({ ownerId: "someone-else", years: other as never });
+  render(<PlanEditCard call={call} />);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  const plan = api.savePlan.mock.calls[0][0];
+  const codes = plan.years.flatMap((y: { terms: { blocks: { code: string }[] }[] }) =>
+    y.terms.flatMap((t) => t.blocks.map((b) => b.code)),
+  );
+  expect(codes).toEqual(["CPSC 110", "CPSC 210"]);
+  expect(usePlanner.getState().years).toBe(other);
+});
+
+it("starts from an empty plan when nothing is saved and the planner isn't the student's", async () => {
+  api.getPlan.mockResolvedValue({ plan: null });
+  api.savePlan.mockResolvedValue(undefined);
+  usePlanner.setState({ ownerId: null, years: saved.years as never });
+  render(<PlanEditCard call={call} />);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  const plan = api.savePlan.mock.calls[0][0];
+  const codes = plan.years.flatMap((y: { terms: { blocks: { code: string }[] }[] }) =>
+    y.terms.flatMap((t) => t.blocks.map((b) => b.code)),
+  );
+  expect(codes).toEqual(["CPSC 210"]);
 });
