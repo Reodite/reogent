@@ -47,7 +47,10 @@ export interface CreditRule {
   min_level?: number;
   include_courses?: string[];
   exclude_courses?: string[];
+  /** Only these subjects count (e.g. MATH for a mathematics breadth requirement). */
   include_subjects?: string[];
+  /** These subjects count in addition to the faculty's own (e.g. GEOS toward Science credit). */
+  also_subjects?: string[];
   exclude_subjects?: string[];
   courses?: string[];
   // Bound how many credits from the listed subjects may count toward the
@@ -308,10 +311,12 @@ export function ruleMatches(rule: CreditRule, code: string, subjectFaculty: Reco
     case "level_credit":
       return courseLevel(code) >= (rule.min_level ?? 300);
     case "faculty_credit": {
+      if (rule.min_level && courseLevel(code) < rule.min_level) return false;
       if (rule.include_courses?.includes(code)) return true;
       if (rule.exclude_courses?.includes(code)) return false;
       if (rule.exclude_subjects?.includes(subject)) return false;
       if (rule.include_subjects?.length) return rule.include_subjects.includes(subject);
+      if (rule.also_subjects?.includes(subject)) return true;
       return facultyEq(subjectFaculty[subject], rule.faculty);
     }
   }
