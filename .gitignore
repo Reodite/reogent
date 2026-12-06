@@ -55,3 +55,6 @@ next-env.d.ts
 
 # database dumps from the compose backup task
 /backups/
+
+# agent benchmark output
+bench-results/

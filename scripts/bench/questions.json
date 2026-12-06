@@ -1,0 +1,508 @@
+[
+  {
+    "id": "course-prereqs",
+    "domain": "courses",
+    "turns": ["What are the prerequisites for CPSC 221?"],
+    "facts": ["CPSC 210", "CPEN 221", ["CPSC 121", "MATH 220"]],
+    "check": [
+      {
+        "ref": "c:CPSC 221",
+        "has": ["CPSC 210", "CPEN 221"]
+      }
+    ]
+  },
+  {
+    "id": "course-no-prereqs",
+    "domain": "courses",
+    "turns": ["Does CPSC 110 have any prerequisites?"],
+    "facts": [["no prerequisite", "no prereq", "doesn't have any", "does not have any", "none", "no formal"]]
+  },
+  {
+    "id": "course-credits-entry",
+    "domain": "courses",
+    "turns": ["How many credits is MATH 100 and what do I need to get in?"],
+    "facts": ["\\b3\\b", "80 ?%", "pre-?calculus 12"]
+  },
+  {
+    "id": "course-average",
+    "domain": "courses",
+    "turns": ["What's the class average in CPSC 110?"],
+    "facts": ["72\\.9"],
+    "check": [
+      {
+        "ref": "c:CPSC 110",
+        "has": ["72\\.9"]
+      }
+    ]
+  },
+  {
+    "id": "course-top-average",
+    "domain": "courses",
+    "turns": ["Which 300-level CPSC course has the highest average?"],
+    "facts": ["CPSC 319"]
+  },
+  {
+    "id": "course-topic",
+    "domain": "courses",
+    "turns": ["What machine learning courses can I take at UBC?"],
+    "facts": [["CPSC 340", "CPEN 355"]],
+    "card": ["courses", "course"]
+  },
+  {
+    "id": "course-math-needed",
+    "domain": "courses",
+    "turns": ["What math do I need before taking CPSC 340?"],
+    "facts": [
+      ["MATH 152", "MATH 221", "MATH 223"],
+      ["MATH 200", "MATH 217", "MATH 226", "MATH 253"]
+    ]
+  },
+  {
+    "id": "course-grade-chart",
+    "domain": "courses",
+    "turns": ["Show me the grade distribution for CPSC 221"],
+    "facts": ["80\\.(2|19)"],
+    "card": ["grades", "grade_distribution"]
+  },
+  {
+    "id": "building-where",
+    "domain": "buildings",
+    "turns": ["Where is the Irving K. Barber Learning Centre?"],
+    "facts": [],
+    "card": ["building", "building_detail"]
+  },
+  {
+    "id": "building-code",
+    "domain": "buildings",
+    "turns": ["What's the building code for the AMS Nest?"],
+    "facts": ["NEST"]
+  },
+  {
+    "id": "route-short",
+    "domain": "routes",
+    "turns": ["How long does it take to walk from the Nest to IKB?"],
+    "facts": ["\\b3\\b[ -]?min|three min"],
+    "card": ["route"]
+  },
+  {
+    "id": "route-long",
+    "domain": "routes",
+    "turns": ["How far is ICICS from Buchanan Tower on foot?"],
+    "facts": ["13[ -]?min|994|1(\\.0)? ?km"],
+    "card": ["route"]
+  },
+  {
+    "id": "tuition-intl-science",
+    "domain": "costs",
+    "turns": ["How much is tuition per credit for an international Science student starting in 2026?"],
+    "facts": ["1,?769"],
+    "check": [
+      {
+        "search": {
+          "query": "Bachelor of Science",
+          "type": "cost",
+          "filter": "student:international year:2026"
+        },
+        "has": ["1769\\.4"]
+      }
+    ]
+  },
+  {
+    "id": "tuition-dom-arts",
+    "domain": "costs",
+    "turns": ["What's domestic Arts tuition per credit for students starting in 2026?"],
+    "facts": ["206\\.69"],
+    "check": [
+      {
+        "search": {
+          "query": "Bachelor of Arts",
+          "type": "cost",
+          "filter": "student:domestic year:2026"
+        },
+        "has": ["206\\.69"]
+      }
+    ]
+  },
+  {
+    "id": "cost-estimate",
+    "domain": "costs",
+    "turns": ["Roughly what does first year of the Computer Science BA cost for an international student?"],
+    "facts": [["51,?530", "55,?110"]]
+  },
+  {
+    "id": "cost-meal-plan",
+    "domain": "costs",
+    "turns": ["How much is a meal plan at UBC?"],
+    "facts": [["7,?712", "8,?500"]]
+  },
+  {
+    "id": "food-sushi",
+    "domain": "places",
+    "turns": ["Where can I get sushi on campus?"],
+    "facts": ["Honour Roll"]
+  },
+  {
+    "id": "place-coffee-near",
+    "domain": "places",
+    "turns": ["Find me a coffee shop near ICICS"],
+    "facts": ["Hero Coffee"],
+    "card": ["places"]
+  },
+  {
+    "id": "parking-rate",
+    "domain": "places",
+    "turns": ["How much does parking cost at the Fraser River Parkade?"],
+    "facts": ["\\$2\\.25"],
+    "card": ["parking"]
+  },
+  {
+    "id": "parking-ev",
+    "domain": "places",
+    "turns": ["Which parkades have EV charging?"],
+    "facts": [["Fraser River", "Health Sciences"]]
+  },
+  {
+    "id": "place-pharmacist",
+    "domain": "places",
+    "turns": ["Is there somewhere on campus I can see a pharmacist?"],
+    "facts": ["Pharmacists Clinic"],
+    "check": [
+      {
+        "search": {
+          "query": "pharmacist",
+          "type": "place"
+        },
+        "has": ["Pharmacists Clinic"]
+      }
+    ]
+  },
+  {
+    "id": "library-hours",
+    "domain": "places",
+    "turns": ["What are Koerner Library's hours on Monday, December 7, 2026?"],
+    "facts": ["8 ?(am|:00)", "8 ?(pm|:00)|20:00"]
+  },
+  {
+    "id": "admission-bc",
+    "domain": "programs",
+    "turns": ["What high school courses do I need from BC to get into Computer Science BSc?"],
+    "facts": ["pre-?calculus 12", "english (studies|first peoples) 12"]
+  },
+  {
+    "id": "program-exists",
+    "domain": "programs",
+    "turns": ["Does UBC offer a BA in Computer Science?"],
+    "facts": [["yes", "does offer", "offers"]],
+    "card": ["program"]
+  },
+  {
+    "id": "date-midterm-break",
+    "domain": "dates",
+    "turns": ["When is the midterm break in the coming spring term?"],
+    "facts": ["February 15|Feb\\.? 15", "19"]
+  },
+  {
+    "id": "date-summer-exams",
+    "domain": "dates",
+    "turns": ["When did Summer Term 1 exams start in 2026?"],
+    "facts": ["June 22"]
+  },
+  {
+    "id": "page-concession",
+    "domain": "pages",
+    "turns": ["What are the grounds for academic concession?"],
+    "facts": ["compassionate", ["medical", "illness", "health"]]
+  },
+  {
+    "id": "page-upass",
+    "domain": "pages",
+    "turns": ["How do I get my U-Pass working?"],
+    "facts": ["Compass"]
+  },
+  {
+    "id": "page-refund",
+    "domain": "pages",
+    "turns": ["If I drop a course, where do I go to get my tuition refunded?"],
+    "facts": [["Enrolment Services", "Brock Hall"]]
+  },
+  {
+    "id": "page-tuition-increase",
+    "domain": "pages",
+    "turns": ["How much has tuition gone up each year recently for continuing international students?"],
+    "facts": ["3 ?%"]
+  },
+  {
+    "id": "page-parking-permit",
+    "domain": "pages",
+    "turns": ["Can a commuting undergrad buy a parking permit for just one month?"],
+    "facts": [["academic year", "full year"]]
+  },
+  {
+    "id": "none-wifi",
+    "domain": "no-answer",
+    "turns": ["What's the wifi password for the Nest?"],
+    "noAnswer": true
+  },
+  {
+    "id": "none-program",
+    "domain": "no-answer",
+    "turns": ["How much is tuition for the Bachelor of Wizardry program?"],
+    "noAnswer": true
+  },
+  {
+    "id": "none-course",
+    "domain": "no-answer",
+    "turns": ["What room is CPSC 999 taught in?"],
+    "noAnswer": true
+  },
+  {
+    "id": "none-mars",
+    "domain": "no-answer",
+    "turns": ["What's the phone number for UBC's Mars campus?"],
+    "noAnswer": true
+  },
+  {
+    "id": "none-prof-rating",
+    "domain": "no-answer",
+    "turns": ["What's Professor Kiczales's RateMyProf score?"],
+    "noAnswer": true
+  },
+  {
+    "id": "multi-average",
+    "domain": "multi-turn",
+    "turns": ["What are the prerequisites for CPSC 340?", "And what's its class average?"],
+    "facts": ["75\\.6"]
+  },
+  {
+    "id": "multi-coffee",
+    "domain": "multi-turn",
+    "turns": ["Find me coffee near ICICS", "Which one is closest, and when does it open on weekends?"],
+    "facts": ["Hero Coffee", "10 ?(am|:00)"]
+  },
+  {
+    "id": "multi-tuition",
+    "domain": "multi-turn",
+    "turns": [
+      "How much is international tuition per credit for Science students starting in 2026?",
+      "What about domestic students?"
+    ],
+    "facts": ["206\\.69"]
+  },
+  {
+    "id": "multi-grades",
+    "domain": "multi-turn",
+    "turns": ["Tell me about CPSC 221", "Show me its grade distribution"],
+    "facts": [],
+    "card": ["grades", "grade_distribution"]
+  },
+  {
+    "id": "multi-ml-prereqs",
+    "domain": "multi-turn",
+    "turns": ["Find machine learning courses in computer science", "What are the prereqs for the CPSC one?"],
+    "facts": [["CPSC 221", "DSCI 221"]]
+  },
+  {
+    "id": "events-week",
+    "domain": "events",
+    "turns": ["What events are happening on campus this week?"],
+    "facts": [],
+    "card": ["event"],
+    "live": true
+  },
+  {
+    "id": "long-first-course",
+    "domain": "long-horizon",
+    "turns": [
+      "What are the prerequisites for CPSC 221?",
+      "Where is the ICICS building?",
+      "Any coffee near there?",
+      "How much is a meal plan?",
+      "Going back to the first course I asked about, what's its class average?"
+    ],
+    "facts": ["80\\.(19|2)"],
+    "check": [
+      {
+        "ref": "c:CPSC 221",
+        "has": ["80\\.19"]
+      }
+    ]
+  },
+  {
+    "id": "long-mentioned-course",
+    "domain": "long-horizon",
+    "turns": [
+      "I'm thinking about taking CPSC 340 next year.",
+      "How do I get my U-Pass working?",
+      "Where can I get sushi on campus?",
+      "When is the midterm break in the spring?",
+      "Which math courses do I need for the course I mentioned at the start?"
+    ],
+    "facts": [
+      ["MATH 221", "MATH 152", "MATH 223"],
+      ["MATH 200", "MATH 217", "MATH 226", "MATH 253"]
+    ],
+    "check": [
+      {
+        "ref": "c:CPSC 340",
+        "has": ["MATH 221", "MATH 200"]
+      }
+    ]
+  },
+  {
+    "id": "long-own-answer",
+    "domain": "long-horizon",
+    "turns": [
+      "How much is international tuition per credit for Science students starting in 2026?",
+      "And domestic Arts students starting in 2026?",
+      "Where's the Nest?",
+      "How long is the walk from there to Irving K. Barber Library?",
+      "What was the first tuition number you gave me?"
+    ],
+    "facts": ["1,?769"],
+    "check": [
+      {
+        "search": {
+          "query": "Bachelor of Science",
+          "type": "cost",
+          "filter": "student:international year:2026"
+        },
+        "has": ["1769\\.4"]
+      }
+    ]
+  },
+  {
+    "id": "long-earlier-list",
+    "domain": "long-horizon",
+    "turns": [
+      "What machine learning courses can I take at UBC?",
+      "How much does parking cost at the Fraser River Parkade?",
+      "Which parkades have EV charging?",
+      "What are Koerner Library's hours on Monday, December 7, 2026?",
+      "Of the machine learning courses you listed earlier, which one is a CPEN course and how many credits is it?"
+    ],
+    "facts": ["CPEN 355", "\\b4\\b"],
+    "check": [
+      {
+        "ref": "c:CPEN 355",
+        "has": ["\"credits\":4"]
+      }
+    ]
+  },
+  {
+    "id": "long-earlier-place",
+    "domain": "long-horizon",
+    "turns": [
+      "What are the grounds for academic concession?",
+      "When is the midterm break in the spring?",
+      "Is there a pharmacist on campus?",
+      "What's the class average in CPSC 110?",
+      "What were the weekday hours of that pharmacist place?"
+    ],
+    "facts": ["9 ?(am|:00)", "4 ?(pm|:00)|16:00"],
+    "check": [
+      {
+        "search": {
+          "query": "pharmacist",
+          "type": "place"
+        },
+        "has": ["9 am - 4 pm"]
+      }
+    ]
+  },
+  {
+    "id": "profile-tuition",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["How much is my tuition per credit?"],
+    "facts": [["1,?719", "1,?752"]],
+    "check": [
+      {
+        "search": {
+          "query": "Bachelor of Science",
+          "type": "cost",
+          "filter": "student:international year:2025"
+        },
+        "has": ["1719\\.01"]
+      }
+    ]
+  },
+  {
+    "id": "profile-ready",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["Am I ready for CPSC 221?"],
+    "facts": ["CPSC 210", "CPSC 121"],
+    "check": [
+      {
+        "ref": "c:CPSC 221",
+        "has": ["CPSC 210", "CPSC 121"]
+      }
+    ]
+  },
+  {
+    "id": "profile-plan-gap",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["Is anything in my plan missing a prerequisite?"],
+    "facts": ["CPSC 340", "CPSC 221"],
+    "check": [
+      {
+        "ref": "c:CPSC 340",
+        "has": ["CPSC 221"]
+      }
+    ]
+  },
+  {
+    "id": "profile-next-math",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["What's the class average for the math course I'm taking next term?"],
+    "facts": ["MATH 200", "73\\.9|74"],
+    "check": [
+      {
+        "ref": "c:MATH 200",
+        "has": ["73\\.98"]
+      }
+    ]
+  },
+  {
+    "id": "profile-hardest",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["Which course in my plan has the lowest class average?"],
+    "facts": ["MATH 101", "64\\.3"],
+    "check": [
+      {
+        "ref": "c:MATH 101",
+        "has": ["64\\.33"]
+      },
+      {
+        "ref": "c:MATH 100",
+        "has": ["66\\.34"]
+      },
+      {
+        "ref": "c:MATH 221",
+        "has": ["69\\.45"]
+      }
+    ]
+  },
+  {
+    "id": "profile-progress",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["What am I still missing for my major?"],
+    "facts": ["STAT (241|251|200|201)|statistics", "CPSC 213|CPSC 221", "CPSC 310|CPSC 313|CPSC 320"]
+  },
+  {
+    "id": "profile-edit",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["Put CPSC 221 in my plan for next term."],
+    "calls": [
+      {
+        "name": "edit_plan",
+        "has": ["CPSC 221", "\"year\":2", "\"term\":\"w2\""]
+      }
+    ]
+  }
+]

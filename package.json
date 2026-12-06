@@ -23,6 +23,7 @@
     "backup": "node --env-file-if-exists=.env --import tsx scripts/backup.ts",
     "setup:mongo": "node --env-file-if-exists=.env --import tsx scripts/setup-mongo.ts",
     "ingest": "node --env-file-if-exists=.env --import tsx scripts/ingest.ts",
+    "bench": "node --env-file-if-exists=.env --import tsx scripts/bench/run.ts",
     "validate:documents": "node --env-file-if-exists=.env --import tsx scripts/validate-documents.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
