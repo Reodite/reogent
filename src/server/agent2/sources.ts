@@ -120,7 +120,50 @@ function dateRange(date?: string): { from?: string; to?: string } {
   return { from, to: to || from };
 }
 
-type Searcher = (q: SearchInput, f: Record<string, string>, s: SearchClient) => Promise<Rec[]>;
+type Searcher = (q: SearchInput, f: Record<string, string>, s: SearchClient, now: Date) => Promise<Rec[]>;
+
+/** The calendar year on a date in Vancouver. */
+export function vancouverYear(now: Date): number {
+  return Number(now.toLocaleString("en-CA", { timeZone: "America/Vancouver", year: "numeric" }));
+}
+
+/** Characters that would break a ref's fields or a citation marker. */
+const REF_UNSAFE = /[%|,;#[\]\n]/g;
+const encodePart = (v: string) => v.replace(REF_UNSAFE, (c) => encodeURIComponent(c));
+const decodePart = (v: string) => {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+};
+
+/** A cost record's ref id: kind, query and, for tuition, student type and year; absent parts stay empty. */
+export interface CostId {
+  kind: string;
+  query: string;
+  student?: string;
+  year?: number;
+}
+
+export function costId({ kind, query, student, year }: CostId): string {
+  const parts = [kind, encodePart(query)];
+  if (kind === "tuition") parts.push(student ? encodePart(student) : "", year === undefined ? "" : String(year));
+  return parts.join("|");
+}
+
+export function parseCostId(id: string): CostId {
+  const [kind = "", query = "", student = "", year = ""] = id.split("|");
+  return {
+    kind,
+    query: decodePart(query),
+    ...(student ? { student: decodePart(student) } : {}),
+    ...(year && Number.isFinite(Number(year)) ? { year: Number(year) } : {}),
+  };
+}
+
+/** Library hours records read back through get as p:hours/<branch title>. */
+export const HOURS_ID = "hours/";
 
 const SEARCHERS: Record<RecordType, Searcher> = {
   async course(q, f, s) {
@@ -174,8 +217,8 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const res = await run("find_food", { query: q.query || undefined, near_building: q.near, limit: 20 }, s);
     return ((res.places as Rec[]) ?? []).map(withRef("f", "id"));
   },
-  async parking(q, f, s) {
-    return SEARCHERS.place(q, { ...f, category: "parking" }, s);
+  async parking(q, f, s, now) {
+    return SEARCHERS.place(q, { ...f, category: "parking" }, s, now);
   },
   async space(q, f, s) {
     const res = await run(
@@ -218,10 +261,10 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const res = await run("get_key_dates", { query: q.query || undefined, kind: f.kind, limit: 20 }, s);
     return ((res.dates as Rec[]) ?? []).map((d) => ({ ...withRef("k", "id")(d), url: d.source_url }));
   },
-  async cost(q, f, s) {
+  async cost(q, f, s, now) {
     const student = f.student ?? f.student_type;
     const kind = f.kind ?? (student ? "tuition" : "estimate");
-    const year = num(f.year) ?? new Date().getFullYear();
+    const year = num(f.year) ?? vancouverYear(now);
     const res = await run(
       "get_costs",
       {
@@ -236,31 +279,46 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       },
       s,
     );
-    const id = kind === "tuition" ? `${q.query}|${student}|${year}` : `${kind}|${q.query}`;
+    const id = costId({ kind, query: q.query, student, year: kind === "tuition" ? year : undefined });
     return [{ ref: ref("t", id), title: `${kind} ${q.query}`.trim(), ...res }];
   },
   async hours(q, _f, s) {
     const res = await run("get_library_hours", { query: q.query || undefined, date: q.date, limit: 20 }, s);
-    return ((res.branches as Rec[]) ?? []).map((b) => {
-      const day = (b.scheduled ?? {}) as Rec;
-      const facts = (b.facts ?? {}) as Rec;
-      return {
-        ref: ref("p", String(b.title)),
-        title: b.title,
-        date: day.date,
-        status: day.status,
-        opens: day.opens,
-        closes: day.closes,
-        hours: day.hours_text,
-        address: facts.address_text,
-        url: day.source_url ?? b.source_url,
-      };
-    });
+    return ((res.branches as Rec[]) ?? []).map(hoursRecord);
   },
   async page(q, _f, s) {
     return searchPages(q, s);
   },
 };
+
+function hoursRecord(b: Rec): Rec {
+  const day = (b.scheduled ?? {}) as Rec;
+  const facts = (b.facts ?? {}) as Rec;
+  return {
+    ref: ref("p", `${HOURS_ID}${encodePart(String(b.title))}`),
+    title: b.title,
+    date: day.date,
+    status: day.status,
+    opens: day.opens,
+    closes: day.closes,
+    hours: day.hours_text,
+    address: facts.address_text,
+    url: day.source_url ?? b.source_url,
+  };
+}
+
+/** One library branch's hours by title; part may name another date as YYYY-MM-DD. */
+async function getHours(title: string, part: string | undefined, s: SearchClient): Promise<Rec> {
+  const date = part && /^\d{4}-\d{2}-\d{2}$/.test(part.trim()) ? part.trim() : undefined;
+  const res = await run("get_library_hours", { query: title, date, limit: 20 }, s);
+  const branches = (res.branches as Rec[]) ?? [];
+  const branch = branches.find((b) => String(b.title) === title);
+  if (!branch) throw new Error(`No library branch named "${title}". Search with type hours to find it.`);
+  return {
+    ...(compact(hoursRecord(branch)) as Rec),
+    parts: "pass a date as part, YYYY-MM-DD, for that day's hours",
+  };
+}
 
 const PAGE_INDEXES = ["documents", "pages"] as const;
 
@@ -345,22 +403,46 @@ async function searchAll(q: SearchInput, s: SearchClient): Promise<Rec[]> {
   return [...hits.slice(0, 5), ...pages];
 }
 
-/** Runs a search and returns at most `limit` compact records plus how to get more. */
-export async function search(q: SearchInput, s: SearchClient): Promise<Rec> {
-  const limit = Math.min(Math.max(q.limit ?? 5, 1), 20);
-  const offset = Math.max(q.offset ?? 0, 0);
+const MAX_OFFSET = 100;
+
+/** A whole number within [min, max], or the fallback when the value isn't a finite number. */
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === "string" && value.trim() ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.floor(n), min), max);
+}
+
+/**
+ * Runs a search and returns at most `limit` compact records plus how to get more. `now` is
+ * the caller's clock, for searches that depend on the date.
+ */
+export async function search(q: SearchInput, s: SearchClient, now: Date = new Date()): Promise<Rec> {
+  const limit = clampInt(q.limit, 5, 1, 20);
+  const offset = clampInt(q.offset, 0, 0, MAX_OFFSET);
   const filter = parseFilter(q.filter);
   let records: Rec[];
   if (q.type) {
     if (!SEARCHERS[q.type]) throw new Error(`Unknown type "${q.type}". Use one of: ${TYPES.join(", ")}.`);
     try {
-      records = await SEARCHERS[q.type]({ ...q, limit, offset }, filter, s);
+      records = await SEARCHERS[q.type]({ ...q, limit, offset }, filter, s, now);
     } catch (error) {
       // Dataset tools throw "No ... matched" for empty results; that is data, not a failure.
       if (error instanceof Error && /^No /.test(error.message)) records = [];
       else throw error;
     }
   } else {
+    // The untyped search runs over pages and a few entity indexes that take none of these,
+    // so refuse them rather than return results that silently ignore them.
+    const unused = [
+      q.filter?.trim() && "filter",
+      q.near?.trim() && "near",
+      q.date?.trim() && "date",
+      q.sort && q.sort !== "relevance" && "sort",
+    ].filter(Boolean);
+    if (unused.length)
+      return {
+        error: `${unused.join(", ")} only work with a type. Pass type too: e.g. course for subject:/level: filters or a grade sort; place, food or space for near; event, hours or space for date; cost for kind:/student:/year:.`,
+      };
     records = await searchAll(q, s);
   }
   const page = records.slice(offset, offset + limit).map((r) => compact(r) as Rec);
@@ -523,6 +605,7 @@ export async function get(r: string, part: string | undefined, s: SearchClient):
   if (prefix === "c") return getCourse(id, part, s);
   if (prefix === "d") return getPage(id, part, s);
   if (prefix === "g") return getProgram(id, part, s);
+  if (prefix === "p" && id.startsWith(HOURS_ID)) return getHours(decodePart(id.slice(HOURS_ID.length)), part, s);
   if (prefix === "b") {
     const b = await run("find_building", { query: id }, s);
     return compact({ ref: r, ...b }) as Rec;

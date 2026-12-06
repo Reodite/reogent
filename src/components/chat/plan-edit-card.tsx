@@ -1,10 +1,11 @@
 "use client";
 
 // The card for the assistant's proposed degree-plan changes. Nothing changes until the
-// student presses Allow: the browser then reads the saved plan, applies the edits, saves
-// it and updates the planner.
+// student presses Allow: the browser then applies the edits to the student's newest plan
+// (the planner's own copy when it belongs to them, else the saved one), saves it and
+// updates the planner.
 import { useAppAuth } from "@/src/components/auth/app-auth";
-import { migratePersistedPlan, usePlanner } from "@/src/components/degree-planner/planner-store";
+import { migratePersistedPlan, persistedSlice, usePlanner } from "@/src/components/degree-planner/planner-store";
 import { Icon } from "@/src/components/icons";
 import { useApi } from "@/src/components/providers";
 import { Button } from "@/src/components/ui/button";
@@ -41,16 +42,22 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
     setError(null);
     try {
       const { plan } = await api.getPlan();
-      const base = migratePersistedPlan(plan ?? usePlanner.getState());
+      const saved = plan ? migratePersistedPlan(plan) : null;
+      const applied = (p: EditablePlan) => edits.every((e) => isEditApplied(p, e));
       // Pressing Allow again on a reloaded chat leaves a plan that already has the changes alone.
-      if (edits.every((e) => isEditApplied(base as unknown as EditablePlan, e))) {
+      if (saved && applied(saved as unknown as EditablePlan)) {
         setPhase("applied");
         return;
       }
-      const next = applyPlanEdits(base, edits);
+      // The planner's copy is the newest when it is the student's: it may hold a change still
+      // waiting for its debounced save. Otherwise edit the saved plan, or an empty one, which
+      // is what the server checked the edits against.
+      const local = usePlanner.getState().ownerId === user.userId;
+      const base = local ? persistedSlice(usePlanner.getState()) : (saved ?? migratePersistedPlan(null));
+      const next = applied(base as unknown as EditablePlan) ? { plan: base } : applyPlanEdits(base, edits);
       if ("error" in next) throw new Error(next.error);
       await api.savePlan(next.plan);
-      if (usePlanner.getState().ownerId === user.userId) {
+      if (local && usePlanner.getState().ownerId === user.userId) {
         const { schemaVersion: _, ...fields } = next.plan;
         usePlanner.setState({ ...fields, past: [], future: [] });
       }

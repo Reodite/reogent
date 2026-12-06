@@ -3,7 +3,7 @@
 
 import type { SearchClient, ToolSpec } from "@/src/server/core/types";
 import { parseRef, ref } from "./refs";
-import { get, run, search, TYPES, type SearchInput } from "./sources";
+import { get, HOURS_ID, parseCostId, run, search, TYPES, type SearchInput } from "./sources";
 import { getUserRecord, proposePlanEdits, type StudentRecords } from "./user";
 
 type Rec = Record<string, unknown>;
@@ -138,13 +138,15 @@ export async function renderCards(refs: string[], s: SearchClient): Promise<{ ca
       const [from, to] = id.split(">");
       cardInputs.push({ tool: "show_widget", input: { type: "route", from_building: from, to_building: to } });
     } else if (prefix === "t") {
-      const [slug, student, year] = id.split("|");
-      if (student && year)
+      const cost = parseCostId(id);
+      if (cost.kind === "tuition" && cost.query && cost.student && cost.year !== undefined)
         cardInputs.push({
           tool: "show_widget",
-          input: { type: "tuition", program_slug: slug, student_type: student, cohort_year: Number(year) },
+          input: { type: "tuition", program_slug: cost.query, student_type: cost.student, cohort_year: cost.year },
         });
-      else skipped.push(raw);
+      else skipped.push(`${raw}: only tuition with a student type has a card; give the costs in the answer.`);
+    } else if (prefix === "p" && id.startsWith(HOURS_ID)) {
+      skipped.push(`${raw}: library hours have no card; give the hours in the answer.`);
     } else if (prefix === "b" && part) {
       const type = { rooms: "building_spaces", entrances: "building_entrances", details: "building_detail" }[part];
       if (type) cardInputs.push({ tool: "show_widget", input: { type, building_code: id } });
@@ -210,18 +212,19 @@ export async function executeTool(
   const records = student.records ?? {};
   try {
     switch (name) {
-      case "search":
-        return {
-          result: await search(
-            {
-              ...(input as unknown as SearchInput),
-              query: str(input.query) ?? "",
-              limit: input.limit === undefined ? undefined : Number(input.limit),
-              offset: input.offset === undefined ? undefined : Number(input.offset),
-            },
-            s,
-          ),
-        };
+      case "search": {
+        const result = await search(
+          {
+            ...(input as unknown as SearchInput),
+            query: str(input.query) ?? "",
+            limit: input.limit === undefined ? undefined : Number(input.limit),
+            offset: input.offset === undefined ? undefined : Number(input.offset),
+          },
+          s,
+          student.now ?? new Date(),
+        );
+        return "error" in result ? { result, error: true } : { result };
+      }
       case "get": {
         const r = str(input.ref) ?? "";
         const user = /^u:(.+)$/.exec(r.trim());
