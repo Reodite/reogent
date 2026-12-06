@@ -1364,7 +1364,7 @@
        "exclude_subjects": [
         "ASIC"
        ],
-       "include_subjects": [
+       "also_subjects": [
         "GEOS",
         "GEOB",
         "BIOC",
@@ -1669,7 +1669,7 @@
        "exclude_subjects": [
         "ASIC"
        ],
-       "include_subjects": [
+       "also_subjects": [
         "GEOS",
         "GEOB",
         "BIOC",

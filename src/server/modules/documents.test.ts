@@ -81,6 +81,13 @@ describe("catalog prose ingestion", () => {
     expect(transformed.doc.source_records[0].id).toBe(id);
   });
 
+  it.each(["2026-01-02", "2025-11-05T09:27:23-0800", "2025-01-15T10:42:53", "2026-05-19T20:07+00:00"])(
+    "preserves publisher modification time %s",
+    (source_modified_at) => {
+      expect(transformDocument(row({ source_modified_at })).doc.source_modified_at).toBe(source_modified_at);
+    },
+  );
+
   it.each([
     { category: "documents" },
     { id: "prose:another-topic:133" },
@@ -103,6 +110,29 @@ describe("catalog prose ingestion", () => {
 
   it("rejects blank content rather than silently shrinking a published snapshot", () => {
     expect(() => transformDocument(row({ content_markdown: "", content_sha256: hash(`${title}\n`) }))).toThrow();
+  });
+
+  it("accepts hostname subcategories published for official hosts", async () => {
+    const article = row({
+      id: "prose:www.math.ubc.ca:1529",
+      subcategory: "www.math.ubc.ca",
+      source_id: "www.math.ubc.ca",
+    });
+    const input = store([article], {
+      "prose/_catalog.json": {
+        category: "prose",
+        tables: [
+          {
+            subcategory: "www.math.ubc.ca",
+            json: "prose/www.math.ubc.ca/articles.json",
+            status: "complete",
+            records: 1,
+          },
+        ],
+      },
+      "prose/www.math.ubc.ca/articles.json": [article],
+    });
+    expect((await collect(input))[0].doc.subcategory).toBe("www.math.ubc.ca");
   });
 
   it("uses declared tables and still reads the official-host registry", async () => {
@@ -184,6 +214,15 @@ describe("indexed full document retrieval", () => {
     expect(await tool.execute({ article_id: "prose:workday:133" }, f.search)).toEqual(transformDocument(row()).doc);
     expect(f.index).toHaveBeenCalledExactlyOnceWith("documents");
     expect(f.getDocument).toHaveBeenCalledExactlyOnceWith("prose_workday_133");
+  });
+
+  it("retrieves prose published under a hostname subcategory", async () => {
+    const doc = transformDocument(
+      row({ id: "prose:www.math.ubc.ca:1529", subcategory: "www.math.ubc.ca", source_id: "www.math.ubc.ca" }),
+    ).doc;
+    const f = client(doc);
+    expect(await tool.execute({ article_id: doc.original_id }, f.search)).toEqual(doc);
+    expect(f.getDocument).toHaveBeenCalledExactlyOnceWith("prose_www_math_ubc_ca_1529");
   });
 
   it("supports host document identities and retains extraction provenance", async () => {

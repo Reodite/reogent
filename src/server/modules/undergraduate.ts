@@ -195,6 +195,24 @@ export function timestamp(value: unknown, field: string): string {
   return result;
 }
 
+/**
+ * Validates publisher modification times without changing their precision or timezone.
+ * Publisher metadata may expose a calendar date, a local time, or a compact `±HHMM` offset.
+ */
+export function publisherTimestamp(value: unknown, field: string): string {
+  const result = text(value, field);
+  if (
+    !/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/u.test(
+      result,
+    ) ||
+    !Number.isFinite(Date.parse(result))
+  ) {
+    throw new Error(`${field} must be an ISO 8601 date or timestamp`);
+  }
+  isoDate(result.slice(0, 10), field);
+  return result;
+}
+
 function hash(value: unknown, field: string): string {
   const result = text(value, field);
   if (!/^[a-f0-9]{64}$/iu.test(result)) throw new Error(`${field} must be a SHA-256 hexadecimal string`);
