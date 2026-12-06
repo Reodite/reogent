@@ -143,7 +143,7 @@ export const admissions: DatasetModule = {
       async execute(input, search) {
         const query = String(input.query);
         const filters: string[] = [];
-        if (input.degree) filters.push(`degrees = '${String(input.degree)}'`);
+        if (input.degree) filters.push(`degrees = ${filterValue(String(input.degree))}`);
         let res = await search.index("admission_programs").search(query, {
           filter: filters.length > 0 ? filters.join(" AND ") : undefined,
           limit: Math.min(Number(input.limit) || 10, 30),
@@ -212,7 +212,7 @@ export const admissions: DatasetModule = {
           throw new Error(`No admission requirements found for applicants from "${locQuery}" (${program.name})`);
         }
         const filters: string[] = [
-          `requirement_key = '${program.requirement_key}'`,
+          `requirement_key = ${filterValue(program.requirement_key)}`,
           `location_term_id = ${loc.location_term_id}`,
         ];
         if (!input.include_advisory) filters.push("advisory = false");

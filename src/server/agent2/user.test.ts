@@ -154,3 +154,34 @@ describe("progress", () => {
     await expect(findProgram("BA", true)).resolves.toMatch(/too short to pick a minor/);
   });
 });
+
+describe("program names from u:plan", () => {
+  it("shows the program ids and takes the shown major name back", async () => {
+    const saved = { ...plan, faculty: "The Faculty of Science", major: "sci-computer-science-major" };
+    const shown = await getUserRecord("plan", { plan: async () => saved });
+    expect(shown).toMatchObject({
+      major: "Computer Science (Major) (BSc)",
+      major_id: "sci-computer-science-major",
+    });
+    const found = await findProgram(String(shown.major), false, saved.faculty);
+    expect(typeof found === "string" ? found : found.id).toBe("sci-computer-science-major");
+    // Same title in another degree: the degree in the shown form picks it.
+    const arts = await findProgram("Computer Science (Major) (BA)", false);
+    expect(typeof arts === "string" ? arts : arts.id).toBe("arts-computer-science-major");
+  });
+
+  it("reads plan changes sent as JSON text or as one bare change", async () => {
+    const search = {
+      index: () => ({ getDocuments: async () => ({ results: [{ code: "CPSC_V 210" }] }) }),
+    } as unknown as SearchClient;
+    const records = { records: { plan: async () => plan } };
+    const change = { action: "add", course: "CPSC 210", year: 2, term: "w1" };
+    for (const changes of [JSON.stringify([change]), change]) {
+      const out = await executeTool("edit_plan", { changes }, search, records);
+      expect(out.result).toMatchObject({
+        status: "waiting_for_allow",
+        changes: ["Add CPSC 210 to Year 2, Winter Term 1"],
+      });
+    }
+  });
+});

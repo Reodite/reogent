@@ -1,3 +1,4 @@
+import { filterValue } from "../core/filter";
 import type { DatasetModule } from "../core/types";
 import { slugify } from "./tuition";
 
@@ -101,7 +102,7 @@ export const calendar: DatasetModule = {
         },
       },
       async execute(input, search) {
-        const filter = input.kind ? `kind = '${String(input.kind)}'` : undefined;
+        const filter = input.kind ? `kind = ${filterValue(String(input.kind))}` : undefined;
         const queryText = input.query ? String(input.query) : "";
         const res = await search.index("key_dates").search(queryText, {
           filter,

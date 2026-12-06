@@ -1,5 +1,7 @@
+import type { Citation } from "./citations/citation";
 import type { StudentProfile, StudentType, ThemeMode } from "./profile";
-import { schema, type Schema } from "./schema";
+import { parseWith, schema, type Schema } from "./schema";
+import type { ActivityBlock } from "./types";
 
 const MIN_PLAN_YEARS = 3;
 const MAX_PLAN_YEARS = 6;
@@ -162,15 +164,79 @@ export const citationSchema = schema.object({
   detail: schema.optional(citationDetailSchema),
 });
 
+/** The most activity blocks stored with one answer. */
+export const MAX_ACTIVITY_BLOCKS = 200;
+/** Stored activity and citations of one answer, as JSON, stay within this many bytes. */
+export const MAX_MESSAGE_METADATA_BYTES = 262_144;
+const MAX_ACTIVITY_TEXT = 32_000;
+
 export const activityBlockSchema = schema.object({
   type: schema.literal("thinking", "tool_call"),
-  content: schema.string({ max: 32_000 }),
+  content: schema.string({ max: MAX_ACTIVITY_TEXT }),
   input: schema.optional(jsonObject),
   result: schema.optional(schema.jsonValue({ maxDepth: 16, maxEntries: 10_000 })),
 });
 
-export const activityBlockListSchema = schema.array(activityBlockSchema, { max: 200 });
+export const activityBlockListSchema = schema.array(activityBlockSchema, { max: MAX_ACTIVITY_BLOCKS });
 export const citationListSchema = schema.array(citationSchema, { max: 200 });
+
+/** Stands in for a tool result removed to save space, in stored activity and in what the
+ * agent sends the model. */
+export const CLEARED_TOOL_RESULT = { cleared: "Older result removed to save space. Search again if needed." };
+
+export function isClearedToolResult(value: unknown): boolean {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 1 &&
+    (value as { cleared?: unknown }).cleared === CLEARED_TOOL_RESULT.cleared
+  );
+}
+
+const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** Makes one block storable: long text is cut, then a result or input the schema rejects is
+ * removed. Undefined when even that isn't enough. */
+function fitBlock(block: ActivityBlock): ActivityBlock | undefined {
+  let fitted =
+    block.content.length > MAX_ACTIVITY_TEXT ? { ...block, content: block.content.slice(0, MAX_ACTIVITY_TEXT) } : block;
+  if (parseWith(activityBlockSchema, fitted).ok) return fitted;
+  if (fitted.result !== undefined) {
+    fitted = { ...fitted, result: CLEARED_TOOL_RESULT };
+    if (parseWith(activityBlockSchema, fitted).ok) return fitted;
+  }
+  const { input: _input, ...withoutInput } = fitted;
+  return parseWith(activityBlockSchema, withoutInput).ok ? withoutInput : undefined;
+}
+
+/** Shrinks a turn's activity to what one stored answer can hold, so a long turn is saved
+ * rather than lost. Thinking goes first (it is never replayed), then tool results are
+ * cleared oldest first so the newest keep theirs, and only then are the oldest blocks
+ * dropped. Returns new blocks; the input is left as it was. */
+export function fitActivity(activity: ActivityBlock[], citations?: Citation[] | null): ActivityBlock[] {
+  const blocks = activity.flatMap((block) => fitBlock(block) ?? []);
+  // Each block also costs the comma that separates it from the next.
+  const size = (block: ActivityBlock) => jsonBytes(block) + 1;
+  let total = jsonBytes({ activity: [], citations: citations ?? null }) + blocks.reduce((n, b) => n + size(b), 0);
+  const over = () => blocks.length > MAX_ACTIVITY_BLOCKS || total > MAX_MESSAGE_METADATA_BYTES;
+
+  for (let i = 0; i < blocks.length && over();) {
+    if (blocks[i].type === "thinking") total -= size(blocks.splice(i, 1)[0]);
+    else i++;
+  }
+  for (let i = 0; i < blocks.length && total > MAX_MESSAGE_METADATA_BYTES; i++) {
+    const block = blocks[i];
+    if (block.result === undefined || isClearedToolResult(block.result)) continue;
+    const cleared = { ...block, result: CLEARED_TOOL_RESULT };
+    const saved = size(block) - size(cleared);
+    if (saved <= 0) continue;
+    blocks[i] = cleared;
+    total -= saved;
+  }
+  while (blocks.length > 0 && over()) total -= size(blocks.shift() as ActivityBlock);
+  return blocks;
+}
 
 export type SavedSchedule = ReturnType<typeof savedScheduleSchema.parse>;
 export type DegreePlan = ReturnType<typeof degreePlanSchema.parse>;

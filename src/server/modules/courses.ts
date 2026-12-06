@@ -327,11 +327,11 @@ export const courses: DatasetModule = {
         }
         const session: Session = (requestedSession || defaultSession()) as Session;
         const filters: string[] = [];
-        if (subject) filters.push(`subject = '${upSubject(String(subject))}'`);
+        if (subject) filters.push(`subject = ${filterValue(upSubject(String(subject)))}`);
         if (level !== undefined) filters.push(`level = ${Number(level)}`);
         if (credits !== undefined) filters.push(`credits = ${credits}`);
         if (has_no_prereqs) filters.push("prerequisite IS NULL");
-        if (term) filters.push(`terms = '${String(term)}'`);
+        if (term) filters.push(`terms = ${filterValue(String(term))}`);
         const sortBy = String(sort ?? "");
         const isSessionSort =
           sortBy === "students_desc" ||

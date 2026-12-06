@@ -7,6 +7,7 @@ import {
 } from "@google/genai";
 import type { ContentBlock, ConverseMessage, ToolSpec } from "../core/types";
 import type { ConverseStreamEvent, LlmAdapter } from "./types";
+import { UsageReporter } from "./usage";
 
 function toGoogleContents(messages: ConverseMessage[]): Content[] {
   const out: Content[] = [];
@@ -205,6 +206,8 @@ export function createGoogleAdapter(): LlmAdapter {
     let outputTokens: number | undefined;
     let cachedTokens: number | undefined;
     let finished = false;
+    const usage = new UsageReporter();
+    let promptReported = false;
 
     // Idle watchdog: fail when the provider stops sending chunks before completion.
     const STREAM_IDLE_MS = 15_000;
@@ -247,6 +250,13 @@ export function createGoogleAdapter(): LlmAdapter {
           outputTokens =
             (next.value.usageMetadata.candidatesTokenCount ?? 0) + (next.value.usageMetadata.thoughtsTokenCount ?? 0);
           cachedTokens = next.value.usageMetadata.cachedContentTokenCount ?? 0;
+          // The prompt is counted as soon as it is known, so a stream stopped part way still
+          // reports it; the rest follows when the stream ends.
+          if (inputTokens !== undefined && !promptReported) {
+            promptReported = true;
+            const reported = usage.report({ totalTokens: inputTokens, inputTokens, outputTokens: 0, cachedTokens });
+            if (reported) yield reported;
+          }
         }
         if (next.value.candidates?.[0]?.finishReason) finished = true;
         for (const part of next.value.candidates?.[0]?.content?.parts ?? []) {
@@ -273,7 +283,9 @@ export function createGoogleAdapter(): LlmAdapter {
     }
     if (!finished) throw new Error("Google model stream ended without a finish reason");
 
-    if (totalTokens !== undefined) yield { type: "usage", totalTokens, inputTokens, outputTokens, cachedTokens };
+    const reported =
+      totalTokens === undefined ? undefined : usage.report({ totalTokens, inputTokens, outputTokens, cachedTokens });
+    if (reported) yield reported;
     yield { type: "stop", reason: hasToolUse ? "tool_use" : "end_turn" };
   }
 

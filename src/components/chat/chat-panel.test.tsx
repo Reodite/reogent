@@ -52,10 +52,14 @@ const api = vi.hoisted(() => ({
   listSessionPage: vi.fn(async () => ({ sessions: [], next_cursor: null })),
   renameSession: vi.fn(async () => {}),
   deleteSession: vi.fn(async () => {}),
+  getPlan: vi.fn(async () => ({ plan: null as unknown })),
+  savePlan: vi.fn(async (_plan: unknown) => {}),
 }));
+const signedIn = { status: "signedIn" } as const;
+const auth = vi.hoisted(() => ({ current: { status: "signedIn" } as Record<string, unknown> }));
 
 vi.mock("@/src/components/providers", () => ({ useApi: () => api }));
-vi.mock("@/src/components/auth/app-auth", () => ({ useAppAuth: () => ({ status: "signedIn" }) }));
+vi.mock("@/src/components/auth/app-auth", () => ({ useAppAuth: () => auth.current }));
 vi.mock("@/src/components/prereq-tree/prereq-tree-pane", () => ({
   PrereqTreePane: function MockPrereqTreePane() {
     return null;
@@ -129,6 +133,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   shellRef.current = null;
+  auth.current = signedIn;
 });
 afterAll(() => {
   sessionStorage.clear();
@@ -472,5 +477,73 @@ describe("ChatPanel sound lifecycle", () => {
     const view = renderPanel("saved-audio");
     await view.findByText("Saved reply");
     expect(play).not.toHaveBeenCalled();
+  });
+});
+
+describe("Plan change cards in the conversation", () => {
+  const planCall: ToolCall = {
+    name: "edit_plan",
+    input: {},
+    result: {
+      status: "waiting_for_allow",
+      changes: [],
+      edits: [{ action: "add", course: "CPSC 210", year: 1, term: "w1" }],
+    },
+  };
+
+  function signInStudent() {
+    auth.current = {
+      status: "signedIn",
+      user: { userId: "student-1", username: "student" },
+      isGuest: false,
+      getUserId: async () => "student-1",
+    };
+  }
+
+  it("sends the student's choice in the conversation the card belongs to", async () => {
+    signInStudent();
+    streamResponse([planCall]);
+    const view = renderPanel();
+    await send("Add CPSC 210");
+    fireEvent.click(await view.findByRole("button", { name: /^Allow/ }));
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+    const conversation = api.chat.mock.calls[1][1] as ChatMessage[];
+    expect(api.chat.mock.calls[1][0]).toBe("server-session-1");
+    expect(conversation.at(-1)).toEqual({ role: "user", content: "I allowed the plan changes." });
+  });
+
+  it("drops the reply when a new chat started while the plan saved", async () => {
+    signInStudent();
+    streamResponse([planCall]);
+    let finish!: () => void;
+    api.savePlan.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
+    const view = renderPanel();
+    await send("Add CPSC 210");
+    fireEvent.click(await view.findByRole("button", { name: /^Allow/ }));
+    await waitFor(() => expect(api.savePlan).toHaveBeenCalled());
+    act(() => shellRef.current?.startNewChat());
+    await act(async () => finish());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(api.chat).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("log", { name: "Conversation" })).toBeNull();
+  });
+
+  it("lets only the newest unanswered proposal be pressed after a reload", async () => {
+    signInStudent();
+    api.getSession.mockResolvedValue([
+      { role: "user", content: "Add CPSC 210" },
+      activityMsg("", [planCall]),
+      { role: "user", content: "I allowed the plan changes." },
+      { role: "assistant", content: "Done." },
+      { role: "user", content: "And again?" },
+      activityMsg("", [planCall]),
+      { role: "user", content: "Never mind" },
+      activityMsg("", [planCall]),
+    ]);
+    const view = renderPanel("saved-plan-session");
+    await view.findByText("Plan updated");
+    expect(view.getByText("Plan not changed")).toBeTruthy();
+    expect(view.getAllByRole("button", { name: /^Allow/ })).toHaveLength(1);
+    expect(view.getAllByRole("button", { name: "Don't allow" })).toHaveLength(1);
   });
 });

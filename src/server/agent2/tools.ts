@@ -2,7 +2,7 @@
 // edit_plan is offered only to signed-in students.
 
 import type { SearchClient, ToolSpec } from "@/src/server/core/types";
-import { parseRef, ref } from "./refs";
+import { KINDS, parseRef, ref } from "./refs";
 import { get, HOURS_ID, parseCostId, run, search, TYPES, type SearchInput } from "./sources";
 import { getUserRecord, proposePlanEdits, type StudentRecords } from "./user";
 
@@ -152,7 +152,10 @@ export async function renderCards(refs: string[], s: SearchClient): Promise<{ ca
       if (type) cardInputs.push({ tool: "show_widget", input: { type, building_code: id } });
       else groups.set("b", [...(groups.get("b") ?? []), id]);
     } else if ("cbpzsegk".includes(prefix)) groups.set(prefix, [...(groups.get(prefix) ?? []), id]);
-    else skipped.push(raw);
+    else
+      skipped.push(
+        `${raw}: ${KINDS[prefix]} records have no card; give the details in the answer${prefix === "d" ? " and cite the page" : ""}.`,
+      );
   }
   const LIST: Record<string, [string, string]> = {
     b: ["building", "buildings"],
@@ -192,6 +195,16 @@ export interface ToolOutcome {
   /** Cards the UI renders; only show produces them. */
   cards?: Card[];
   error?: boolean;
+}
+
+/** Models sometimes send an array argument as its JSON text; read it back, or leave the value as it was. */
+function parseJsonText(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? undefined : String(v));
@@ -245,7 +258,12 @@ export async function executeTool(
         };
       }
       case "show": {
-        const refs = Array.isArray(input.refs) ? input.refs.map(String) : [];
+        // A lone ref passed as text, or several in one string, still name what to show.
+        const refs = Array.isArray(input.refs)
+          ? input.refs.map(String)
+          : typeof input.refs === "string"
+            ? input.refs.split(/\s*[,;]\s*/).filter(Boolean)
+            : [];
         const { cards, skipped } = await renderCards(refs, s);
         return {
           result: { shown: cards.length, ...(skipped.length ? { not_shown: skipped } : {}) },
@@ -253,10 +271,19 @@ export async function executeTool(
           error: cards.length === 0,
         };
       }
-      case "edit_plan":
-        return { result: await proposePlanEdits(input, records, s) };
+      case "edit_plan": {
+        const changes = parseJsonText(input.changes);
+        // One change sent bare instead of in a list.
+        const list = changes && typeof changes === "object" && !Array.isArray(changes) ? [changes] : changes;
+        return { result: await proposePlanEdits({ ...input, changes: list }, records, s) };
+      }
       default:
-        return { result: { error: `Unknown tool ${name}. Tools: search, get, route, show.` }, error: true };
+        return {
+          result: {
+            error: `Unknown tool ${name}. Tools: search, get, route, show${student.records?.plan ? ", edit_plan" : ""}.`,
+          },
+          error: true,
+        };
     }
   } catch (error) {
     return { result: { error: error instanceof Error ? error.message : String(error) }, error: true };

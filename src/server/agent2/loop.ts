@@ -5,6 +5,7 @@ import type { StreamEvent } from "@/src/server/agent/stream";
 import type { ChatMessage, ContentBlock, ConverseMessage, SearchClient, ToolCall } from "@/src/server/core/types";
 import { converseStream } from "@/src/server/llm";
 import type { StudentProfile } from "@/src/shared/profile";
+import { CLEARED_TOOL_RESULT, isClearedToolResult } from "@/src/shared/user-data-schemas";
 import { contextNote, systemPrompt } from "./prompt";
 import { CitationMap, CitationStream } from "./refs";
 import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS } from "./tools";
@@ -16,7 +17,7 @@ const MAX_STEPS = 40;
  * replayed history and, before each model call, to the whole conversation. */
 const RESULT_CHARS = 80_000;
 const TOOL_TIMEOUT_MS = 30_000;
-const CLEARED = { cleared: "Older result removed to save space. Search again if needed." };
+const CLEARED = CLEARED_TOOL_RESULT;
 /** Citation numbers like "[1]" or "[2, 3]" in a stored answer. */
 const NUMBERED_CITATION = /[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g;
 
@@ -31,7 +32,9 @@ interface Deps {
   now?: Date;
 }
 
-/** Rebuilds earlier turns, replaying their v2 tool calls so refs stay readable. */
+/** Rebuilds earlier turns, replaying their v2 tool calls so refs stay readable. The note
+ * goes after the newest question, as its own last block, so every earlier block is sent
+ * the same way next turn and the provider's prompt cache still matches it. */
 export function toConverse(messages: ChatMessage[], note: string, citations: CitationMap): ConverseMessage[] {
   const out: ConverseMessage[] = [];
   let budget = RESULT_CHARS;
@@ -42,7 +45,7 @@ export function toConverse(messages: ChatMessage[], note: string, citations: Cit
     if (m.role === "user") {
       out.unshift({
         role: "user",
-        content: i === lastUser ? [{ text: note }, { text: m.content }] : [{ text: m.content }],
+        content: i === lastUser ? [{ text: m.content }, { text: note }] : [{ text: m.content }],
       });
       continue;
     }
@@ -52,9 +55,12 @@ export function toConverse(messages: ChatMessage[], note: string, citations: Cit
       const uses: ContentBlock[] = [];
       const results: ContentBlock[] = [];
       calls.forEach((call, j) => {
+        // Ids come from positions, so a turn replays with the same ids every time.
         const toolUseId = `h${i}_${j}`;
-        const text = JSON.stringify(call.result ?? {});
-        const keep = budget - text.length >= 0;
+        // A result cleared when it was stored replays as the same marker trimResults uses.
+        const cleared = isClearedToolResult(call.result);
+        const text = cleared ? "" : JSON.stringify(call.result ?? {});
+        const keep = !cleared && budget - text.length >= 0;
         budget -= text.length;
         if (keep) citations.learn(call.result, call.content);
         uses.push({ toolUse: { toolUseId, name: call.content, input: call.input ?? {} } });

@@ -56,3 +56,32 @@ it("takes back numbers given after a mark", () => {
   expect(m.cited.map((c) => c.index)).toEqual([1]);
   expect(m.rewrite("[c:CPSC 110] [d:doc/7]")).toBe("[2] [1]");
 });
+
+it("rewrites a bracket of several long refs instead of leaking them", () => {
+  const m = new CitationMap();
+  const refs = Array.from({ length: 4 }, (_, i) => `t:tuition|Bachelor of Science in Program ${i}|international|2026`);
+  m.learn({ results: refs.map((ref, i) => ({ ref, title: `Tuition ${i}` })) }, "search");
+  const marker = `[${refs.join(", ")}]`;
+  expect(marker.length).toBeGreaterThan(160);
+  expect(m.rewrite(`Fees ${marker}.`)).toBe("Fees [1, 2, 3, 4].");
+
+  const streamed = new CitationMap();
+  streamed.learn({ results: refs.map((ref, i) => ({ ref, title: `Tuition ${i}` })) }, "search");
+  const s = new CitationStream(streamed);
+  const chunks = [`Fees ${marker.slice(0, 100)}`, marker.slice(100, 200), marker.slice(200), "."];
+  expect(chunks.map((c) => s.push(c)).join("") + s.flush()).toBe("Fees [1, 2, 3, 4].");
+});
+
+it("streams a stray [ straight through once it can't be a marker", () => {
+  const s = new CitationStream(map());
+  expect(s.push("Array [")).toBe("Array ");
+  expect(s.push("0 and more")).toBe("[0 and more");
+});
+
+it("reads course refs however the model spells them", () => {
+  const m = map();
+  expect(m.rewrite("A [c: CPSC 110]. B [c:cpsc 110]. C [c:CPSC110]. D [c:CPSC_V 110].")).toBe(
+    "A [1]. B [1]. C [1]. D [1].",
+  );
+  expect(m.cited).toHaveLength(1);
+});

@@ -111,7 +111,10 @@ export async function findProgram(
   if (byId) return byId;
   const q = norm(name);
   const words = q.split(" ").filter((w) => w.length > 2);
-  const exact = pool.filter((e) => norm(e.title) === q);
+  // u:plan shows a major as "Title (Degree)"; that form names one program.
+  const shown = pool.filter((e) => norm(`${e.title} (${e.degree})`) === q);
+  if (shown.length === 1) return shown[0];
+  const exact = shown.length ? shown : pool.filter((e) => norm(e.title) === q);
   // Only short words such as "CS" would match every program, so ask for the full title.
   if (!exact.length && !words.length)
     return `"${name}" is too short to pick a ${minor ? "minor" : "program"}; pass its full title or id.`;

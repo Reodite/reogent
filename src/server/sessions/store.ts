@@ -1,6 +1,10 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import type { Citation } from "@/src/shared/citations/citation";
-import { activityBlockListSchema, citationListSchema } from "@/src/shared/user-data-schemas";
+import {
+  activityBlockListSchema,
+  citationListSchema,
+  MAX_MESSAGE_METADATA_BYTES,
+} from "@/src/shared/user-data-schemas";
 import { getSecret } from "../auth";
 import type { ActivityBlock, ChatMessage, SessionPage } from "../core/types";
 import { connectDatabase } from "../db";
@@ -173,7 +177,7 @@ export async function appendExchange(
   const extraBytes = Buffer.byteLength(
     JSON.stringify({ activity: parsedActivity ?? null, citations: parsedCitations }),
   );
-  if (extraBytes > 262_144) throw new Error("Message metadata exceeds the size limit");
+  if (extraBytes > MAX_MESSAGE_METADATA_BYTES) throw new Error("Message metadata exceeds the size limit");
   await connectDatabase();
   for (let attempt = 0; attempt < 3; attempt++) {
     try {

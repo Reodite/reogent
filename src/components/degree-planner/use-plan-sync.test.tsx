@@ -507,6 +507,52 @@ describe("planner account privacy with real auth and storage", () => {
     expect(writes[0]).toMatchObject({ token: "hold-A", plan: { lookupQuery: "kept edit" } });
   });
 
+  it("asks again when the first plan read overlapped the assistant's plan save", async () => {
+    const first = deferred<Response>();
+    let calls = 0;
+    getPlan = () => {
+      calls += 1;
+      return calls === 1
+        ? first.promise
+        : Promise.resolve(Response.json({ plan: { years: [], lookupQuery: "assistant plan" } }));
+    };
+    storedLogin("hydrate-hold-A");
+    render(<App />);
+    await act(async () => {});
+    let finish!: (saved: boolean) => void;
+    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    await act(async () => first.resolve(Response.json({ plan: { years: [], lookupQuery: "old plan" } })));
+    expect(store.usePlanner.getState().lookupQuery).not.toBe("old plan");
+    act(() => store.usePlanner.setState({ lookupQuery: "assistant plan" }));
+    await act(async () => {
+      finish(true);
+      await held;
+    });
+    await act(async () => {});
+    expect(reads).toHaveLength(2);
+    expect(store.usePlanner.getState().lookupQuery).toBe("assistant plan");
+  });
+
+  it("saves edits held back by an unsaved hold even when the pane closed meanwhile", async () => {
+    vi.useFakeTimers();
+    getPlan = async () => Response.json({ plan: { years: [] } });
+    storedLogin("hold-unmount-A");
+    const view = render(<App />);
+    await act(async () => {});
+    let finish!: (saved: boolean) => void;
+    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    act(() => store.usePlanner.getState().setLookupQuery("edit during hold"));
+    view.rerender(<App showPlan={false} />);
+    await act(async () => {});
+    await act(async () => {
+      finish(false);
+      await held;
+    });
+    view.rerender(<App />);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(writes.at(-1)).toMatchObject({ token: "hold-unmount-A", plan: { lookupQuery: "edit during hold" } });
+  });
+
   it("keeps the same session and pending edits across duplicate cross-tab storage notifications", async () => {
     vi.useFakeTimers();
     storedLogin("same-tab-A");

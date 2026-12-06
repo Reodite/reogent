@@ -1,4 +1,5 @@
 import { ESTIMATE_DETOUR, haversineMetersObj, WALK_SPEED_M_PER_MIN } from "@/src/shared/types";
+import { filterValue } from "../core/filter";
 import type { DatasetModule, SearchClient } from "../core/types";
 import { getIndexFreshness } from "../freshness";
 import { resolveBuilding, type BuildingDoc } from "./buildings";
@@ -152,7 +153,7 @@ export const places: DatasetModule = {
           if (input.bike_cage) filters.push("bike_cage = true");
           if (input.accessible_stalls) filters.push("accessible_stalls = true");
         } else if (category) {
-          filters.push(`service_type = '${category}'`);
+          filters.push(`service_type = ${filterValue(category)}`);
         }
         const limit = Math.min(Number(input.limit) || 10, 30);
         const filterStr = filters.length > 0 ? filters.join(" AND ") : undefined;

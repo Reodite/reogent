@@ -72,11 +72,17 @@ export async function getUserRecord(id: string, records: StudentRecords, ctx?: S
     const plan = (await records.plan()) as Rec | null;
     if (!plan) return { ref: "u:plan", note: NO_PLAN };
     const [major, minor] = await Promise.all([programById(plan.major as string), programById(plan.minor as string)]);
-    return compactPlan({
+    const shown = compactPlan({
       ...plan,
       major: major ? `${major.title} (${major.degree})` : plan.major,
       minor: minor?.title ?? plan.minor,
     });
+    // Ids let edit_plan name the same program back without a title lookup.
+    return {
+      ...shown,
+      ...(major ? { major_id: major.id } : {}),
+      ...(minor ? { minor_id: minor.id } : {}),
+    };
   }
   if (id === "progress" && records.plan && ctx) {
     const plan = (await records.plan()) as Rec | null;

@@ -2,14 +2,28 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePlanner } from "../degree-planner/planner-store";
-import { ChatReplyContext } from "./chat-reply-context";
+import { ChatAnswerContext, ChatReplyContext } from "./chat-reply-context";
 import { ALLOWED_REPLY, DECLINED_REPLY, PlanEditCard } from "./plan-edit-card";
 
 const api = vi.hoisted(() => ({ getPlan: vi.fn(), savePlan: vi.fn() }));
+// Whether the planner holds the server plan of this sign-in, and who is signed in now.
+const session = vi.hoisted(() => ({ hydrated: true, currentUser: "u1" as string | null }));
 vi.mock("@/src/components/providers", () => ({ useApi: () => api }));
 vi.mock("@/src/components/auth/app-auth", () => ({
-  useAppAuth: () => ({ user: { userId: "u1", username: "max" }, isGuest: false }),
+  useAppAuth: () => ({
+    user: { userId: "u1", username: "max" },
+    isGuest: false,
+    getUserId: async () => session.currentUser,
+  }),
 }));
+vi.mock("@/src/components/degree-planner/use-plan-sync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../degree-planner/use-plan-sync")>()),
+  isPlanHydrated: () => session.hydrated,
+}));
+
+function plannerCodes() {
+  return usePlanner.getState().years.flatMap((y) => y.terms.flatMap((t) => t.blocks.map((b) => b.code)));
+}
 
 const saved = {
   schemaVersion: 2,
@@ -33,6 +47,8 @@ const call = {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  session.hydrated = true;
+  session.currentUser = "u1";
 });
 
 it("saves the plan only after the student presses Allow", async () => {
@@ -164,4 +180,144 @@ it("drops planner edits made while the allowed plan saves", async () => {
   await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
   const codes = usePlanner.getState().years.flatMap((y) => y.terms.flatMap((t) => t.blocks.map((b) => b.code)));
   expect(codes).toEqual(["CPSC 110", "CPSC 210"]);
+});
+
+it("builds each of two overlapping Allow presses on the plan the other saved", async () => {
+  let server: unknown = saved;
+  const finishes: (() => void)[] = [];
+  api.getPlan.mockImplementation(async () => ({ plan: server }));
+  api.savePlan.mockImplementation(
+    (plan: unknown) =>
+      new Promise<void>((resolve) =>
+        finishes.push(() => {
+          server = plan;
+          resolve();
+        }),
+      ),
+  );
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  const second = {
+    ...call,
+    result: { ...call.result, edits: [{ action: "add", course: "MATH 100", year: 1, term: "w1" }] },
+  };
+  render(
+    <>
+      <PlanEditCard call={call} />
+      <PlanEditCard call={second} />
+    </>,
+  );
+  const [first, other] = screen.getAllByRole("button", { name: /^Allow/ });
+  fireEvent.click(first);
+  fireEvent.click(other);
+  await waitFor(() => expect(api.savePlan).toHaveBeenCalledTimes(1));
+  finishes[0]();
+  await waitFor(() => expect(api.savePlan).toHaveBeenCalledTimes(2));
+  finishes[1]();
+  await waitFor(() => expect(screen.getAllByText("Plan updated")).toHaveLength(2));
+  expect(plannerCodes()).toEqual(["CPSC 110", "MATH 100", "CPSC 210"]);
+  const last = api.savePlan.mock.calls[1][0];
+  expect(
+    last.years.flatMap((y: { terms: { blocks: { code: string }[] }[] }) =>
+      y.terms.flatMap((t) => t.blocks.map((b) => b.code)),
+    ),
+  ).toEqual(["CPSC 110", "MATH 100", "CPSC 210"]);
+});
+
+it("builds on the saved plan, not a cached planner the server hasn't loaded into this sign-in", async () => {
+  session.hydrated = false;
+  api.getPlan.mockResolvedValue({ plan: saved });
+  api.savePlan.mockResolvedValue(undefined);
+  const stale = [
+    { id: "s", label: "Year 1", terms: [{ season: "w1", kind: "study", blocks: [{ id: "x", code: "STALE 100" }] }] },
+  ];
+  usePlanner.setState({ ownerId: "u1", years: stale as never });
+  render(<PlanEditCard call={call} />);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  expect(JSON.stringify(api.savePlan.mock.calls[0][0])).not.toContain("STALE");
+  expect(plannerCodes()).toEqual(["CPSC 110", "CPSC 210"]);
+});
+
+it("puts a saved plan that already has the changes in a planner that lacks them", async () => {
+  session.hydrated = false;
+  const withChange = {
+    ...saved,
+    years: [
+      ...saved.years,
+      { id: "y2", label: "Year 2", terms: [{ season: "w1", kind: "study", blocks: [{ id: "b", code: "CPSC 210" }] }] },
+    ],
+  };
+  api.getPlan.mockResolvedValue({ plan: withChange });
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  render(<PlanEditCard call={call} />);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  expect(api.savePlan).not.toHaveBeenCalled();
+  expect(plannerCodes()).toEqual(["CPSC 110", "CPSC 210"]);
+});
+
+it("treats a plan with the end result of several edits to one course as already changed", async () => {
+  const twice = {
+    ...call,
+    result: {
+      ...call.result,
+      edits: [
+        { action: "add", course: "CPSC 210", year: 1, term: "w1" },
+        { action: "move", course: "CPSC 210", year: 2, term: "w1" },
+      ],
+    },
+  };
+  let server: unknown = saved;
+  api.getPlan.mockImplementation(async () => ({ plan: server }));
+  api.savePlan.mockImplementation(async (plan: unknown) => {
+    server = plan;
+  });
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  render(
+    <>
+      <PlanEditCard call={twice} />
+      <PlanEditCard call={twice} />
+    </>,
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: /^Allow/ })[0]);
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: /^Allow/ }));
+  await waitFor(() => expect(screen.getAllByText("Plan updated")).toHaveLength(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(api.savePlan).toHaveBeenCalledTimes(1);
+  expect(plannerCodes()).toEqual(["CPSC 110", "CPSC 210"]);
+});
+
+it("saves nothing when another account signed in while the plan loaded", async () => {
+  api.getPlan.mockImplementation(async () => {
+    session.currentUser = "u2";
+    return { plan: saved };
+  });
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  const reply = vi.fn();
+  render(
+    <ChatReplyContext.Provider value={reply}>
+      <PlanEditCard call={call} />
+    </ChatReplyContext.Provider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+  expect(api.savePlan).not.toHaveBeenCalled();
+  expect(reply).not.toHaveBeenCalled();
+  expect(plannerCodes()).toEqual(["CPSC 110"]);
+});
+
+it.each([
+  [ALLOWED_REPLY, "Plan updated"],
+  [DECLINED_REPLY, "Changes declined"],
+  ["What about MATH 100?", "Plan not changed"],
+  ["", "Plan not changed"],
+])("shows a card the student already answered with %j as settled, without buttons", (answer, heading) => {
+  render(
+    <ChatAnswerContext.Provider value={answer}>
+      <PlanEditCard call={call} />
+    </ChatAnswerContext.Provider>,
+  );
+  expect(screen.getByText(heading)).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
 });

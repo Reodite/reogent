@@ -5,7 +5,7 @@
 // and highlight publication for the map via the walking_distance renderer.
 import { ChatComposerFrame, ChatFrame } from "@/src/components/chat/chat-frame";
 import { ChatInput, type ChatInputHandle } from "@/src/components/chat/chat-input";
-import { ChatReplyContext } from "@/src/components/chat/chat-reply-context";
+import { ChatAnswerContext, ChatReplyContext } from "@/src/components/chat/chat-reply-context";
 import { useChatShell } from "@/src/components/chat/chat-shell-context";
 import {
   AssistantMessage,
@@ -158,6 +158,13 @@ function FollowUpChips({ onSend, followUps }: { onSend: (text: string) => void; 
   );
 }
 
+interface QueuedReply {
+  text: string;
+  /** The conversationKey and session id that showed when the card was pressed. */
+  conversation: number;
+  session: string;
+}
+
 function toConversation(messages: DisplayMessage[]): ChatMessage[] {
   return messages.map(({ role, content }) => ({ role, content }));
 }
@@ -183,6 +190,10 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
     consumeAskAi,
   } = useChatShell();
   const lastNewChatNonce = useRef(newChatNonce);
+  // Counts new-chat resets, so a card's reply can tell its conversation has gone.
+  const [conversationKey, setConversationKey] = useState(0);
+  const conversationKeyRef = useRef(0);
+  const [queuedReplies, setQueuedReplies] = useState<QueuedReply[]>([]);
 
   const [historyState, setHistoryState] = useState<HistoryState>("loading");
   const [historyNonce, setHistoryNonce] = useState(0);
@@ -265,6 +276,9 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
   useEffect(() => {
     if (newChatNonce === lastNewChatNonce.current) return;
     lastNewChatNonce.current = newChatNonce;
+    conversationKeyRef.current += 1;
+    setConversationKey(conversationKeyRef.current);
+    setQueuedReplies([]);
     serverSessionReceived.current = false;
     pendingRetry.current = null;
     setSendError(null);
@@ -600,15 +614,43 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
   }, [askAiRequest, historyState, sending, send, consumeAskAi]);
 
   // Replies a card sends for the student (e.g. Allow on a plan change) wait for the answer
-  // in progress to finish, then go out in order.
-  const [queuedReplies, setQueuedReplies] = useState<string[]>([]);
-  const reply = useCallback((text: string) => setQueuedReplies((queue) => [...queue, text]), []);
+  // in progress to finish, then go out in order. Each belongs to the conversation that showed
+  // when its card was pressed: a card may finish after a new chat started, and its reply
+  // must not land there.
+  const isCurrentReply = useCallback(
+    (entry: QueuedReply) =>
+      entry.conversation === conversationKeyRef.current && (!entry.session || entry.session === sessionIdRef.current),
+    [],
+  );
+  const reply = useCallback(
+    (text: string) => {
+      const entry = { text, conversation: conversationKey, session: sessionId };
+      if (isCurrentReply(entry)) setQueuedReplies((queue) => [...queue, entry]);
+    },
+    [conversationKey, sessionId, isCurrentReply],
+  );
   useEffect(() => {
     if (!queuedReplies.length || historyState !== "ready" || sending || abortRef.current) return;
     const [next, ...rest] = queuedReplies;
     setQueuedReplies(rest);
-    send(next);
-  }, [queuedReplies, historyState, sending, send]);
+    if (isCurrentReply(next)) send(next.text);
+  }, [queuedReplies, historyState, sending, send, isCurrentReply]);
+
+  // For each assistant message, what the student wrote next (see ChatAnswerContext), so a
+  // card the conversation has moved past can't be pressed again.
+  const answers = useMemo(() => {
+    const out = new Map<string, string | null>();
+    let after: string | null = null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role === "user") after = message.content;
+      else {
+        out.set(message.id, after);
+        after = "";
+      }
+    }
+    return out;
+  }, [messages]);
 
   const retry = useCallback(() => {
     const pending = pendingRetry.current;
@@ -724,11 +766,12 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
               message.role === "user" ? (
                 <UserMessage key={message.id} message={message} />
               ) : message.content || (message.activity && message.activity.length > 0) ? (
-                <AssistantMessage
-                  key={message.id}
-                  message={message}
-                  showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
-                />
+                <ChatAnswerContext.Provider key={message.id} value={answers.get(message.id) ?? null}>
+                  <AssistantMessage
+                    message={message}
+                    showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
+                  />
+                </ChatAnswerContext.Provider>
               ) : null,
             )}
             <AnimatePresence>
