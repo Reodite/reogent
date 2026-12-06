@@ -3,7 +3,7 @@ import { streamAgent, type StreamEvent } from "@/src/server/agent/stream";
 import { withStoredActivity } from "@/src/server/agent2/history";
 import { streamAgent as streamAgentV2 } from "@/src/server/agent2/loop";
 import { requireUser } from "@/src/server/auth";
-import type { ActivityBlock } from "@/src/server/core/types";
+import type { ActivityBlock, ChatMessage } from "@/src/server/core/types";
 import { validateChatRequest } from "@/src/server/core/validate";
 import { modules } from "@/src/server/modules";
 import { getPlan } from "@/src/server/plans";
@@ -23,6 +23,23 @@ const CHAT_TIMEOUT_MS = positiveIntegerEnv("CHAT_TIMEOUT_MS", 180_000, MAX_TIMER
 /** Runs the four-tool harness in src/server/agent2 instead of the original one. */
 const AGENT_V2 = process.env.AGENT_V2 === "true";
 const FAILURE_MESSAGE = "Could not complete the response. Please try again.";
+
+/** Settles with the promise, or rejects with the abort reason as soon as the signal fires. */
+async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason ?? new Error("Chat setup aborted"));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -75,21 +92,24 @@ export async function POST(request: Request): Promise<Response> {
     const abortOwner = () => owner.abort(request.signal.reason);
     request.signal.addEventListener("abort", abortOwner, { once: true });
     if (request.signal.aborted) abortOwner();
+    // Setup reads race the deadline and the client, so a slow database can't hold a slot.
     // Profile failures only omit prompt defaults; they do not block chat.
     let profile: Awaited<ReturnType<typeof getProfile>>;
-    let rejectProfileOnAbort: (() => void) | undefined;
+    let history: ChatMessage[] = parsed.value.messages;
     try {
-      profile = await Promise.race([
+      profile = await untilAborted(
         getProfile(user.sub).catch((error: unknown) => {
           console.warn("profile load failed", error instanceof Error ? error.message : error);
           return null;
         }),
-        new Promise<never>((_, reject) => {
-          rejectProfileOnAbort = () => reject(owner.signal.reason ?? new Error("Chat setup aborted"));
-          if (owner.signal.aborted) rejectProfileOnAbort();
-          else owner.signal.addEventListener("abort", rejectProfileOnAbort, { once: true });
-        }),
-      ]);
+        owner.signal,
+      );
+      if (AGENT_V2) {
+        history = await untilAborted(
+          withStoredActivity(user.sub, parsed.value.session_id, parsed.value.messages),
+          owner.signal,
+        );
+      }
     } catch (error) {
       clearTimeout(deadline);
       request.signal.removeEventListener("abort", abortOwner);
@@ -97,15 +117,13 @@ export async function POST(request: Request): Promise<Response> {
       if (request.signal.aborted) return new Response(null, { status: 204 });
       if (owner.signal.aborted) return json({ error: FAILURE_MESSAGE }, 504);
       throw error;
-    } finally {
-      if (rejectProfileOnAbort) owner.signal.removeEventListener("abort", rejectProfileOnAbort);
     }
     const encoder = new TextEncoder();
     let iterator: AsyncIterator<StreamEvent>;
     try {
       iterator = (
         AGENT_V2
-          ? streamAgentV2(await withStoredActivity(user.sub, parsed.value.session_id, parsed.value.messages), {
+          ? streamAgentV2(history, {
               search: getSearch(),
               profile,
               records: { plan: () => getPlan(user.sub), schedule: () => getSchedule(user.sub) },
@@ -179,16 +197,12 @@ export async function POST(request: Request): Promise<Response> {
           } else if (event.type === "tool_start") {
             activity.push({ type: "tool_call", content: event.name, input: event.input });
           } else if (event.type === "tool_end") {
-            for (let j = activity.length - 1; j >= 0; j--) {
-              if (
-                activity[j].type === "tool_call" &&
-                activity[j].content === event.name &&
-                activity[j].result === undefined
-              ) {
-                activity[j].result = event.result;
-                break;
-              }
-            }
+            // Both harnesses announce every call of a step, then finish them in the same
+            // order, so a result belongs to the oldest unfinished call with its name.
+            const call = activity.find(
+              (a) => a.type === "tool_call" && a.content === event.name && a.result === undefined,
+            );
+            if (call) call.result = event.result;
           }
           if (event.type === "done") {
             if (lastUser) {

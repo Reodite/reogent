@@ -86,3 +86,23 @@ it("records each parallel tool result against the call that asked for it", async
     { type: "tool_call", content: "search", input: { query: "CPSC 221 average" }, result: average },
   ]);
 });
+
+it("gives up on loading stored history when the chat deadline passes", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubEnv("CHAT_TIMEOUT_MS", "1000");
+    let started!: () => void;
+    const loadStarted = new Promise<void>((resolve) => (started = resolve));
+    mocks.withStoredActivity.mockImplementation(() => {
+      started();
+      return new Promise(() => {});
+    });
+    const pending = post();
+    await loadStarted;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toBe(504);
+    expect(mocks.streamAgentV2).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
