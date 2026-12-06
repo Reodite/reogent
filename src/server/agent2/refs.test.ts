@@ -37,3 +37,22 @@ it("holds a marker split across stream chunks until it closes", () => {
   const out = ["Due Friday [d:d", "oc/7", "] and more [", "c:CPSC 110]."].map((d) => s.push(d)).join("") + s.flush();
   expect(out).toBe("Due Friday [1] and more [2].");
 });
+
+it("leaves bracketed text that only resembles a ref, but drops invented ids", () => {
+  const m = map();
+  expect(m.rewrite("Open [h:mm] daily, see [e:g] and [c:CPSC 999] or [d:doc/404] [u:plan].")).toBe(
+    "Open [h:mm] daily, see [e:g] and  or  .",
+  );
+  expect(m.rewrite("Both [c:CPSC 110, h:mm].")).toBe("Both [1].");
+  expect(m.cited).toHaveLength(1);
+});
+
+it("takes back numbers given after a mark", () => {
+  const m = map();
+  expect(m.rewrite("[d:doc/7]")).toBe("[1]");
+  const mark = m.mark();
+  expect(m.rewrite("[c:CPSC 110]")).toBe("[2]");
+  m.rollback(mark);
+  expect(m.cited.map((c) => c.index)).toEqual([1]);
+  expect(m.rewrite("[c:CPSC 110] [d:doc/7]")).toBe("[2] [1]");
+});

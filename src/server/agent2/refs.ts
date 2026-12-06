@@ -66,7 +66,15 @@ export function recordsIn(value: unknown, out: Record<string, unknown>[] = []): 
 
 const MARKER = /\[([a-z]:[^[\]\n]{1,160})\]/g;
 
-/** Numbers cited refs in order of first use. Unknown refs are dropped from the text. */
+/** Whether an unknown ref reads like a record id rather than prose such as "[h:mm]".
+ * Tool ids carry a digit, a capital, or a separator ("c:CPSC 110", "d:doc/7", "g:bsc-cpsc"). */
+function looksLikeId(value: string): boolean {
+  const parsed = parseRef(value);
+  return !!parsed && (parsed.prefix === "u" || /[0-9A-Z/|>_-]/.test(parsed.id));
+}
+
+/** Numbers cited refs in order of first use. Unknown refs that look like ids are dropped
+ * from the text; bracketed text that only resembles a ref is left alone. */
 export class CitationMap {
   readonly seeds = new Map<string, CitationSeed>();
   readonly cited: Citation[] = [];
@@ -90,12 +98,27 @@ export class CitationMap {
     return n;
   }
 
+  /** How many sources are numbered so far, to hand back to rollback. */
+  mark(): number {
+    return this.cited.length;
+  }
+
+  /** Forgets numbers given after a mark, for text that was shown and then withdrawn. */
+  rollback(mark: number) {
+    this.cited.splice(mark);
+    for (const [r, n] of this.index) if (n > mark) this.index.delete(r);
+  }
+
   /** Rewrites complete markers in text: "[c:CPSC 110, d:9]" becomes "[1, 2]". */
   rewrite(text: string): string {
     return text.replace(MARKER, (whole, inner: string) => {
-      const parts = inner.split(/\s*[,;]\s*/).filter(Boolean);
+      const parts = inner
+        .split(/\s*[,;]\s*/)
+        .map((p) => p.trim())
+        .filter(Boolean);
       if (!parts.every((p) => parseRef(p))) return whole;
-      const nums = [...new Set(parts.map((p) => this.number(p.trim())).filter((n): n is number => n !== null))];
+      if (!parts.some((p) => this.seeds.has(p) || looksLikeId(p))) return whole;
+      const nums = [...new Set(parts.map((p) => this.number(p)).filter((n): n is number => n !== null))];
       return nums.length ? `[${nums.join(", ")}]` : "";
     });
   }

@@ -125,3 +125,88 @@ it("passes tool errors back to the model as data instead of ending the turn", as
     });
   expect((await run("q")).at(-1)).toMatchObject({ type: "done", message: "I couldn't find that section." });
 });
+
+// Results accumulate for the whole turn; only replayed history is trimmed.
+it("keeps the tool results it sends back to the model within a bounded budget", async () => {
+  const sizes: number[] = [];
+  llm.converseStream.mockReset();
+  tools.executeTool.mockReset();
+  tools.executeTool.mockImplementation(async () => ({ result: { excerpt: "x".repeat(30_000) } }));
+  llm.converseStream.mockImplementation(async function* (req) {
+    sizes.push(JSON.stringify(req.messages).length);
+    if (sizes.length <= 12) {
+      yield { type: "tool_use", toolUseId: `t${sizes.length}`, name: "get", input: { ref: "d:doc/1" } };
+      return;
+    }
+    yield { type: "text", delta: "Long enough." };
+  });
+
+  const events = await run("q");
+  expect(events.at(-1)?.type).toBe("done");
+  // 12 results of 30k characters; a turn that keeps them all sends roughly 360k.
+  expect(Math.max(...sizes)).toBeLessThan(200_000);
+});
+
+it("renumbers from 1 when a step's preamble with citations is cleared", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({
+    result: {
+      results: [
+        { ref: "c:CPSC 110", title: "First" },
+        { ref: "c:CPSC 121", title: "Next" },
+      ],
+    },
+  });
+  llm.converseStream
+    .mockImplementationOnce(async function* () {
+      yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "CPSC 110" } };
+    })
+    .mockImplementationOnce(async function* () {
+      yield { type: "text", delta: "CPSC 110 [c:CPSC 110] leads on. Let me check." };
+      yield { type: "tool_use", toolUseId: "b", name: "get", input: { ref: "c:CPSC 121" } };
+    })
+    .mockImplementationOnce(async function* () {
+      yield { type: "text", delta: "Take CPSC 121 [c:CPSC 121]." };
+    });
+
+  const events = await run("q");
+  const done = events.at(-1);
+  expect(done).toMatchObject({ type: "done", message: "Take CPSC 121 [1]." });
+  if (done?.type === "done") expect(done.citations.map((c) => [c.index, c.label])).toEqual([[1, "CPSC 121 — Next"]]);
+});
+
+it("replays earlier answers without their old citation numbers", () => {
+  const convo = toConverse(
+    [
+      { role: "user", content: "first" },
+      { role: "assistant", content: "Take CPSC 121 [1] after 110 [2, 3].\nDone [4]" },
+      { role: "user", content: "second" },
+    ],
+    "[note]",
+    new CitationMap(),
+  );
+  expect(convo[1].content[0].text).toBe("Take CPSC 121 after 110.\nDone");
+});
+
+it("stops waiting for running tools as soon as the turn is aborted", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  const controller = new AbortController();
+  let started!: () => void;
+  const toolStarted = new Promise<void>((resolve) => (started = resolve));
+  tools.executeTool.mockImplementation(() => {
+    started();
+    return new Promise(() => {});
+  });
+  llm.converseStream.mockImplementationOnce(async function* () {
+    yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "x" } };
+  });
+
+  const pending = Array.fromAsync(
+    streamAgent([{ role: "user", content: "q" }], { search: {} as SearchClient, signal: controller.signal }),
+  );
+  await toolStarted;
+  controller.abort(new Error("client disconnected"));
+  await expect(pending).rejects.toThrow("client disconnected");
+});

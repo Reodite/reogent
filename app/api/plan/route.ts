@@ -1,3 +1,4 @@
+import { invalidPlanPrograms } from "@/src/server/agent2/progress";
 import { requireUser } from "@/src/server/auth";
 import { getPlan, savePlan } from "@/src/server/plans";
 import { parseWith } from "@/src/shared/schema";
@@ -19,7 +20,8 @@ export async function GET(request: Request): Promise<Response> {
   }
 }
 
-/** PUT /api/plan — replaces the caller's saved degree plan. */
+/** PUT /api/plan — replaces the caller's saved degree plan. The major and minor must be
+ * programs in the planner's registry (or null). */
 export async function PUT(request: Request): Promise<Response> {
   try {
     const user = await requireUser(request);
@@ -29,6 +31,8 @@ export async function PUT(request: Request): Promise<Response> {
     const { body } = result;
     const parsed = parseWith(degreePlanSchema, body);
     if (!parsed.ok) return json({ error: parsed.error }, 400);
+    const programError = await invalidPlanPrograms(parsed.value.major, parsed.value.minor);
+    if (programError) return json({ error: programError }, 400);
 
     await savePlan(user.sub, parsed.value);
     return new Response(null, { status: 204 });

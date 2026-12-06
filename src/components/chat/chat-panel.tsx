@@ -454,16 +454,12 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
             onToolEnd(name, result) {
               if (!alive.current) return;
               agentAudio(isToolError(result) ? "toolFailure" : "toolComplete");
-              for (let i = activity.length - 1; i >= 0; i--) {
-                if (
-                  activity[i].type === "tool_call" &&
-                  activity[i].content === name &&
-                  activity[i].result === undefined
-                ) {
-                  activity[i] = { ...activity[i], result };
-                  break;
-                }
-              }
+              // Calls of a step start together and finish in the same order, so a result
+              // belongs to the oldest unfinished call with its name.
+              const i = activity.findIndex(
+                (a) => a.type === "tool_call" && a.content === name && a.result === undefined,
+              );
+              if (i !== -1) activity[i] = { ...activity[i], result };
               updateMessage({ activity: [...activity] });
             },
             onTextClear() {

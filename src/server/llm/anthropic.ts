@@ -46,6 +46,20 @@ function toAnthropicMessages(messages: ConverseMessage[]): AnthropicMessage[] {
   return out;
 }
 
+/** Puts a cache breakpoint on the conversation's last block, so each step of a tool loop
+ * reads the earlier steps from cache and pays full price only for the new tail. With the
+ * tools and system breakpoints this makes three of Anthropic's four. */
+function withCachedTail(messages: AnthropicMessage[]): AnthropicMessage[] {
+  const last = messages.at(-1);
+  if (!last || typeof last.content === "string" || last.content.length === 0) return messages;
+  const content = [...last.content];
+  content[content.length - 1] = {
+    ...content[content.length - 1],
+    cache_control: { type: "ephemeral" },
+  } as AnthropicContent;
+  return [...messages.slice(0, -1), { ...last, content }];
+}
+
 function toAnthropicTools(specs: ToolSpec[]): AnthropicTool[] {
   return specs.map((s, i) => ({
     name: s.name,
@@ -135,10 +149,13 @@ export function createAnthropicAdapter(): LlmAdapter {
         max_tokens: 16384,
         // Cache the fixed prefix (tools, then a system prompt that doesn't change between steps)
         // so later steps and turns reuse it. A changing prompt would only pay for cache writes.
+        // The same callers append to one conversation, so its tail is cached too.
         system: req.cacheSystem
           ? [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }]
           : req.system,
-        messages: toAnthropicMessages(req.messages),
+        messages: req.cacheSystem
+          ? withCachedTail(toAnthropicMessages(req.messages))
+          : toAnthropicMessages(req.messages),
         ...(req.toolSpecs.length ? { tools: toAnthropicTools(req.toolSpecs) } : {}),
       },
       { signal: req.signal },
