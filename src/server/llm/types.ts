@@ -12,13 +12,23 @@ export type ConverseStreamEvent =
       thoughtSignature?: string;
     }
   | { type: "stop"; reason: string }
-  | { type: "usage"; totalTokens: number };
+  | {
+      type: "usage";
+      totalTokens: number;
+      /** Prompt tokens, including any read from or written to the provider cache. */
+      inputTokens?: number;
+      outputTokens?: number;
+      /** Prompt tokens served from the provider cache. */
+      cachedTokens?: number;
+    };
 
 export interface LlmAdapter {
   converse: ConverseFn;
   converseStream(req: {
     messages: ConverseMessage[];
     system: string;
+    /** The system prompt stays the same across steps, so providers may cache it. */
+    cacheSystem?: boolean;
     toolSpecs: ToolSpec[];
     forceToolUse?: boolean;
     signal?: AbortSignal;

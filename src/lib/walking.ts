@@ -94,7 +94,7 @@ export function drawableRoutePath(route: RouteResponse): LngLat[] | null {
 }
 
 /**
- * A map-renderable highlight from a walking_distance call, or null when the
+ * A map-renderable highlight from a walking_distance or route call, or null when the
  * call failed (`status: "error"`) or the payload is malformed. Building
  * identifiers come from the `result` — the backend's canonical BLDG_CODEs,
  * which is what the map matches footprints against (the raw input may be a
@@ -102,7 +102,7 @@ export function drawableRoutePath(route: RouteResponse): LngLat[] | null {
  * fallback for malformed results.
  */
 export function extractWalkingHighlight(call: ToolCall): WalkingHighlight | null {
-  if (call.name !== "walking_distance" || isToolError(call.result)) return null;
+  if ((call.name !== "walking_distance" && call.name !== "route") || isToolError(call.result)) return null;
   const result = call.result as Partial<WalkingDistanceResult> | undefined;
   if (typeof result?.meters !== "number" || typeof result.minutes !== "number") return null;
   // Reject non-finite or negative values
@@ -111,10 +111,12 @@ export function extractWalkingHighlight(call: ToolCall): WalkingHighlight | null
   const from =
     (typeof result.from === "string" && result.from) ||
     (typeof call.input.from_building === "string" && call.input.from_building) ||
+    (typeof call.input.from === "string" && call.input.from) ||
     "";
   const to =
     (typeof result.to === "string" && result.to) ||
     (typeof call.input.to_building === "string" && call.input.to_building) ||
+    (typeof call.input.to === "string" && call.input.to) ||
     "";
   if (!from || !to) return null;
   const method = result.method === "network" || result.method === "estimate" ? result.method : null;

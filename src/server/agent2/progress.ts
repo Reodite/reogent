@@ -1,0 +1,255 @@
+// Degree-requirement progress for the signed-in student's saved plan, computed with the
+// same rules and data files as the planner's Progress panel.
+
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { SEASON_ORDER, type Season, type Year } from "@/src/lib/planner-model";
+import {
+  evaluateCategory,
+  type DegreeRecord,
+  type DegreeRules,
+  type PlannedCourse,
+  type RegistryEntry,
+  type RequirementCategory,
+  type StructuredRequirements,
+} from "@/src/lib/program-requirements";
+import { isRequirementMet, parseProgramYears, requirementKey } from "@/src/lib/program-years";
+import type { SearchClient } from "@/src/server/core/types";
+
+type Rec = Record<string, unknown>;
+
+interface PlannerData {
+  registry: RegistryEntry[];
+  overlay: Record<string, Omit<StructuredRequirements, "kind">>;
+  rules: Record<string, DegreeRules>;
+  subjectFaculty: Record<string, string>;
+  records: () => Promise<Map<string, DegreeRecord>>;
+}
+
+let data: Promise<PlannerData> | undefined;
+const read = async <T>(file: string): Promise<T> =>
+  JSON.parse(await readFile(join(process.cwd(), "public", "data", file), "utf8")) as T;
+
+/** The planner's program files, read once from public/data. */
+export function plannerData(): Promise<PlannerData> {
+  data ??= (async () => {
+    const [registry, overlay, rules, subjectFaculty] = await Promise.all([
+      read<RegistryEntry[]>("program_registry.json"),
+      read<PlannerData["overlay"]>("program_requirements.json"),
+      read<PlannerData["rules"]>("degree_rules.json"),
+      read<Record<string, string>>("subject_faculties.json"),
+    ]);
+    let records: Promise<Map<string, DegreeRecord>> | undefined;
+    return {
+      registry,
+      overlay,
+      rules,
+      subjectFaculty,
+      records: () =>
+        (records ??= read<DegreeRecord[]>("degree_programs.json").then((list) => new Map(list.map((r) => [r.url, r])))),
+    };
+  })();
+  return data;
+}
+
+export async function programById(id: string | null | undefined): Promise<RegistryEntry | null> {
+  if (!id) return null;
+  const { registry } = await plannerData();
+  return registry.find((e) => e.id === id || e.url === id) ?? null;
+}
+
+const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/\(|\)|,/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Finds a planner program by id or title; minors only when `minor` is set. Among programs
+ * with the same title, the one in `faculty` wins; otherwise the caller gets the choices.
+ */
+export async function findProgram(
+  name: string,
+  minor: boolean,
+  faculty?: string | null,
+): Promise<RegistryEntry | string> {
+  const { registry } = await plannerData();
+  const pool = registry.filter((e) => (e.kind === "minor") === minor);
+  const byId = pool.find((e) => e.id === name);
+  if (byId) return byId;
+  const q = norm(name);
+  const words = q.split(" ").filter((w) => w.length > 2);
+  const exact = pool.filter((e) => norm(e.title) === q);
+  const hits = exact.length
+    ? exact
+    : pool.filter((e) => words.every((w) => norm(`${e.title} ${e.degree}`).includes(w)));
+  const inFaculty = hits.filter((e) => e.faculty === faculty);
+  if (hits.length === 1) return hits[0];
+  if (inFaculty.length === 1) return inFaculty[0];
+  const options = (hits.length ? hits : pool.filter((e) => words.some((w) => norm(e.title).includes(w))))
+    .slice(0, 8)
+    .map((e) => `${e.title} (${e.degree}, id ${e.id})`);
+  return options.length
+    ? `"${name}" matches several programs; pass one id: ${options.join("; ")}.`
+    : `No ${minor ? "minor" : "program"} matches "${name}".`;
+}
+
+/** Course credits by code, from the course index. Unknown codes count 0, as in the planner. */
+async function creditsFor(codes: string[], s: SearchClient): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!codes.length) return out;
+  const indexed = codes.map((c) => c.replace(/^([A-Z]{2,4})\s/, "$1_V "));
+  const res = await s.index("courses").getDocuments<{ code: string; credits: number | null }>({
+    fields: ["code", "credits"],
+    filter: `code IN [${indexed.map((c) => JSON.stringify(c)).join(", ")}]`,
+    limit: codes.length,
+  });
+  for (const doc of res.results) out.set(doc.code.replace("_V ", " "), doc.credits ?? 0);
+  return out;
+}
+
+const SEASON_NAMES: Record<Season, string> = {
+  w1: "Winter Term 1",
+  w2: "Winter Term 2",
+  s1: "Summer Term 1",
+  s2: "Summer Term 2",
+};
+
+/** The term in progress on a date: Sep to Dec is W1, Jan to Apr W2, May to Jun S1, Jul to Aug S2. */
+export function currentSeason(now: Date): Season {
+  const month = Number(now.toLocaleString("en-CA", { timeZone: "America/Vancouver", month: "numeric" }));
+  return month >= 9 ? "w1" : month <= 4 ? "w2" : month <= 6 ? "s1" : "s2";
+}
+
+type Status = "completed" | "in_progress" | "planned";
+
+/** Sorts planned courses into completed, in progress and planned from the student's year of study. */
+export function courseStatuses(years: Year[], studyYear: number | undefined, now: Date): Map<string, Status> {
+  const out = new Map<string, Status>();
+  const season = SEASON_ORDER.indexOf(currentSeason(now));
+  years.forEach((year, i) => {
+    for (const term of year.terms) {
+      const order = SEASON_ORDER.indexOf(term.season);
+      const status: Status = !studyYear
+        ? "planned"
+        : i + 1 < studyYear || (i + 1 === studyYear && order < season)
+          ? "completed"
+          : i + 1 === studyYear && order === season
+            ? "in_progress"
+            : "planned";
+      for (const block of term.blocks) out.set(block.code, status);
+    }
+  });
+  return out;
+}
+
+interface Courses {
+  done: PlannedCourse[];
+  current: PlannedCourse[];
+  all: PlannedCourse[];
+}
+
+function categoryProgress(cats: RequirementCategory[], c: Courses, subjectFaculty: Record<string, string>): Rec[] {
+  return cats.map((cat) => {
+    if (!cat.options.length)
+      return { name: cat.name, status: "check yourself", note: (cat.notes ?? "").slice(0, 200) || undefined };
+    const meets = (list: PlannedCourse[]) => evaluateCategory(cat, list, subjectFaculty).earned >= cat.credits_required;
+    const planned = evaluateCategory(cat, c.all, subjectFaculty);
+    const status = meets(c.done)
+      ? "complete"
+      : meets(c.current)
+        ? "in progress"
+        : planned.earned >= cat.credits_required
+          ? "planned"
+          : "missing";
+    const options = cat.options.flatMap((o) => o.code ?? (o.subject_pattern ? `${o.subject_pattern}xx` : []));
+    return {
+      name: cat.name,
+      status,
+      credits: `${planned.earned}/${cat.credits_required}`,
+      ...(planned.matched.length ? { counted: planned.matched } : {}),
+      ...(status === "missing" && options.length ? { options: options.slice(0, 10) } : {}),
+    };
+  });
+}
+
+/** What the saved plan completes, covers and still misses for the student's major, minor and degree. */
+export async function planProgress(plan: Rec, s: SearchClient, studyYear: number | undefined, now: Date): Promise<Rec> {
+  const years = (plan.years as Year[] | undefined) ?? [];
+  const statuses = courseStatuses(years, studyYear, now);
+  const credits = await creditsFor([...statuses.keys()], s);
+  const all = [...statuses.keys()].map((code) => ({ code, credits: credits.get(code) ?? 0 }));
+  const done = all.filter((c) => statuses.get(c.code) === "completed");
+  const courses: Courses = { done, current: all.filter((c) => statuses.get(c.code) !== "planned"), all };
+  const sum = (list: PlannedCourse[]) => list.reduce((n, c) => n + c.credits, 0);
+  const d = await plannerData();
+  const major = await programById(plan.major as string | null);
+  const minor = await programById(plan.minor as string | null);
+  const studyIndex = SEASON_ORDER.indexOf(currentSeason(now));
+  const out: Rec = {
+    ref: "u:progress",
+    title: "Your degree progress",
+    basis: studyYear
+      ? `Courses before Year ${studyYear}, ${SEASON_NAMES[SEASON_ORDER[studyIndex]]} count as completed, from the student's year of study. The planner doesn't record grades or transfer credit.`
+      : "The student's year of study is unknown, so every course counts as planned.",
+    credits: {
+      completed: sum(done),
+      in_progress: sum(all.filter((c) => statuses.get(c.code) === "in_progress")),
+      planned_later: sum(all.filter((c) => statuses.get(c.code) === "planned")),
+    },
+  };
+  if (!major && !minor)
+    return { ...out, note: "No major is selected in the planner, so requirements can't be checked." };
+
+  const programProgress = async (entry: RegistryEntry): Promise<Rec> => {
+    const keys = [entry.id, entry.url, ...entry.source_urls];
+    const structured = keys.map((k) => d.overlay[k]).find(Boolean);
+    if (structured) {
+      return {
+        program: `${entry.title} (${entry.degree})`,
+        ...(structured.total_credits ? { total_credits: structured.total_credits } : {}),
+        requirements: categoryProgress(structured.categories, courses, d.subjectFaculty),
+      };
+    }
+    const records = await d.records();
+    const url = [entry.url, ...entry.source_urls].find((u) => records.has(u));
+    const record = url ? records.get(url) : undefined;
+    if (!record || !url) return { program: `${entry.title} (${entry.degree})`, note: "No requirements on file." };
+    const checked = new Set((plan.checkedRequirements as string[] | undefined) ?? []);
+    const set = (list: PlannedCourse[]) => new Set(list.map((c) => c.code));
+    const [doneSet, currentSet, allSet] = [set(done), set(courses.current), set(all)];
+    const parsed = parseProgramYears(record.text);
+    return {
+      program: `${entry.title} (${entry.degree})`,
+      requirements: parsed.years.flatMap((year) =>
+        year.items
+          .filter((item) => item.kind === "course")
+          .map((item) => ({
+            name: `${year.label}: ${item.label}`,
+            status:
+              checked.has(requirementKey(url, year.label, item)) || isRequirementMet(item, doneSet)
+                ? "complete"
+                : isRequirementMet(item, currentSet)
+                  ? "in progress"
+                  : isRequirementMet(item, allSet)
+                    ? "planned"
+                    : "missing",
+          })),
+      ),
+    };
+  };
+
+  if (major) {
+    out.major = await programProgress(major);
+    const rules = d.rules[major.degree];
+    if (rules)
+      out.degree = {
+        degree: major.degree,
+        ...(rules.total_credits ? { total_credits: rules.total_credits } : {}),
+        requirements: categoryProgress(rules.categories, courses, d.subjectFaculty),
+      };
+  }
+  if (minor) out.minor = await programProgress(minor);
+  return out;
+}

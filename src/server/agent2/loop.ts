@@ -1,0 +1,192 @@
+// A plain tool loop: call the model, run every tool it asks for in parallel, repeat
+// until it answers. Limits live on the host (chat deadline, step ceiling), not in prompts.
+
+import type { StreamEvent } from "@/src/server/agent/stream";
+import type { ChatMessage, ContentBlock, ConverseMessage, SearchClient, ToolCall } from "@/src/server/core/types";
+import { converseStream } from "@/src/server/llm";
+import type { StudentProfile } from "@/src/shared/profile";
+import { contextNote, systemPrompt } from "./prompt";
+import { CitationMap, CitationStream } from "./refs";
+import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS } from "./tools";
+import type { StudentRecords } from "./user";
+
+/** A runaway guard far above normal use; the chat deadline usually ends a long turn first. */
+const MAX_STEPS = 40;
+/** Past tool results kept verbatim, newest first, before older ones are cleared. */
+const HISTORY_RESULT_CHARS = 80_000;
+const TOOL_TIMEOUT_MS = 30_000;
+
+export const V2_TOOLS = new Set([...TOOL_SPECS, EDIT_PLAN_SPEC].map((t) => t.name));
+
+interface Deps {
+  search: SearchClient;
+  profile?: StudentProfile | null;
+  /** The signed-in student's saved plan and timetable. */
+  records?: StudentRecords;
+  signal?: AbortSignal;
+  now?: Date;
+}
+
+/** Rebuilds earlier turns, replaying their v2 tool calls so refs stay readable. */
+export function toConverse(messages: ChatMessage[], note: string, citations: CitationMap): ConverseMessage[] {
+  const out: ConverseMessage[] = [];
+  let budget = HISTORY_RESULT_CHARS;
+  const lastUser = messages.findLastIndex((m) => m.role === "user");
+  // Walk newest to oldest so the newest results keep their text.
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") {
+      out.unshift({
+        role: "user",
+        content: i === lastUser ? [{ text: note }, { text: m.content }] : [{ text: m.content }],
+      });
+      continue;
+    }
+    const calls = (m.activity ?? []).filter((a) => a.type === "tool_call" && V2_TOOLS.has(a.content));
+    const turn: ConverseMessage[] = [];
+    if (calls.length) {
+      const uses: ContentBlock[] = [];
+      const results: ContentBlock[] = [];
+      calls.forEach((call, j) => {
+        const toolUseId = `h${i}_${j}`;
+        const text = JSON.stringify(call.result ?? {});
+        const keep = budget - text.length >= 0;
+        budget -= text.length;
+        if (keep) citations.learn(call.result, call.content);
+        uses.push({ toolUse: { toolUseId, name: call.content, input: call.input ?? {} } });
+        results.push({
+          toolResult: {
+            toolUseId,
+            name: call.content,
+            content: [
+              { json: keep ? call.result : { cleared: "Older result removed to save space. Search again if needed." } },
+            ],
+          },
+        });
+      });
+      turn.push({ role: "assistant", content: uses }, { role: "user", content: results });
+    }
+    turn.push({ role: "assistant", content: [{ text: m.content || "(no answer)" }] });
+    out.unshift(...turn);
+  }
+  return merge(out);
+}
+
+/** Joins consecutive same-role messages, which some providers reject. */
+function merge(messages: ConverseMessage[]): ConverseMessage[] {
+  const out: ConverseMessage[] = [];
+  for (const m of messages) {
+    const last = out[out.length - 1];
+    if (last && last.role === m.role) last.content.push(...m.content);
+    else out.push({ role: m.role, content: [...m.content] });
+  }
+  return out;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out. Try again or narrow it.`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGenerator<StreamEvent> {
+  const { search, signal } = deps;
+  const citations = new CitationMap();
+  const records = deps.records ?? {};
+  const system = systemPrompt(deps.profile ?? null, { plan: !!records.plan, schedule: !!records.schedule });
+  const convo = toConverse(messages, contextNote(deps.now ?? new Date()), citations);
+  const toolSpecs = records.plan ? [...TOOL_SPECS, EDIT_PLAN_SPEC] : TOOL_SPECS;
+  const student = { records, studyYear: deps.profile?.year, now: deps.now };
+  const toolCalls: ToolCall[] = [];
+  let cited = 0;
+
+  for (let step = 0; step < MAX_STEPS; step++) {
+    signal?.throwIfAborted();
+    if (step > 0) yield { type: "turn_start" };
+
+    const stream = new CitationStream(citations);
+    const uses: NonNullable<ContentBlock["toolUse"]>[] = [];
+    let text = "";
+    for await (const event of converseStream({
+      messages: convo,
+      system,
+      cacheSystem: true,
+      toolSpecs,
+      signal,
+    })) {
+      if (event.type === "thinking") yield { type: "thinking", delta: event.delta };
+      else if (event.type === "text") {
+        text += event.delta;
+        const out = stream.push(event.delta);
+        if (out) yield { type: "text", delta: out };
+      } else if (event.type === "tool_use") {
+        uses.push({
+          toolUseId: event.toolUseId,
+          name: event.name,
+          input: event.input,
+          thoughtSignature: event.thoughtSignature,
+        });
+      } else if (event.type === "usage") yield event;
+    }
+    const tail = stream.flush();
+    if (tail) yield { type: "text", delta: tail };
+
+    if (uses.length === 0) {
+      const message = citations.rewrite(text).trim();
+      if (citations.cited.length > cited) yield { type: "citations", citations: [...citations.cited] };
+      yield { type: "done", message, tool_calls: toolCalls, citations: [...citations.cited] };
+      return;
+    }
+
+    // Text before a tool call is a preamble; the answer is the last step's text.
+    if (text) yield { type: "text_clear" };
+    convo.push({
+      role: "assistant",
+      content: [...(text ? [{ text }] : []), ...uses.map((toolUse) => ({ toolUse }))],
+    });
+
+    for (const use of uses) yield { type: "tool_start", name: use.name, input: use.input };
+    const outcomes = await Promise.all(
+      uses.map((use) =>
+        withTimeout(executeTool(use.name, use.input, search, student), TOOL_TIMEOUT_MS, use.name).catch(
+          (error: Error) => ({
+            result: { error: error.message },
+            error: true,
+            cards: undefined,
+          }),
+        ),
+      ),
+    );
+    signal?.throwIfAborted();
+
+    const results: ContentBlock[] = [];
+    for (const [i, use] of uses.entries()) {
+      const outcome = outcomes[i];
+      citations.learn(outcome.result, use.name);
+      toolCalls.push({ name: use.name, input: use.input, result: outcome.result } as ToolCall);
+      yield { type: "tool_end", name: use.name, result: outcome.result };
+      for (const card of outcome.cards ?? []) {
+        yield { type: "tool_start", name: card.tool, input: card.input };
+        yield { type: "tool_end", name: card.tool, result: card.result };
+      }
+      results.push({
+        toolResult: {
+          toolUseId: use.toolUseId,
+          name: use.name,
+          content: [{ json: outcome.result }],
+          ...(outcome.error ? { status: "error" as const } : {}),
+        },
+      });
+    }
+    convo.push({ role: "user", content: results });
+    if (citations.cited.length > cited) {
+      cited = citations.cited.length;
+      yield { type: "citations", citations: [...citations.cited] };
+    }
+  }
+  yield { type: "error", message: "This question needed too many lookups. Please ask a narrower question." };
+}

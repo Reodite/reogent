@@ -47,10 +47,11 @@ function toAnthropicMessages(messages: ConverseMessage[]): AnthropicMessage[] {
 }
 
 function toAnthropicTools(specs: ToolSpec[]): AnthropicTool[] {
-  return specs.map((s) => ({
+  return specs.map((s, i) => ({
     name: s.name,
     description: s.description,
     input_schema: s.inputSchema.json as Anthropic.Tool["input_schema"],
+    ...(i === specs.length - 1 ? { cache_control: { type: "ephemeral" as const } } : {}),
   }));
 }
 
@@ -123,6 +124,7 @@ export function createAnthropicAdapter(): LlmAdapter {
   async function* converseStream(req: {
     messages: ConverseMessage[];
     system: string;
+    cacheSystem?: boolean;
     toolSpecs: ToolSpec[];
     signal?: AbortSignal;
   }): AsyncGenerator<ConverseStreamEvent> {
@@ -131,7 +133,11 @@ export function createAnthropicAdapter(): LlmAdapter {
       {
         model: getModel(),
         max_tokens: 16384,
-        system: req.system,
+        // Cache the fixed prefix (tools, then a system prompt that doesn't change between steps)
+        // so later steps and turns reuse it. A changing prompt would only pay for cache writes.
+        system: req.cacheSystem
+          ? [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }]
+          : req.system,
         messages: toAnthropicMessages(req.messages),
         ...(req.toolSpecs.length ? { tools: toAnthropicTools(req.toolSpecs) } : {}),
       },
@@ -179,7 +185,14 @@ export function createAnthropicAdapter(): LlmAdapter {
         } else if (event.type === "message_stop") {
           const msg = await stream.finalMessage();
           const tokens = totalTokens(msg.usage);
-          if (tokens !== undefined) yield { type: "usage", totalTokens: tokens };
+          if (tokens !== undefined)
+            yield {
+              type: "usage",
+              totalTokens: tokens,
+              inputTokens: tokens - msg.usage.output_tokens,
+              outputTokens: msg.usage.output_tokens,
+              cachedTokens: msg.usage.cache_read_input_tokens ?? 0,
+            };
           const reason = msg.stop_reason === "tool_use" ? "tool_use" : "end_turn";
           yield { type: "stop", reason };
         }
