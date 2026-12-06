@@ -161,7 +161,7 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
   if ("error" in applied) throw new Error(applied.error);
   return {
     status: "waiting_for_allow",
-    note: "Nothing is saved yet. The student sees these changes with an Allow button; they apply only if the student presses it.",
+    note: "Nothing is saved yet. The student sees these changes with Allow and Don't allow buttons. This turn ends here; their next message says which they pressed.",
     changes: edits.map(describeEdit),
     edits,
   };

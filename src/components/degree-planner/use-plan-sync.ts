@@ -30,6 +30,28 @@ function isApplicablePlan(plan: unknown): plan is Partial<PersistedPlan> {
   return !!plan && typeof plan === "object" && Array.isArray((plan as { years?: unknown }).years);
 }
 
+// While the assistant's plan change saves, planner edits are not saved: the assistant's plan
+// replaces them when its save lands. If nothing gets saved, the edits are saved as usual.
+let holds = 0;
+const holdListeners = new Set<(event: "start" | "saved" | "unsaved") => void>();
+
+/**
+ * Runs `save` with plan sync held. `save` resolves true once it has saved a plan and put it in
+ * the planner; edits made meanwhile are then dropped. Otherwise they are saved on release.
+ */
+export async function holdPlanSync(save: () => Promise<boolean>): Promise<boolean> {
+  holds++;
+  for (const listener of holdListeners) listener("start");
+  let saved = false;
+  try {
+    saved = await save();
+    return saved;
+  } finally {
+    holds--;
+    if (holds === 0) for (const listener of holdListeners) listener(saved ? "saved" : "unsaved");
+  }
+}
+
 export function usePlanSync(): void {
   const api = useApi();
   const { user, isGuest } = useAppAuth();
@@ -41,6 +63,8 @@ export function usePlanSync(): void {
     let unsubscribe: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let pending: PersistedPlan | null = null;
+    // Set when a change wasn't saved because sync was held.
+    let heldChange = false;
 
     const flush = () => {
       if (timer) {
@@ -79,14 +103,41 @@ export function usePlanSync(): void {
         }
       }
       if (cancelled || usePlanner.getState().ownerId !== userId) return;
-      unsubscribe = usePlanner.subscribe((state, prev) => {
+      const schedule = (plan: PersistedPlan) => {
+        pending = plan;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(flush, SAVE_DEBOUNCE_MS);
+      };
+      const drop = () => {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        if (pending) heldChange = true;
+        pending = null;
+      };
+      const onHold = (event: "start" | "saved" | "unsaved") => {
+        if (event === "start") drop();
+        else {
+          if (event === "unsaved" && heldChange && usePlanner.getState().ownerId === userId) {
+            schedule(persistedSlice(usePlanner.getState()));
+          }
+          heldChange = false;
+        }
+      };
+      holdListeners.add(onHold);
+      const unsubscribeStore = usePlanner.subscribe((state, prev) => {
         if (state.ownerId !== userId || prev.ownerId !== userId) return;
         const next = persistedSlice(state);
         if (samePersistedSlice(next, persistedSlice(prev))) return;
-        pending = next;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(flush, SAVE_DEBOUNCE_MS);
+        if (holds > 0) {
+          heldChange = true;
+          return;
+        }
+        schedule(next);
       });
+      unsubscribe = () => {
+        holdListeners.delete(onHold);
+        unsubscribeStore();
+      };
     })();
 
     return () => {

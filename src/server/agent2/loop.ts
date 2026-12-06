@@ -132,6 +132,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   ]).finally(() => clearTimeout(timer));
 }
 
+export const WAITING_FOR_ALLOW_MESSAGE =
+  "Press Allow to apply these changes to your plan, or Don't allow to skip them.";
+
+function isWaitingForAllow(result: unknown): boolean {
+  return !!result && typeof result === "object" && (result as { status?: unknown }).status === "waiting_for_allow";
+}
+
 export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGenerator<StreamEvent> {
   const { search, signal } = deps;
   const citations = new CitationMap();
@@ -233,6 +240,16 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     if (citations.cited.length > cited) {
       cited = citations.cited.length;
       yield { type: "citations", citations: [...citations.cited] };
+    }
+
+    // A proposed plan change pauses the turn: the student's next message says whether they
+    // pressed Allow, and the assistant carries on from there.
+    if (outcomes.some((o) => !o.error && isWaitingForAllow(o.result))) {
+      const message = citations.rewrite(text).trim() || WAITING_FOR_ALLOW_MESSAGE;
+      yield { type: "text", delta: message };
+      if (citations.cited.length > cited) yield { type: "citations", citations: [...citations.cited] };
+      yield { type: "done", message, tool_calls: toolCalls, citations: [...citations.cited] };
+      return;
     }
   }
   yield { type: "error", message: "This question needed too many lookups. Please ask a narrower question." };
