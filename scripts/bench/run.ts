@@ -62,6 +62,8 @@ interface Result {
   citationsValid: boolean;
   cited: boolean;
   toolCalls: number;
+  /** Model steps that asked for at least one tool; calls asked for together count as one turn. */
+  toolTurns: number;
   steps: number;
   inputTokens: number;
   outputTokens: number;
@@ -137,7 +139,7 @@ function dataCommit(): string | null {
 
 async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Promise<Result> {
   const messages: ChatMessage[] = [];
-  const totals = { toolCalls: 0, steps: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  const totals = { toolCalls: 0, toolTurns: 0, steps: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
   let firstTextMs: number | null = null;
   let answer = "";
   let citations = 0;
@@ -152,12 +154,20 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
     const activity: ActivityBlock[] = [];
     const turnStart = Date.now();
     answer = "";
+    let turnCounted = false;
     try {
       for await (const event of stream(harness, messages, q)) {
         if (event.type === "text" && firstTextMs === null && last) firstTextMs = Date.now() - turnStart;
-        if (event.type === "turn_start") totals.steps++;
+        if (event.type === "turn_start") {
+          totals.steps++;
+          turnCounted = false;
+        }
         if (event.type === "tool_start") {
-          if (harness === "v1" || V2_TOOLS.has(event.name)) totals.toolCalls++;
+          if (harness === "v1" || V2_TOOLS.has(event.name)) {
+            totals.toolCalls++;
+            if (!turnCounted) totals.toolTurns++;
+            turnCounted = true;
+          }
           activity.push({ type: "tool_call", content: event.name, input: event.input });
         }
         if (event.type === "tool_end") {
@@ -227,7 +237,9 @@ async function pool<T>(jobs: (() => Promise<T>)[], size: number): Promise<T[]> {
         const i = next++;
         out[i] = await jobs[i]();
         const r = out[i] as Result;
-        console.log(`${r.correct ? "PASS" : "FAIL"} ${r.harness} ${r.id}#${r.run} ${r.toolCalls} calls ${r.totalMs}ms`);
+        console.log(
+          `${r.correct ? "PASS" : "FAIL"} ${r.harness} ${r.id}#${r.run} ${r.toolTurns} turns ${r.toolCalls} calls ${r.totalMs}ms`,
+        );
       }
     }),
   );
@@ -256,7 +268,15 @@ function summary(results: Result[]) {
       cards: pct(withCard.filter((x) => x.cardOk).length, withCard.length),
       "cites when answering": pct(withFacts.filter((x) => x.cited).length, withFacts.length),
       "valid citations": pct(r.filter((x) => x.citationsValid).length, r.length),
+      "tool turns": avg(r.map((x) => x.toolTurns)).toFixed(1),
       "tool calls": avg(r.map((x) => x.toolCalls)).toFixed(1),
+      "calls per turn": (
+        r.reduce((a, x) => a + x.toolCalls, 0) /
+        Math.max(
+          1,
+          r.reduce((a, x) => a + x.toolTurns, 0),
+        )
+      ).toFixed(1),
       "input tok": Math.round(avg(r.map((x) => x.inputTokens))),
       "output tok": Math.round(avg(r.map((x) => x.outputTokens))),
       "first text s": (median(r.flatMap((x) => (x.firstTextMs === null ? [] : [x.firstTextMs]))) / 1000).toFixed(1),

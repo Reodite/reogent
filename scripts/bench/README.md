@@ -79,7 +79,7 @@ v1 sends far more context per call than v2, because its prompt and tool list are
 
 ## Reading the results
 
-Each finished question prints `PASS` or `FAIL`, then a summary table with one row per harness:
+Each finished question prints `PASS` or `FAIL` with its tool turns, tool calls and time, then a summary table with one row per harness:
 
 | Column                    | Meaning                                                                                                                           |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -88,7 +88,9 @@ Each finished question prints `PASS` or `FAIL`, then a summary table with one ro
 | `cards`                   | For questions that expect a card (map, route, schedule), how often the right one was shown                                        |
 | `cites when answering`    | How often an answer had at least one citation                                                                                     |
 | `valid citations`         | How often every `[N]` in the answer pointed to a real source                                                                      |
+| `tool turns`              | Average model steps that made lookups per question. Lookups asked for at the same time count as one turn                          |
 | `tool calls`              | Average lookups per question                                                                                                      |
+| `calls per turn`          | Lookups per tool turn. Above 1 means the model runs lookups in parallel                                                           |
 | `input tok`, `output tok` | Average tokens per question                                                                                                       |
 | `first text s`            | Median seconds until the first word of the answer                                                                                 |
 | `total s`                 | Median seconds per question                                                                                                       |
