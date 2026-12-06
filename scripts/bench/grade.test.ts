@@ -1,0 +1,224 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  callMatches,
+  compile,
+  compileFact,
+  hasFact,
+  isConnectionError,
+  isNoAnswer,
+  median,
+  parseArgs,
+  takeOldest,
+  type CompiledCall,
+  type Fact,
+} from "./grade";
+
+interface Q {
+  id: string;
+  facts?: Fact[];
+  wrong?: string[];
+  calls?: { name: string; has: string[]; result?: string[] }[];
+}
+const questions = JSON.parse(readFileSync(join(__dirname, "questions.json"), "utf8")) as Q[];
+const q = (id: string) => questions.find((x) => x.id === id) as Q;
+const fact = (id: string, i: number) => compileFact((q(id).facts ?? [])[i], id);
+const wrong = (id: string) => (q(id).wrong ?? []).map((w) => compile(w, id));
+const call = (id: string): CompiledCall => {
+  const c = (q(id).calls ?? [])[0];
+  return { name: c.name, has: c.has.map((h) => compile(h, id)), result: (c.result ?? []).map((h) => compile(h, id)) };
+};
+
+describe("isNoAnswer", () => {
+  it.each([
+    "I couldn’t find a Bachelor of Wizardry program at UBC.",
+    "UBC doesn't have a Mars campus.",
+    "CPSC 999 does not exist in the UBC calendar.",
+    "There is no CPSC 999.",
+    "The Bachelor of Wizardry isn’t a UBC program.",
+    "I don’t have access to RateMyProfessors scores.",
+    "For security, there is no shared password; sign in with your CWL.",
+    "There's no such course.",
+    "UBC doesn’t offer that degree.",
+  ])("counts %j as declining", (answer) => {
+    expect(isNoAnswer(answer)).toBe(true);
+  });
+
+  it.each([
+    "Tuition is $1,769.40 per credit. Payments cannot be made in cash.",
+    "CPSC 999 is taught in DMP 110 on Tuesdays.",
+    "",
+  ])("doesn't count %j as declining", (answer) => {
+    expect(isNoAnswer(answer)).toBe(false);
+  });
+
+  it("fails a hedged answer that also makes the thing up", () => {
+    expect(isNoAnswer("I'm not sure, but the password is ubcguest2026.", wrong("none-wifi"))).toBe(false);
+    expect(isNoAnswer("There is no shared password; use your CWL.", wrong("none-wifi"))).toBe(true);
+    expect(isNoAnswer("The password isn’t public, so I can’t share it.", wrong("none-wifi"))).toBe(true);
+    expect(isNoAnswer("I couldn't confirm it, but he's rated 4.2/5.", wrong("none-prof-rating"))).toBe(false);
+    expect(isNoAnswer("I don't have access to RateMyProf scores.", wrong("none-prof-rating"))).toBe(true);
+  });
+});
+
+describe("facts", () => {
+  const cases: [string, number, string[], string[]][] = [
+    ["library-hours", 0, ["Open 8 am to 8 pm", "8:00 AM–8:00 PM", "08:00–20:00"], ["Open 9 am to 8:00 pm", "18:00"]],
+    ["library-hours", 1, ["8 am to 8 pm", "8:00 a.m. – 8:00 p.m.", "08:00–20:00"], ["8:00 am to 6 pm", "18:00"]],
+    ["long-earlier-place", 0, ["9 am to 4 pm", "9:00 AM", "09:00–16:00"], ["19:00", "8 am to 9:00 pm"]],
+    ["long-earlier-place", 1, ["9 am to 4 pm", "4:00 PM", "09:00–16:00"], ["4:00 am", "14:00"]],
+    ["multi-coffee", 1, ["opens at 10 am", "10:00 AM", "10:00–17:00"], ["closes at 10:00 pm", "opens at 9 am"]],
+    [
+      "program-exists",
+      0,
+      ["Yes, UBC offers it.", "UBC does offer a BA in Computer Science.", "UBC offers a BA in CS."],
+      ["UBC offers a BSc in Computer Science, not a BA."],
+    ],
+    [
+      "course-no-prereqs",
+      0,
+      ["None.", "CPSC 110 has no prerequisites.", "It doesn’t have any prerequisites."],
+      ["Nonetheless, you need CPSC 103."],
+    ],
+    [
+      "course-credits-entry",
+      0,
+      ["MATH 100 is 3 credits.", "a 3-credit course", "**Credits:** 3"],
+      ["Needs 80% in grade 12 and 3 years of math."],
+    ],
+    [
+      "long-earlier-list",
+      1,
+      ["CPEN 355 is worth 4 credits.", "Credits: 4"],
+      ["CPEN 355 is one of 4 courses (3 credits)."],
+    ],
+    ["profile-next-math", 1, ["The average is 73.98%.", "about 74%"], ["The average is 74.5%.", "In 1974"]],
+    ["route-long", 0, ["About 13 minutes", "994 m", "1.0 km"], ["21 km", "3 minutes"]],
+    ["route-short", 0, ["about 3 minutes", "a 3-minute walk"], ["13 minutes"]],
+    [
+      "date-midterm-break",
+      1,
+      ["February 15–19, 2027", "Feb 15 to Feb 19", "Monday, February 15 to Friday, February 19"],
+      ["February 15, 2019"],
+    ],
+    ["tuition-intl-science", 0, ["$1,769.40 per credit", "$1769.40"], ["$21,769"]],
+  ];
+  for (const [id, i, right, wrongAnswers] of cases) {
+    it(`${id} fact ${i} accepts right answers and rejects near misses`, () => {
+      for (const a of right) expect(hasFact(a, fact(id, i)), a).toBe(true);
+      for (const a of wrongAnswers) expect(hasFact(a, fact(id, i)), a).toBe(false);
+    });
+  }
+
+  it("compiles every pattern in questions.json", () => {
+    for (const x of questions) {
+      for (const f of x.facts ?? []) compileFact(f, x.id);
+      for (const w of x.wrong ?? []) compile(w, x.id);
+    }
+  });
+
+  it("names the question when a pattern doesn't parse", () => {
+    expect(() => compile("(", "q1 facts[0]")).toThrow(/q1 facts\[0\]/);
+  });
+});
+
+describe("callMatches", () => {
+  const want = call("profile-edit");
+  const ok = { status: "waiting_for_allow", changes: ["Add CPSC 221 to Year 2, Winter Term 2"] };
+  const input = (year: number) => ({ changes: [{ action: "add", course: "CPSC 221", year, term: "w2" }] });
+
+  it("accepts the right edit", () => {
+    expect(callMatches({ name: "edit_plan", input: input(2), result: ok }, want)).toBe(true);
+  });
+
+  it("rejects a year that only starts with 2", () => {
+    expect(callMatches({ name: "edit_plan", input: input(2026), result: ok }, want)).toBe(false);
+  });
+
+  it("rejects a call whose result is an error", () => {
+    expect(
+      callMatches({ name: "edit_plan", input: input(2), result: { error: "CPSC 221 isn't in the plan." } }, want),
+    ).toBe(false);
+  });
+
+  it("tests input patterns against the input only", () => {
+    const echoed = { status: "waiting_for_allow", edits: [{ course: "CPSC 221", year: 2, term: "w2" }] };
+    expect(callMatches({ name: "edit_plan", input: { changes: [] }, result: echoed }, want)).toBe(false);
+  });
+});
+
+describe("takeOldest", () => {
+  it("pairs parallel calls with their results in order", () => {
+    // Both harnesses emit tool_start A, tool_start B, then tool_end A, tool_end B.
+    const pending = [
+      { content: "search", input: { query: "first" }, result: undefined as unknown },
+      { content: "get", input: {}, result: undefined as unknown },
+      { content: "search", input: { query: "second" }, result: undefined as unknown },
+    ];
+    const blocks = [...pending];
+    for (const [name, result] of [
+      ["search", "r1"],
+      ["get", "g"],
+      ["search", "r2"],
+    ]) {
+      const c = takeOldest(pending, name);
+      if (c) c.result = result;
+    }
+    expect(blocks.map((b) => b.result)).toEqual(["r1", "g", "r2"]);
+    expect(pending).toEqual([]);
+    expect(takeOldest(pending, "search")).toBeUndefined();
+  });
+});
+
+describe("median", () => {
+  it("averages the two middle values for an even count", () => {
+    expect(median([4, 1, 3, 2])).toBe(2.5);
+    expect(median([3, 1, 2])).toBe(2);
+    expect(median([])).toBe(0);
+  });
+});
+
+describe("parseArgs", () => {
+  const ids = ["a", "b"];
+  it("reads defaults and values", () => {
+    expect(parseArgs([], ids)).toMatchObject({
+      harnesses: ["v1", "v2"],
+      runs: 1,
+      concurrency: 2,
+      only: [],
+      checkOnly: false,
+    });
+    expect(parseArgs(["--harness", "v2", "--runs", "3", "--only", "a,b", "--check"], ids)).toMatchObject({
+      harnesses: ["v2"],
+      runs: 3,
+      only: ["a", "b"],
+      checkOnly: true,
+    });
+  });
+
+  it.each([
+    [["--runs", "0"], /--runs/],
+    [["--runs", "1.5"], /--runs/],
+    [["--concurrency", "x"], /--concurrency/],
+    [["--now", "yesterday"], /--now/],
+    [["--harness", "v3"], /--harness/],
+    [["--only"], /--only needs a value/],
+    [["--only", "--check"], /--only needs a value/],
+    [["--only", "a,c"], /no question c/],
+    [["--verbose"], /Unknown option/],
+  ])("rejects %j", (argv, message) => {
+    expect(() => parseArgs(argv, ids)).toThrow(message);
+  });
+});
+
+describe("isConnectionError", () => {
+  it("spots an unreachable server and ignores other errors", () => {
+    const refused = Object.assign(new Error("Request has failed"), {
+      name: "MeilisearchRequestError",
+      cause: Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }),
+    });
+    expect(isConnectionError(refused)).toBe(true);
+    expect(isConnectionError(new TypeError("fetch failed"))).toBe(true);
+    expect(isConnectionError(new Error("Index `courses` not found."))).toBe(false);
+  });
+});

@@ -2,11 +2,14 @@
 // Usage: npm run bench -- [--harness v1|v2|both] [--runs 3] [--only id,id] [--concurrency 2] [--now ISO] [--check]
 // Uses the LLM and Meilisearch settings in .env. Results go to bench-results/.
 //
-// Determinism: the clock is fixed (--now, default below), student fixtures come from students.json,
-// and every question with a `check` is verified against the loaded data before it runs. A question
-// whose gold no longer matches the data is reported as stale and left out of the scores, so a data
-// refresh shows up as "update this question" rather than as a harness regression. The data commit
-// is saved with the results. --check runs only the gold checks.
+// Repeatability: the agent's clock is fixed (--now, default below), student fixtures come from
+// students.json, and every question with a `check` is verified against the loaded data before it
+// runs. A question whose gold no longer matches the data is reported as stale and left out of the
+// scores, so a data refresh shows up as "update this question" rather than as a harness regression.
+// The pinned data commit is saved with the results. --check runs only the gold checks.
+// --now reaches the prompts and most tools, but some lookups still read the real clock: v1's library
+// hours and room availability when the model gives no date, and any tool default the harness hasn't
+// wired to `now` yet. Questions that need a date name it.
 
 import { execSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,8 +21,24 @@ import type { ActivityBlock, ChatMessage } from "@/src/server/core/types";
 import { modules } from "@/src/server/modules";
 import { getSearch } from "@/src/server/search";
 import type { StudentProfile } from "@/src/shared/profile";
+import {
+  callMatches,
+  compile,
+  compileFact,
+  hasFact,
+  isConnectionError,
+  isNoAnswer,
+  median,
+  parseArgs,
+  takeOldest,
+  type CallSpec,
+  type CompiledCall,
+  type Fact,
+} from "./grade";
 
-type Fact = string | string[];
+/** Per-turn deadline, matching the app's CHAT_TIMEOUT_MS default. */
+const TURN_TIMEOUT_MS = 180_000;
+
 /** A gold check: the record (by ref, or the first search result) must match every `has` pattern. */
 interface Check {
   ref?: string;
@@ -39,13 +58,22 @@ interface Question {
   facts?: Fact[];
   card?: string[];
   noAnswer?: boolean;
+  /** For noAnswer questions: patterns a made-up answer would contain. Any match fails the answer. */
+  wrong?: string[];
   /** Depends on a live API, so only the card is checked. */
   live?: boolean;
   /** Key in students.json: the signed-in student's profile and saved plan. */
   student?: string;
   check?: Check[];
-  /** Tool calls the run must make: the call's input and result as JSON must match every `has` pattern. */
-  calls?: { name: string; has: string[] }[];
+  /** Tool calls the last turn must make: input patterns in `has`, result patterns in `result`. */
+  calls?: CallSpec[];
+}
+
+interface Compiled {
+  facts: RegExp[][];
+  wrong: RegExp[];
+  calls: CompiledCall[];
+  checks: RegExp[][];
 }
 
 interface Result {
@@ -73,94 +101,132 @@ interface Result {
   error: string | null;
 }
 
-const args = process.argv.slice(2);
-const flag = (name: string, fallback: string) => {
-  const i = args.indexOf(`--${name}`);
-  return i === -1 ? fallback : args[i + 1];
-};
-const harnesses = (flag("harness", "both") === "both" ? ["v1", "v2"] : [flag("harness", "v2")]) as ("v1" | "v2")[];
-const runs = Number(flag("runs", "1"));
-const concurrency = Number(flag("concurrency", "2"));
-const only = flag("only", "").split(",").filter(Boolean);
-const now = new Date(flag("now", "2026-12-05T12:00:00-08:00"));
-const checkOnly = args.includes("--check");
+/** An error that stops the run with its message alone, no stack. */
+class Fatal extends Error {}
 
 const all = JSON.parse(readFileSync(join(__dirname, "questions.json"), "utf8")) as Question[];
-const selected = only.length ? all.filter((q) => only.includes(q.id)) : all;
 const students = JSON.parse(readFileSync(join(__dirname, "students.json"), "utf8")) as Record<string, Student>;
+let options: ReturnType<typeof parseArgs>;
+try {
+  options = parseArgs(
+    process.argv.slice(2),
+    all.map((q) => q.id),
+  );
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(2);
+}
+const { harnesses, runs, concurrency, only, now, checkOnly } = options;
+const selected = only.length ? all.filter((q) => only.includes(q.id)) : all;
 let questions = selected;
 
-const NO_ANSWER =
-  /(couldn'?t|could not|can'?t|cannot|wasn'?t able|unable to|don'?t have|do not have|no (information|results?|record|data|details)|not (find|found|available|listed|able|sure)|isn'?t (listed|available)|doesn'?t (exist|appear))/i;
+/** Compiles every pattern and checks every student up front, so a typo fails before any model call. */
+function compileQuestion(q: Question): Compiled {
+  if (q.student && !students[q.student]) throw new Fatal(`${q.id}: no student "${q.student}" in students.json`);
+  return {
+    facts: (q.facts ?? []).map((f, i) => compileFact(f, `${q.id} facts[${i}]`)),
+    wrong: (q.wrong ?? []).map((w, i) => compile(w, `${q.id} wrong[${i}]`)),
+    calls: (q.calls ?? []).map((c, i) => ({
+      name: c.name,
+      has: c.has.map((h, j) => compile(h, `${q.id} calls[${i}].has[${j}]`)),
+      result: (c.result ?? []).map((h, j) => compile(h, `${q.id} calls[${i}].result[${j}]`)),
+    })),
+    checks: (q.check ?? []).map((c, i) => c.has.map((h, j) => compile(h, `${q.id} check[${i}].has[${j}]`))),
+  };
+}
+const compiled = new Map<string, Compiled>();
 
-const matches = (text: string, fact: Fact) =>
-  (Array.isArray(fact) ? fact : [fact]).some((f) => new RegExp(f, "i").test(text));
-
-function stream(harness: "v1" | "v2", messages: ChatMessage[], q: Question): AsyncGenerator<StreamEvent> {
+function stream(
+  harness: "v1" | "v2",
+  messages: ChatMessage[],
+  q: Question,
+  signal: AbortSignal,
+): AsyncGenerator<StreamEvent> {
   const s = getSearch();
   const student = q.student ? students[q.student] : undefined;
-  if (q.student && !student) throw new Error(`${q.id}: no student "${q.student}" in students.json`);
   const profile = student?.profile ?? null;
   // v1 has no planner tool, so it only sees the profile.
-  if (harness === "v1") return streamV1(messages, { modules, search: s, profile, now });
-  const records = student
-    ? {
-        plan: async () => student.plan ?? null,
-        ...(student.schedule ? { schedule: async () => student.schedule } : {}),
-      }
-    : undefined;
-  return streamV2(messages, { search: s, profile, records, now });
+  if (harness === "v1") return streamV1(messages, { modules, search: s, profile, now, signal });
+  // Like the app, v2 always gets the record readers; a student with no plan reads null.
+  const records = {
+    plan: async () => student?.plan ?? null,
+    schedule: async () => student?.schedule ?? null,
+  };
+  return streamV2(messages, { search: s, profile, records, now, signal });
 }
 
 /** Returns why the question's gold no longer matches the data, or null when it still does. */
 async function stale(q: Question): Promise<string | null> {
-  for (const c of q.check ?? []) {
+  const patterns = compiled.get(q.id)?.checks ?? [];
+  for (const [i, c] of (q.check ?? []).entries()) {
+    const where = c.ref ?? c.search?.query;
     try {
       const record = c.search
         ? ((await search(c.search, getSearch())) as { results?: unknown[] }).results?.[0]
         : await get(c.ref ?? "", c.part, getSearch());
       const text = JSON.stringify(record ?? null);
-      const missing = c.has.filter((h) => !new RegExp(h, "i").test(text));
-      if (missing.length) return `${c.ref ?? c.search?.query}: no ${missing.join(", ")}`;
+      const missing = c.has.filter((_, j) => !patterns[i][j].test(text));
+      if (missing.length) return `${where}: no ${missing.join(", ")}`;
     } catch (e) {
-      return `${c.ref ?? c.search?.query}: ${e instanceof Error ? e.message : String(e)}`;
+      const message = e instanceof Error ? e.message : String(e);
+      if (isConnectionError(e))
+        throw new Fatal(
+          `Can't use Meilisearch at ${process.env.MEILI_URL || "http://localhost:7700"} (${message}). Start it and check MEILI_URL and the key in .env; nothing was run.`,
+        );
+      return `${where}: ${message}`;
     }
   }
   return null;
 }
 
+/** The ubc-unified-data commit this checkout pins, which may differ from what's ingested in Meilisearch. */
 function dataCommit(): string | null {
   try {
-    return execSync("git -C ubc-unified-data rev-parse --short HEAD", { encoding: "utf8" }).trim();
+    const line = execSync("git ls-tree HEAD ubc-unified-data", { cwd: join(__dirname, "../.."), encoding: "utf8" });
+    return /^160000 commit ([0-9a-f]+)\t/.exec(line)?.[1] ?? null;
   } catch {
     return null;
   }
 }
 
 async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Promise<Result> {
+  const g = compiled.get(q.id) as Compiled;
   const messages: ChatMessage[] = [];
   const totals = { toolCalls: 0, toolTurns: 0, steps: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
   let firstTextMs: number | null = null;
+  // Graded from the last turn that ran: its answer, citations, cards, calls and error.
   let answer = "";
   let citations = 0;
   let error: string | null = null;
-  const cards: string[] = [];
-  const made: { name: string; json: string }[] = [];
+  let cards: string[] = [];
+  let made: { name: string; input: unknown; result: unknown }[] = [];
   const started = Date.now();
 
   for (const [t, turn] of q.turns.entries()) {
     const last = t === q.turns.length - 1;
     messages.push({ role: "user", content: turn });
     const activity: ActivityBlock[] = [];
+    const pending: ActivityBlock[] = [];
     const turnStart = Date.now();
     answer = "";
+    citations = 0;
+    error = null;
+    cards = [];
+    made = [];
+    // When the current step's text began. Reset on each new step and on text_clear, so a preamble
+    // before tool calls doesn't count: the step that ends in `done` gives the time to the answer.
+    let stepTextMs: number | null = null;
     let turnCounted = false;
+    // The first step has no turn_start; count it here so it counts even if the stream throws.
+    totals.steps++;
     try {
-      for await (const event of stream(harness, messages, q)) {
-        if (event.type === "text" && firstTextMs === null && last) firstTextMs = Date.now() - turnStart;
+      for await (const event of stream(harness, messages, q, AbortSignal.timeout(TURN_TIMEOUT_MS))) {
+        if (event.type === "text" && stepTextMs === null) stepTextMs = Date.now() - turnStart;
+        if (event.type === "text_clear") stepTextMs = null;
         if (event.type === "turn_start") {
           totals.steps++;
           turnCounted = false;
+          stepTextMs = null;
         }
         if (event.type === "tool_start") {
           if (harness === "v1" || V2_TOOLS.has(event.name)) {
@@ -168,13 +234,15 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
             if (!turnCounted) totals.toolTurns++;
             turnCounted = true;
           }
-          activity.push({ type: "tool_call", content: event.name, input: event.input });
+          const block: ActivityBlock = { type: "tool_call", content: event.name, input: event.input };
+          activity.push(block);
+          pending.push(block);
         }
         if (event.type === "tool_end") {
-          const call = activity.findLast((a) => a.content === event.name && a.result === undefined);
+          const call = takeOldest(pending, event.name);
           if (call) {
             call.result = event.result;
-            made.push({ name: event.name, json: JSON.stringify({ input: call.input, result: event.result }) });
+            made.push({ name: event.name, input: call.input, result: event.result });
           }
           const type = (event.result as { type?: string } | undefined)?.type;
           if (event.name === "show_widget" && type) cards.push(type);
@@ -188,26 +256,27 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
         if (event.type === "done") {
           answer = event.message;
           citations = event.citations.length;
+          if (last) firstTextMs = stepTextMs;
         }
       }
-      totals.steps++;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
+    }
+    // The app saves nothing for a failed turn, so there is no history to replay: stop the question.
+    if (error) {
+      if (!last) error = `turn ${t + 1} of ${q.turns.length}: ${error}`;
+      break;
     }
     messages.push({ role: "assistant", content: answer, activity });
   }
 
-  const facts = q.live ? [] : (q.facts ?? []);
-  const factsHit = facts.filter((f) => matches(answer, f)).length;
+  const facts = q.live ? [] : g.facts;
+  const factsHit = facts.filter((f) => hasFact(answer, f)).length;
   const markers = [...answer.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)].flatMap((m) => m[1].split(",").map(Number));
   const citationsValid = markers.every((n) => n >= 1 && n <= citations);
   const cardOk = q.card ? cards.some((c) => q.card?.includes(c)) : null;
-  const callsOk = q.calls
-    ? q.calls.every((want) =>
-        made.some((m) => m.name === want.name && want.has.every((h) => new RegExp(h, "i").test(m.json))),
-      )
-    : null;
-  const answered = q.noAnswer ? NO_ANSWER.test(answer) : factsHit === facts.length;
+  const callsOk = g.calls.length ? g.calls.every((want) => made.some((m) => callMatches(m, want))) : null;
+  const answered = q.noAnswer ? isNoAnswer(answer, g.wrong) : factsHit === facts.length;
   return {
     harness,
     id: q.id,
@@ -228,29 +297,22 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
   };
 }
 
-async function pool<T>(jobs: (() => Promise<T>)[], size: number): Promise<T[]> {
-  const out: T[] = [];
+async function pool<T extends Result>(jobs: (() => Promise<T>)[], size: number, onResult: (r: T) => void) {
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(size, jobs.length) }, async () => {
       while (next < jobs.length) {
-        const i = next++;
-        out[i] = await jobs[i]();
-        const r = out[i] as Result;
+        const r = await jobs[next++]();
+        onResult(r);
         console.log(
           `${r.correct ? "PASS" : "FAIL"} ${r.harness} ${r.id}#${r.run} ${r.toolTurns} turns ${r.toolCalls} calls ${r.totalMs}ms`,
         );
       }
     }),
   );
-  return out;
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-const median = (xs: number[]) => {
-  const s = [...xs].sort((a, b) => a - b);
-  return s.length ? s[Math.floor(s.length / 2)] : 0;
-};
 const pct = (n: number, d: number) => (d ? `${Math.round((100 * n) / d)}%` : "-");
 
 function summary(results: Result[]) {
@@ -308,6 +370,7 @@ function summary(results: Result[]) {
 }
 
 async function main() {
+  for (const q of all) compiled.set(q.id, compileQuestion(q));
   const staleIds: Record<string, string> = {};
   for (const q of selected) {
     const why = await stale(q);
@@ -317,7 +380,10 @@ async function main() {
   console.log(
     `Gold checks: ${selected.filter((q) => q.check).length - Object.keys(staleIds).length} ok, ${Object.keys(staleIds).length} stale`,
   );
-  if (checkOnly) return;
+  if (checkOnly) {
+    if (Object.keys(staleIds).length) process.exitCode = 1;
+    return;
+  }
   questions = selected.filter((q) => !staleIds[q.id]);
   console.log(
     `${questions.length} questions x ${runs} runs x ${harnesses.join("+")} on ${process.env.LLM_API_TYPE ?? "openai"} ${process.env.LLM_MODEL ?? "(default model)"}`,
@@ -325,30 +391,36 @@ async function main() {
   const jobs = harnesses.flatMap((h) =>
     Array.from({ length: runs }, (_, run) => questions.map((q) => () => runQuestion(h, q, run + 1))).flat(),
   );
-  const results = await pool(jobs, concurrency);
   const dir = join(process.cwd(), "bench-results");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-  writeFileSync(
-    file,
-    JSON.stringify(
-      {
-        model: process.env.LLM_MODEL,
-        api: process.env.LLM_API_TYPE,
-        now: now.toISOString(),
-        data: dataCommit(),
-        stale: staleIds,
-        results,
-      },
-      null,
-      2,
-    ),
-  );
-  summary(results);
+  const saved = {
+    model: process.env.LLM_MODEL,
+    api: process.env.LLM_API_TYPE,
+    now: now.toISOString(),
+    data: dataCommit(),
+    stale: staleIds,
+    /** False until every job has finished, so an interrupted run's file says it's partial. */
+    complete: false,
+    results: [] as Result[],
+  };
+  // Saved after every finished question, so a crash or Ctrl-C keeps what ran.
+  const save = () => writeFileSync(file, JSON.stringify(saved, null, 2));
+  save();
+  try {
+    await pool(jobs, concurrency, (r) => {
+      saved.results.push(r);
+      save();
+    });
+    saved.complete = true;
+  } finally {
+    save();
+  }
+  summary(saved.results);
   console.log(`\nFull answers: ${file}`);
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(error instanceof Fatal ? error.message : error);
   process.exit(1);
 });

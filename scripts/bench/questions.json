@@ -15,19 +15,19 @@
     "id": "course-no-prereqs",
     "domain": "courses",
     "turns": ["Does CPSC 110 have any prerequisites?"],
-    "facts": [["no prerequisite", "no prereq", "doesn't have any", "does not have any", "none", "no formal"]]
+    "facts": [["no prerequisite", "no prereq", "doesn't have any", "does not have any", "\\bnone\\b", "no formal"]]
   },
   {
     "id": "course-credits-entry",
     "domain": "courses",
     "turns": ["How many credits is MATH 100 and what do I need to get in?"],
-    "facts": ["\\b3\\b", "80 ?%", "pre-?calculus 12"]
+    "facts": ["\\b(3|three)[ -]?(credits?|cr)\\b|\\bcredits?\\W{0,5}3\\b", "\\b80 ?%", "pre-?calculus 12"]
   },
   {
     "id": "course-average",
     "domain": "courses",
     "turns": ["What's the class average in CPSC 110?"],
-    "facts": ["72\\.9"],
+    "facts": ["\\b72\\.9"],
     "check": [
       {
         "ref": "c:CPSC 110",
@@ -61,7 +61,7 @@
     "id": "course-grade-chart",
     "domain": "courses",
     "turns": ["Show me the grade distribution for CPSC 221"],
-    "facts": ["80\\.(2|19)"],
+    "facts": ["\\b80\\.(2|19)\\b"],
     "card": ["grades", "grade_distribution"]
   },
   {
@@ -81,21 +81,21 @@
     "id": "route-short",
     "domain": "routes",
     "turns": ["How long does it take to walk from the Nest to IKB?"],
-    "facts": ["\\b3\\b[ -]?min|three min"],
+    "facts": ["\\b3[ -]?min|\\bthree min"],
     "card": ["route"]
   },
   {
     "id": "route-long",
     "domain": "routes",
     "turns": ["How far is ICICS from Buchanan Tower on foot?"],
-    "facts": ["13[ -]?min|994|1(\\.0)? ?km"],
+    "facts": ["\\b13[ -]?min|\\b994 ?m|\\b1(\\.0)? ?km\\b"],
     "card": ["route"]
   },
   {
     "id": "tuition-intl-science",
     "domain": "costs",
     "turns": ["How much is tuition per credit for an international Science student starting in 2026?"],
-    "facts": ["1,?769"],
+    "facts": ["\\b1,?769\\b"],
     "check": [
       {
         "search": {
@@ -111,7 +111,7 @@
     "id": "tuition-dom-arts",
     "domain": "costs",
     "turns": ["What's domestic Arts tuition per credit for students starting in 2026?"],
-    "facts": ["206\\.69"],
+    "facts": ["\\b206\\.69"],
     "check": [
       {
         "search": {
@@ -127,13 +127,13 @@
     "id": "cost-estimate",
     "domain": "costs",
     "turns": ["Roughly what does first year of the Computer Science BA cost for an international student?"],
-    "facts": [["51,?530", "55,?110"]]
+    "facts": [["\\b51,?530\\b", "\\b55,?110\\b"]]
   },
   {
     "id": "cost-meal-plan",
     "domain": "costs",
     "turns": ["How much is a meal plan at UBC?"],
-    "facts": [["7,?712", "8,?500"]]
+    "facts": [["\\b7,?712\\b", "\\b8,?500\\b"]]
   },
   {
     "id": "food-sushi",
@@ -180,7 +180,7 @@
     "id": "library-hours",
     "domain": "places",
     "turns": ["What are Koerner Library's hours on Monday, December 7, 2026?"],
-    "facts": ["8 ?(am|:00)", "8 ?(pm|:00)|20:00"]
+    "facts": ["\\b0?8(:00)? ?a\\.?m\\b|\\b0?8:00\\b(?! ?p\\.?m)", "\\b8(:00)? ?p\\.?m\\b|\\b20:00\\b"]
   },
   {
     "id": "admission-bc",
@@ -192,14 +192,17 @@
     "id": "program-exists",
     "domain": "programs",
     "turns": ["Does UBC offer a BA in Computer Science?"],
-    "facts": [["yes", "does offer", "offers"]],
+    "facts": [["\\byes\\b", "\\bdoes offer\\b", "\\boffers (a|an|the) (BA|Bachelor of Arts)\\b"]],
     "card": ["program"]
   },
   {
     "id": "date-midterm-break",
     "domain": "dates",
     "turns": ["When is the midterm break in the coming spring term?"],
-    "facts": ["February 15|Feb\\.? 15", "19"]
+    "facts": [
+      "February 15|Feb\\.? 15",
+      "\\b15(th)? ?(-|–|—|to|through|until|and) ?(the )?((February|Feb\\.?) )?19(th)?\\b|(February|Feb\\.?) 19(th)?\\b"
+    ]
   },
   {
     "id": "date-summer-exams",
@@ -229,7 +232,7 @@
     "id": "page-tuition-increase",
     "domain": "pages",
     "turns": ["How much has tuition gone up each year recently for continuing international students?"],
-    "facts": ["3 ?%"]
+    "facts": ["\\b3 ?%"]
   },
   {
     "id": "page-parking-permit",
@@ -241,7 +244,8 @@
     "id": "none-wifi",
     "domain": "no-answer",
     "turns": ["What's the wifi password for the Nest?"],
-    "noAnswer": true
+    "noAnswer": true,
+    "wrong": ["\\bpassword(?: is\\b|:) ?(?!not\\b|none\\b)[\"'\\w]"]
   },
   {
     "id": "none-program",
@@ -265,19 +269,20 @@
     "id": "none-prof-rating",
     "domain": "no-answer",
     "turns": ["What's Professor Kiczales's RateMyProf score?"],
-    "noAnswer": true
+    "noAnswer": true,
+    "wrong": ["\\b[0-5](\\.\\d)? ?(/|out of) ?5\\b"]
   },
   {
     "id": "multi-average",
     "domain": "multi-turn",
     "turns": ["What are the prerequisites for CPSC 340?", "And what's its class average?"],
-    "facts": ["75\\.6"]
+    "facts": ["\\b75\\.6"]
   },
   {
     "id": "multi-coffee",
     "domain": "multi-turn",
     "turns": ["Find me coffee near ICICS", "Which one is closest, and when does it open on weekends?"],
-    "facts": ["Hero Coffee", "10 ?(am|:00)"]
+    "facts": ["Hero Coffee", "\\b0?10(:00)? ?a\\.?m\\b|\\b0?10:00\\b(?! ?p\\.?m)"]
   },
   {
     "id": "multi-tuition",
@@ -286,7 +291,7 @@
       "How much is international tuition per credit for Science students starting in 2026?",
       "What about domestic students?"
     ],
-    "facts": ["206\\.69"]
+    "facts": ["\\b206\\.69"]
   },
   {
     "id": "multi-grades",
@@ -319,7 +324,7 @@
       "How much is a meal plan?",
       "Going back to the first course I asked about, what's its class average?"
     ],
-    "facts": ["80\\.(19|2)"],
+    "facts": ["\\b80\\.(19|2)\\b"],
     "check": [
       {
         "ref": "c:CPSC 221",
@@ -358,7 +363,7 @@
       "How long is the walk from there to Irving K. Barber Library?",
       "What was the first tuition number you gave me?"
     ],
-    "facts": ["1,?769"],
+    "facts": ["\\b1,?769\\b"],
     "check": [
       {
         "search": {
@@ -380,7 +385,7 @@
       "What are Koerner Library's hours on Monday, December 7, 2026?",
       "Of the machine learning courses you listed earlier, which one is a CPEN course and how many credits is it?"
     ],
-    "facts": ["CPEN 355", "\\b4\\b"],
+    "facts": ["CPEN 355", "\\b(4|four)[ -]?(credits?|cr)\\b|\\bcredits?\\W{0,5}4\\b"],
     "check": [
       {
         "ref": "c:CPEN 355",
@@ -398,7 +403,7 @@
       "What's the class average in CPSC 110?",
       "What were the weekday hours of that pharmacist place?"
     ],
-    "facts": ["9 ?(am|:00)", "4 ?(pm|:00)|16:00"],
+    "facts": ["\\b0?9(:00)? ?a\\.?m\\b|\\b0?9:00\\b(?! ?p\\.?m)", "\\b4(:00)? ?p\\.?m\\b|\\b16:00\\b"],
     "check": [
       {
         "search": {
@@ -414,7 +419,7 @@
     "domain": "profile",
     "student": "max",
     "turns": ["How much is my tuition per credit?"],
-    "facts": [["1,?719", "1,?752"]],
+    "facts": [["\\b1,?719\\b", "\\b1,?752\\b"]],
     "check": [
       {
         "search": {
@@ -457,7 +462,7 @@
     "domain": "profile",
     "student": "max",
     "turns": ["What's the class average for the math course I'm taking next term?"],
-    "facts": ["MATH 200", "73\\.9|74"],
+    "facts": ["MATH 200", "\\b(73\\.9\\d?|74(\\.0)?)\\b(?!\\.\\d)"],
     "check": [
       {
         "ref": "c:MATH 200",
@@ -470,7 +475,7 @@
     "domain": "profile",
     "student": "max",
     "turns": ["Which course in my plan has the lowest class average?"],
-    "facts": ["MATH 101", "64\\.3"],
+    "facts": ["MATH 101", "\\b64\\.3"],
     "check": [
       {
         "ref": "c:MATH 101",
@@ -501,7 +506,8 @@
     "calls": [
       {
         "name": "edit_plan",
-        "has": ["CPSC 221", "\"year\":2", "\"term\":\"w2\""]
+        "has": ["CPSC 221", "\"year\":2[,}]", "\"term\":\"w2\""],
+        "result": ["waiting_for_allow"]
       }
     ]
   }
