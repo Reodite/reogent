@@ -106,6 +106,40 @@ describe("provider token usage", () => {
     ]);
   });
 
+  it("caches the Anthropic conversation tail with a third breakpoint when the prefix is fixed", async () => {
+    const message = { content: [], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } };
+    const adapter = createAnthropicAdapter();
+    const messages = [
+      { role: "user" as const, content: [{ text: "q" }] },
+      { role: "assistant" as const, content: [{ toolUse: { toolUseId: "a", name: "search", input: {} } }] },
+      {
+        role: "user" as const,
+        content: [
+          { toolResult: { toolUseId: "a", name: "search", content: [{ json: { ok: 1 } }] } },
+          { toolResult: { toolUseId: "b", name: "search", content: [{ json: { ok: 2 } }] } },
+        ],
+      },
+    ];
+    const toolSpecs = [{ name: "search", description: "", inputSchema: { json: { type: "object" } } }];
+    for (const cacheSystem of [false, true]) {
+      sdk.anthropicStream.mockReturnValueOnce(
+        Object.assign(chunks([{ type: "message_stop" }]), { finalMessage: async () => message }),
+      );
+      await Array.fromAsync(adapter.converseStream({ ...request, messages, toolSpecs, cacheSystem }));
+    }
+    const breakpoints = (body: unknown) => JSON.stringify(body).split('"cache_control"').length - 1;
+    expect(breakpoints(sdk.anthropicStream.mock.calls[0][0].messages)).toBe(0);
+    const cached = sdk.anthropicStream.mock.calls[1][0];
+    expect(breakpoints(cached.messages)).toBe(1);
+    expect(cached.messages.at(-1).content.at(-1)).toMatchObject({
+      tool_use_id: "b",
+      cache_control: { type: "ephemeral" },
+    });
+    expect(breakpoints(cached)).toBeLessThanOrEqual(4);
+    // The caller's conversation is left as it was.
+    expect(JSON.stringify(messages)).not.toContain("cache_control");
+  });
+
   it("uses Google's final cumulative total including thoughts and cached input", async () => {
     const response = {
       candidates: [{ content: { parts: [{ text: "Hi" }] } }],
