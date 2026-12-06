@@ -24,6 +24,27 @@ describe("ruleMatches", () => {
     expect(ruleMatches(rule, "ASIC 200", SUBJ)).toBe(true); // explicit include wins
   });
 
+  it("faculty_credit counts also_subjects on top of the faculty, and include_subjects alone", () => {
+    const science = {
+      kind: "faculty_credit" as const,
+      faculty: "Faculty of Science",
+      exclude_subjects: ["ASIC"],
+      also_subjects: ["GEOS"],
+    };
+    expect(ruleMatches(science, "CPSC 110", SUBJ)).toBe(true);
+    expect(ruleMatches(science, "GEOS 102", SUBJ)).toBe(true);
+    expect(ruleMatches(science, "ENGL 110", SUBJ)).toBe(false);
+    const math = { kind: "faculty_credit" as const, faculty: "Faculty of Science", include_subjects: ["MATH"] };
+    expect(ruleMatches(math, "MATH 100", SUBJ)).toBe(true);
+    expect(ruleMatches(math, "CPSC 110", SUBJ)).toBe(false);
+  });
+
+  it("faculty_credit honours a minimum course level", () => {
+    const upper = { kind: "faculty_credit" as const, faculty: "Faculty of Science", min_level: 300 };
+    expect(ruleMatches(upper, "CPSC 310", SUBJ)).toBe(true);
+    expect(ruleMatches(upper, "CPSC 110", SUBJ)).toBe(false);
+  });
+
   it("faculty_credit tolerates a leading 'The' on either side", () => {
     const rule = { kind: "faculty_credit" as const, faculty: "The Faculty of Arts" };
     expect(ruleMatches(rule, "ENGL 110", SUBJ)).toBe(true);
