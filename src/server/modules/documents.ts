@@ -3,7 +3,7 @@ import { safeSourceUrl } from "@/src/shared/citations/url";
 import type { DataReader, DatasetModule } from "../core/types";
 import { sanitizeMeiliId } from "../ingest";
 import { readHostDocuments, type HostDocument } from "./host-documents";
-import { timestamp as time } from "./undergraduate";
+import { publisherTimestamp, timestamp as time } from "./undergraduate";
 
 /** A complete indexed article with its original identity and source provenance. */
 export interface DocumentDoc {
@@ -64,7 +64,7 @@ export function transformDocument(raw: unknown): { id: string; doc: DocumentDoc 
   const id = string(row.id, "id");
   if (
     row.category !== "prose" ||
-    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(subcategory) ||
+    !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(subcategory) ||
     !id.startsWith(`prose:${subcategory}:`) ||
     !id.slice(`prose:${subcategory}:`.length) ||
     /\s|\p{Cc}/u.test(id) ||
@@ -121,7 +121,8 @@ export function transformDocument(raw: unknown): { id: string; doc: DocumentDoc 
       api_url: row.api_url == null ? null : sourceUrl(row.api_url, "api_url"),
       campus: row.campus == null ? null : string(row.campus, "campus"),
       audience: string(row.audience, "audience"),
-      source_modified_at: row.source_modified_at == null ? null : time(row.source_modified_at, "source_modified_at"),
+      source_modified_at:
+        row.source_modified_at == null ? null : publisherTimestamp(row.source_modified_at, "source_modified_at"),
       retrieved_at: time(row.retrieved_at, "retrieved_at"),
       source_records: sourceRecords,
       links,
@@ -138,7 +139,7 @@ async function catalog(store: DataReader) {
     const table = object(rawTable, "Prose table");
     const subcategory = string(table.subcategory, "catalog subcategory");
     if (
-      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(subcategory) ||
+      !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(subcategory) ||
       seen.has(subcategory) ||
       table.json !== `prose/${subcategory}/articles.json` ||
       !["complete", "complete_with_unavailable"].includes(String(table.status)) ||
@@ -247,7 +248,7 @@ export const documents: DatasetModule = {
       async execute(input, search) {
         const id = string(input.article_id, "article_id");
         if (
-          !/^(?:prose:[a-z0-9]+(?:-[a-z0-9]+)*:\S+|documents:official-web:[a-f0-9]{24})$/.test(id) ||
+          !/^(?:prose:[a-z0-9]+(?:[.-][a-z0-9]+)*:\S+|documents:official-web:[a-f0-9]{24})$/.test(id) ||
           /\p{Cc}/u.test(id)
         )
           throw new Error("Use the complete original_id returned by search_ubc_pages.");
