@@ -16,9 +16,10 @@ export function systemPrompt(profile: StudentProfile | null, records: { plan: bo
     profile?.year && `Year: ${profile.year}`,
     profile?.student_type && `Student type: ${profile.student_type}`,
   ].filter(Boolean);
-  const readable = [records.plan && "degree plan (u:plan)", records.schedule && "saved timetable (u:schedule)"].filter(
-    Boolean,
-  );
+  const readable = [
+    records.plan && "degree plan (u:plan), requirement progress (u:progress)",
+    records.schedule && "saved timetable (u:schedule)",
+  ].filter(Boolean);
   if (!facts.length && !readable.length) return SYSTEM_PROMPT;
   return [
     SYSTEM_PROMPT,

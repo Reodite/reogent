@@ -1,9 +1,10 @@
-// The four v2 tools. Descriptions are the only place each tool is explained.
+// The v2 tools. Descriptions are the only place each tool is explained.
+// edit_plan is offered only to signed-in students.
 
 import type { SearchClient, ToolSpec } from "@/src/server/core/types";
 import { parseRef, ref } from "./refs";
 import { get, run, search, TYPES, type SearchInput } from "./sources";
-import { getUserRecord, type StudentRecords } from "./user";
+import { getUserRecord, proposePlanEdits, type StudentRecords } from "./user";
 
 type Rec = Record<string, unknown>;
 
@@ -72,6 +73,42 @@ export const TOOL_SPECS: ToolSpec[] = [
     },
   },
 ];
+
+/** Proposes degree-plan changes; the student applies them with Allow. */
+export const EDIT_PLAN_SPEC: ToolSpec = {
+  name: "edit_plan",
+  description:
+    "Propose changes to the student's degree plan (u:plan). Nothing is saved: the student sees the changes with an Allow button, and they apply only if the student presses it. Read u:plan afterwards to see what was applied.",
+  inputSchema: {
+    json: {
+      type: "object",
+      properties: {
+        changes: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["add", "move", "remove", "set_major", "set_minor"] },
+              course: { type: "string", description: "Course code, e.g. CPSC 221." },
+              year: { type: "number", description: "Plan year, 1 to 6." },
+              term: {
+                type: "string",
+                enum: ["w1", "w2", "s1", "s2"],
+                description: "Winter 1, Winter 2, Summer 1, Summer 2.",
+              },
+              program: {
+                type: "string",
+                description: "For set_major or set_minor: program title or id. Empty clears the minor.",
+              },
+            },
+            required: ["action"],
+          },
+        },
+      },
+      required: ["changes"],
+    },
+  },
+};
 
 /** A card for the UI, in the shape the existing renderers read. */
 export interface Card {
@@ -157,12 +194,20 @@ export interface ToolOutcome {
 
 const str = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? undefined : String(v));
 
+/** The signed-in student's records and the facts their progress depends on. */
+export interface Student {
+  records?: StudentRecords;
+  studyYear?: number;
+  now?: Date;
+}
+
 export async function executeTool(
   name: string,
   input: Rec,
   s: SearchClient,
-  records: StudentRecords = {},
+  student: Student = {},
 ): Promise<ToolOutcome> {
+  const records = student.records ?? {};
   try {
     switch (name) {
       case "search":
@@ -180,7 +225,15 @@ export async function executeTool(
       case "get": {
         const r = str(input.ref) ?? "";
         const user = /^u:(.+)$/.exec(r.trim());
-        return { result: user ? await getUserRecord(user[1], records) : await get(r, str(input.part), s) };
+        return {
+          result: user
+            ? await getUserRecord(user[1], records, {
+                search: s,
+                studyYear: student.studyYear,
+                now: student.now ?? new Date(),
+              })
+            : await get(r, str(input.part), s),
+        };
       }
       case "route": {
         const r = await run("walking_distance", { from_building: input.from, to_building: input.to }, s);
@@ -197,6 +250,8 @@ export async function executeTool(
           error: cards.length === 0,
         };
       }
+      case "edit_plan":
+        return { result: await proposePlanEdits(input, records, s) };
       default:
         return { result: { error: `Unknown tool ${name}. Tools: search, get, route, show.` }, error: true };
     }

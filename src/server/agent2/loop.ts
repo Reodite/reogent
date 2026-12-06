@@ -7,7 +7,7 @@ import { converseStream } from "@/src/server/llm";
 import type { StudentProfile } from "@/src/shared/profile";
 import { contextNote, systemPrompt } from "./prompt";
 import { CitationMap, CitationStream } from "./refs";
-import { executeTool, TOOL_SPECS } from "./tools";
+import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS } from "./tools";
 import type { StudentRecords } from "./user";
 
 /** A runaway guard far above normal use; the chat deadline usually ends a long turn first. */
@@ -16,7 +16,7 @@ const MAX_STEPS = 40;
 const HISTORY_RESULT_CHARS = 80_000;
 const TOOL_TIMEOUT_MS = 30_000;
 
-export const V2_TOOLS = new Set(TOOL_SPECS.map((t) => t.name));
+export const V2_TOOLS = new Set([...TOOL_SPECS, EDIT_PLAN_SPEC].map((t) => t.name));
 
 interface Deps {
   search: SearchClient;
@@ -99,6 +99,8 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
   const records = deps.records ?? {};
   const system = systemPrompt(deps.profile ?? null, { plan: !!records.plan, schedule: !!records.schedule });
   const convo = toConverse(messages, contextNote(deps.now ?? new Date()), citations);
+  const toolSpecs = records.plan ? [...TOOL_SPECS, EDIT_PLAN_SPEC] : TOOL_SPECS;
+  const student = { records, studyYear: deps.profile?.year, now: deps.now };
   const toolCalls: ToolCall[] = [];
   let cited = 0;
 
@@ -112,7 +114,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     for await (const event of converseStream({
       messages: convo,
       system,
-      toolSpecs: TOOL_SPECS,
+      toolSpecs,
       signal,
     })) {
       if (event.type === "thinking") yield { type: "thinking", delta: event.delta };
@@ -149,7 +151,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     for (const use of uses) yield { type: "tool_start", name: use.name, input: use.input };
     const outcomes = await Promise.all(
       uses.map((use) =>
-        withTimeout(executeTool(use.name, use.input, search, records), TOOL_TIMEOUT_MS, use.name).catch(
+        withTimeout(executeTool(use.name, use.input, search, student), TOOL_TIMEOUT_MS, use.name).catch(
           (error: Error) => ({
             result: { error: error.message },
             error: true,

@@ -73,6 +73,8 @@ export function describeToolCall(name: string, input: Record<string, unknown>): 
         : "Searched for walking route";
     case "show":
       return "Showing results";
+    case "edit_plan":
+      return "Proposed changes to your plan";
     case "walking_distance":
       return has("from_building") && has("to_building")
         ? `Searched for walking route from ${s("from_building")} to ${s("to_building")}`

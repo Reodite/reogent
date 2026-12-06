@@ -44,6 +44,8 @@ interface Question {
   /** Key in students.json: the signed-in student's profile and saved plan. */
   student?: string;
   check?: Check[];
+  /** Tool calls the run must make: the call's input and result as JSON must match every `has` pattern. */
+  calls?: { name: string; has: string[] }[];
 }
 
 interface Result {
@@ -56,6 +58,7 @@ interface Result {
   factsHit: number;
   factsTotal: number;
   cardOk: boolean | null;
+  callsOk: boolean | null;
   citationsValid: boolean;
   cited: boolean;
   toolCalls: number;
@@ -99,7 +102,10 @@ function stream(harness: "v1" | "v2", messages: ChatMessage[], q: Question): Asy
   // v1 has no planner tool, so it only sees the profile.
   if (harness === "v1") return streamV1(messages, { modules, search: s, profile, now });
   const records = student
-    ? { plan: async () => student.plan ?? null, schedule: async () => student.schedule ?? null }
+    ? {
+        plan: async () => student.plan ?? null,
+        ...(student.schedule ? { schedule: async () => student.schedule } : {}),
+      }
     : undefined;
   return streamV2(messages, { search: s, profile, records, now });
 }
@@ -137,6 +143,7 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
   let citations = 0;
   let error: string | null = null;
   const cards: string[] = [];
+  const made: { name: string; json: string }[] = [];
   const started = Date.now();
 
   for (const turn of q.turns) {
@@ -155,7 +162,10 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
         }
         if (event.type === "tool_end") {
           const call = activity.findLast((a) => a.content === event.name && a.result === undefined);
-          if (call) call.result = event.result;
+          if (call) {
+            call.result = event.result;
+            made.push({ name: event.name, json: JSON.stringify({ input: call.input, result: event.result }) });
+          }
           const type = (event.result as { type?: string } | undefined)?.type;
           if (event.name === "show_widget" && type) cards.push(type);
         }
@@ -182,6 +192,11 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
   const markers = [...answer.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)].flatMap((m) => m[1].split(",").map(Number));
   const citationsValid = markers.every((n) => n >= 1 && n <= citations);
   const cardOk = q.card ? cards.some((c) => q.card?.includes(c)) : null;
+  const callsOk = q.calls
+    ? q.calls.every((want) =>
+        made.some((m) => m.name === want.name && want.has.every((h) => new RegExp(h, "i").test(m.json))),
+      )
+    : null;
   const answered = q.noAnswer ? NO_ANSWER.test(answer) : factsHit === facts.length;
   return {
     harness,
@@ -189,10 +204,11 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
     domain: q.domain,
     run,
     answer,
-    correct: !error && answered && cardOk !== false && citationsValid,
+    correct: !error && answered && cardOk !== false && callsOk !== false && citationsValid,
     factsHit,
     factsTotal: facts.length,
     cardOk,
+    callsOk,
     citationsValid,
     cited: markers.length > 0,
     ...totals,

@@ -485,5 +485,24 @@
         "has": ["69\\.45"]
       }
     ]
+  },
+  {
+    "id": "profile-progress",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["What am I still missing for my major?"],
+    "facts": ["STAT (241|251|200|201)|statistics", "CPSC 213|CPSC 221", "CPSC 310|CPSC 313|CPSC 320"]
+  },
+  {
+    "id": "profile-edit",
+    "domain": "profile",
+    "student": "max",
+    "turns": ["Put CPSC 221 in my plan for next term."],
+    "calls": [
+      {
+        "name": "edit_plan",
+        "has": ["CPSC 221", "\"year\":2", "\"term\":\"w2\""]
+      }
+    ]
   }
 ]

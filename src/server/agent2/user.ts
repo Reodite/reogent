@@ -1,4 +1,16 @@
-// The signed-in student's own records, read through get("u:plan") and get("u:schedule").
+// The signed-in student's own records, read through get("u:plan"), get("u:progress") and
+// get("u:schedule"), and the plan edits that edit_plan proposes.
+
+import {
+  applyPlanEdits,
+  describeEdit,
+  SEASONS as PLAN_TERMS,
+  type EditablePlan,
+  type PlanEdit,
+} from "@/src/lib/plan-edits";
+import type { Season } from "@/src/lib/planner-model";
+import type { SearchClient } from "@/src/server/core/types";
+import { findProgram, planProgress, programById } from "./progress";
 
 type Rec = Record<string, unknown>;
 
@@ -46,14 +58,111 @@ export function compactSchedule(schedule: unknown): Rec {
   return { ref: "u:schedule", title: "Your saved timetable", sections: lines.length ? lines : "No sections saved." };
 }
 
-export async function getUserRecord(id: string, records: StudentRecords): Promise<Rec> {
+/** What a record lookup needs besides the loaders. */
+export interface StudentContext {
+  search: SearchClient;
+  studyYear?: number;
+  now: Date;
+}
+
+const NO_PLAN = "The student hasn't saved a degree plan.";
+
+export async function getUserRecord(id: string, records: StudentRecords, ctx?: StudentContext): Promise<Rec> {
   if (id === "plan" && records.plan) {
-    const plan = await records.plan();
-    return plan ? compactPlan(plan) : { ref: "u:plan", note: "The student hasn't saved a degree plan." };
+    const plan = (await records.plan()) as Rec | null;
+    if (!plan) return { ref: "u:plan", note: NO_PLAN };
+    const [major, minor] = await Promise.all([programById(plan.major as string), programById(plan.minor as string)]);
+    return compactPlan({
+      ...plan,
+      major: major ? `${major.title} (${major.degree})` : plan.major,
+      minor: minor?.title ?? plan.minor,
+    });
+  }
+  if (id === "progress" && records.plan && ctx) {
+    const plan = (await records.plan()) as Rec | null;
+    return plan ? planProgress(plan, ctx.search, ctx.studyYear, ctx.now) : { ref: "u:progress", note: NO_PLAN };
   }
   if (id === "schedule" && records.schedule) {
     const schedule = await records.schedule();
     return schedule ? compactSchedule(schedule) : { ref: "u:schedule", note: "The student hasn't saved a timetable." };
   }
-  throw new Error(`u:${id} is not available. Student records: u:plan, u:schedule (signed-in students only).`);
+  throw new Error(
+    `u:${id} is not available. Student records: u:plan, u:progress, u:schedule (signed-in students only).`,
+  );
+}
+
+const COURSE = /^([A-Za-z]{2,4})[\s_-]*(\d{3}[A-Za-z]?)$/;
+
+/**
+ * Checks proposed plan edits against the saved plan without saving anything. The student
+ * applies them with the Allow button on the card this result renders.
+ */
+export async function proposePlanEdits(input: Rec, records: StudentRecords, s: SearchClient): Promise<Rec> {
+  if (!records.plan) throw new Error("Plan edits are only available to signed-in students.");
+  const plan = ((await records.plan()) as EditablePlan | null) ?? {
+    years: [],
+    faculty: null,
+    major: null,
+    minor: null,
+  };
+  const raw = Array.isArray(input.changes) ? (input.changes as Rec[]) : [];
+  if (!raw.length) throw new Error("Pass at least one change.");
+  const edits: PlanEdit[] = [];
+  const codes: string[] = [];
+  for (const c of raw) {
+    const action = String(c.action ?? "");
+    if (action === "set_major" || action === "set_minor") {
+      const minor = action === "set_minor";
+      const name = typeof c.program === "string" ? c.program.trim() : "";
+      if (minor && !name) {
+        edits.push({ action: "set_minor", program: null, title: null });
+        continue;
+      }
+      const found = await findProgram(name, minor, plan.faculty);
+      if (typeof found === "string") throw new Error(found);
+      edits.push(
+        minor
+          ? { action: "set_minor", program: found.id, title: found.title }
+          : {
+              action: "set_major",
+              program: found.id,
+              title: `${found.title} (${found.degree})`,
+              faculty: found.faculty,
+            },
+      );
+      continue;
+    }
+    const m = COURSE.exec(String(c.course ?? "").trim());
+    if (!m) throw new Error(`"${c.course}" isn't a course code like CPSC 221.`);
+    const course = `${m[1].toUpperCase()} ${m[2].toUpperCase()}`;
+    if (action === "remove") {
+      edits.push({ action, course });
+      continue;
+    }
+    if (action !== "add" && action !== "move")
+      throw new Error(`Unknown action "${action}". Actions: add, move, remove, set_major, set_minor.`);
+    const term = String(c.term ?? "") as Season;
+    if (!PLAN_TERMS.includes(term)) throw new Error(`${course}: term must be one of ${PLAN_TERMS.join(", ")}.`);
+    edits.push({ action, course, year: Number(c.year), term });
+    if (action === "add") codes.push(course);
+  }
+  if (codes.length) {
+    const indexed = codes.map((c) => c.replace(" ", "_V "));
+    const res = await s.index("courses").getDocuments<{ code: string }>({
+      fields: ["code"],
+      filter: `code IN [${indexed.map((c) => JSON.stringify(c)).join(", ")}]`,
+      limit: codes.length,
+    });
+    const known = new Set(res.results.map((d) => d.code.replace("_V ", " ")));
+    const unknown = codes.filter((c) => !known.has(c));
+    if (unknown.length) throw new Error(`Not UBC Vancouver courses: ${unknown.join(", ")}.`);
+  }
+  const applied = applyPlanEdits(plan, edits);
+  if ("error" in applied) throw new Error(applied.error);
+  return {
+    status: "waiting_for_allow",
+    note: "Nothing is saved yet. The student sees these changes with an Allow button; they apply only if the student presses it.",
+    changes: edits.map(describeEdit),
+    edits,
+  };
 }

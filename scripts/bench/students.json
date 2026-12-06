@@ -9,8 +9,8 @@
     },
     "plan": {
       "schemaVersion": 2,
-      "faculty": "Science",
-      "major": "Computer Science",
+      "faculty": "The Faculty of Science",
+      "major": "sci-computer-science-major",
       "minor": null,
       "coop": false,
       "sidebarCollapsed": false,
@@ -26,16 +26,28 @@
               "season": "w1",
               "kind": "study",
               "blocks": [
-                { "id": "b1", "code": "CPSC 110" },
-                { "id": "b2", "code": "MATH 100" }
+                {
+                  "id": "b1",
+                  "code": "CPSC 110"
+                },
+                {
+                  "id": "b2",
+                  "code": "MATH 100"
+                }
               ]
             },
             {
               "season": "w2",
               "kind": "study",
               "blocks": [
-                { "id": "b3", "code": "CPSC 121" },
-                { "id": "b4", "code": "MATH 101" }
+                {
+                  "id": "b3",
+                  "code": "CPSC 121"
+                },
+                {
+                  "id": "b4",
+                  "code": "MATH 101"
+                }
               ]
             }
           ]
@@ -48,16 +60,28 @@
               "season": "w1",
               "kind": "study",
               "blocks": [
-                { "id": "b5", "code": "CPSC 210" },
-                { "id": "b6", "code": "MATH 221" }
+                {
+                  "id": "b5",
+                  "code": "CPSC 210"
+                },
+                {
+                  "id": "b6",
+                  "code": "MATH 221"
+                }
               ]
             },
             {
               "season": "w2",
               "kind": "study",
               "blocks": [
-                { "id": "b7", "code": "CPSC 340" },
-                { "id": "b8", "code": "MATH 200" }
+                {
+                  "id": "b7",
+                  "code": "CPSC 340"
+                },
+                {
+                  "id": "b8",
+                  "code": "MATH 200"
+                }
               ]
             }
           ]

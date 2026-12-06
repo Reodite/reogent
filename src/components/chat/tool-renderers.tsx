@@ -3,6 +3,7 @@
 // Tool-call rendering: internal tool calls show a compact badge only; the
 // dedicated show_widget tool renders a rich data widget as the answer.
 import { useChatShell } from "@/src/components/chat/chat-shell-context";
+import { PlanEditCard } from "@/src/components/chat/plan-edit-card";
 import { GradeDistributionChart } from "@/src/components/course-lookup/grade-distribution-chart";
 import { Icon } from "@/src/components/icons";
 import { PANE_BY_ID } from "@/src/components/shell/pane-registry";
@@ -755,6 +756,7 @@ function ShowWidgetRenderer({ call }: ToolCallRendererProps) {
 
 export const renderers: Record<string, ToolCallRenderer> = {
   show_widget: ShowWidgetRenderer,
+  edit_plan: PlanEditCard,
 };
 
 function richWidgetOwnsActivation(call: ToolCall): boolean {
@@ -852,8 +854,9 @@ export function ResponseWidget({ call, callKey }: { call: ToolCall; callKey?: st
   const interactive = mapped && !richWidgetOwnsActivation(call);
   const active = mapped && callKey !== undefined && activeCallKey === callKey;
   const Renderer = renderers[call.name];
-  const widget = Renderer !== undefined;
   const loaded = !isToolError(call.result) && call.result !== undefined;
+  // A plan edit that failed or is still running shows as a badge; only a proposal gets the card.
+  const widget = Renderer !== undefined && (call.name !== "edit_plan" || loaded);
 
   const toggle = () => showCanvas(call, callKey);
 
