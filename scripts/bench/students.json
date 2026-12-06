@@ -1,0 +1,68 @@
+{
+  "max": {
+    "profile": {
+      "preferred_name": "Max",
+      "program": "Computer Science (BSc)",
+      "year": 2,
+      "student_type": "international",
+      "onboarding_completed": true
+    },
+    "plan": {
+      "schemaVersion": 2,
+      "faculty": "Science",
+      "major": "Computer Science",
+      "minor": null,
+      "coop": false,
+      "sidebarCollapsed": false,
+      "lookupQuery": "",
+      "ignoredBlocks": [],
+      "checkedRequirements": [],
+      "years": [
+        {
+          "id": "y1",
+          "label": "Year 1",
+          "terms": [
+            {
+              "season": "w1",
+              "kind": "study",
+              "blocks": [
+                { "id": "b1", "code": "CPSC 110" },
+                { "id": "b2", "code": "MATH 100" }
+              ]
+            },
+            {
+              "season": "w2",
+              "kind": "study",
+              "blocks": [
+                { "id": "b3", "code": "CPSC 121" },
+                { "id": "b4", "code": "MATH 101" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "y2",
+          "label": "Year 2",
+          "terms": [
+            {
+              "season": "w1",
+              "kind": "study",
+              "blocks": [
+                { "id": "b5", "code": "CPSC 210" },
+                { "id": "b6", "code": "MATH 221" }
+              ]
+            },
+            {
+              "season": "w2",
+              "kind": "study",
+              "blocks": [
+                { "id": "b7", "code": "CPSC 340" },
+                { "id": "b8", "code": "MATH 200" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

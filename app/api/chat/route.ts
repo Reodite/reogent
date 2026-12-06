@@ -6,9 +6,11 @@ import { requireUser } from "@/src/server/auth";
 import type { ActivityBlock } from "@/src/server/core/types";
 import { validateChatRequest } from "@/src/server/core/validate";
 import { modules } from "@/src/server/modules";
+import { getPlan } from "@/src/server/plans";
 import { getProfile } from "@/src/server/profile";
 import { rateLimitResponse } from "@/src/server/rate-limit";
 import { createCapacityLimit, MAX_TIMER_MS, positiveIntegerEnv } from "@/src/server/resource-limits";
+import { getSchedule } from "@/src/server/schedules";
 import { getSearch } from "@/src/server/search";
 import { appendExchange, canWriteSession, createSession } from "@/src/server/sessions/store";
 import { generateSessionTitle } from "@/src/server/sessions/title";
@@ -106,6 +108,7 @@ export async function POST(request: Request): Promise<Response> {
           ? streamAgentV2(await withStoredActivity(user.sub, parsed.value.session_id, parsed.value.messages), {
               search: getSearch(),
               profile,
+              records: { plan: () => getPlan(user.sub), schedule: () => getSchedule(user.sub) },
               signal: owner.signal,
             })
           : streamAgent(parsed.value.messages, {

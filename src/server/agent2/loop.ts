@@ -5,9 +5,10 @@ import type { StreamEvent } from "@/src/server/agent/stream";
 import type { ChatMessage, ContentBlock, ConverseMessage, SearchClient, ToolCall } from "@/src/server/core/types";
 import { converseStream } from "@/src/server/llm";
 import type { StudentProfile } from "@/src/shared/profile";
-import { contextNote, SYSTEM_PROMPT } from "./prompt";
+import { contextNote, systemPrompt } from "./prompt";
 import { CitationMap, CitationStream } from "./refs";
 import { executeTool, TOOL_SPECS } from "./tools";
+import type { StudentRecords } from "./user";
 
 /** A runaway guard far above normal use; the chat deadline usually ends a long turn first. */
 const MAX_STEPS = 40;
@@ -20,6 +21,8 @@ export const V2_TOOLS = new Set(TOOL_SPECS.map((t) => t.name));
 interface Deps {
   search: SearchClient;
   profile?: StudentProfile | null;
+  /** The signed-in student's saved plan and timetable. */
+  records?: StudentRecords;
   signal?: AbortSignal;
   now?: Date;
 }
@@ -93,7 +96,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGenerator<StreamEvent> {
   const { search, signal } = deps;
   const citations = new CitationMap();
-  const convo = toConverse(messages, contextNote(deps.now ?? new Date(), deps.profile ?? null), citations);
+  const records = deps.records ?? {};
+  const system = systemPrompt(deps.profile ?? null, { plan: !!records.plan, schedule: !!records.schedule });
+  const convo = toConverse(messages, contextNote(deps.now ?? new Date()), citations);
   const toolCalls: ToolCall[] = [];
   let cited = 0;
 
@@ -106,7 +111,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     let text = "";
     for await (const event of converseStream({
       messages: convo,
-      system: SYSTEM_PROMPT,
+      system,
       toolSpecs: TOOL_SPECS,
       signal,
     })) {
@@ -144,11 +149,13 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     for (const use of uses) yield { type: "tool_start", name: use.name, input: use.input };
     const outcomes = await Promise.all(
       uses.map((use) =>
-        withTimeout(executeTool(use.name, use.input, search), TOOL_TIMEOUT_MS, use.name).catch((error: Error) => ({
-          result: { error: error.message },
-          error: true,
-          cards: undefined,
-        })),
+        withTimeout(executeTool(use.name, use.input, search, records), TOOL_TIMEOUT_MS, use.name).catch(
+          (error: Error) => ({
+            result: { error: error.message },
+            error: true,
+            cards: undefined,
+          }),
+        ),
       ),
     );
     signal?.throwIfAborted();

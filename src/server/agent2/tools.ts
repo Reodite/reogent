@@ -3,6 +3,7 @@
 import type { SearchClient, ToolSpec } from "@/src/server/core/types";
 import { parseRef, ref } from "./refs";
 import { get, run, search, TYPES, type SearchInput } from "./sources";
+import { getUserRecord, type StudentRecords } from "./user";
 
 type Rec = Record<string, unknown>;
 
@@ -156,7 +157,12 @@ export interface ToolOutcome {
 
 const str = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? undefined : String(v));
 
-export async function executeTool(name: string, input: Rec, s: SearchClient): Promise<ToolOutcome> {
+export async function executeTool(
+  name: string,
+  input: Rec,
+  s: SearchClient,
+  records: StudentRecords = {},
+): Promise<ToolOutcome> {
   try {
     switch (name) {
       case "search":
@@ -171,8 +177,11 @@ export async function executeTool(name: string, input: Rec, s: SearchClient): Pr
             s,
           ),
         };
-      case "get":
-        return { result: await get(str(input.ref) ?? "", str(input.part), s) };
+      case "get": {
+        const r = str(input.ref) ?? "";
+        const user = /^u:(.+)$/.exec(r.trim());
+        return { result: user ? await getUserRecord(user[1], records) : await get(r, str(input.part), s) };
+      }
       case "route": {
         const r = await run("walking_distance", { from_building: input.from, to_building: input.to }, s);
         return {

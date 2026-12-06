@@ -36,6 +36,8 @@ interface StreamAgentDeps {
   /** The caller's saved profile; null or absent means no defaults in the prompt. */
   profile?: StudentProfile | null;
   signal?: AbortSignal;
+  /** Fixed clock for benchmarks; defaults to the current time. */
+  now?: Date;
 }
 
 export async function* streamAgent(messages: ChatMessage[], deps: StreamAgentDeps): AsyncGenerator<StreamEvent> {
@@ -92,7 +94,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: StreamAgentDep
     signal?.throwIfAborted();
     for await (const event of converseStream({
       messages: convo,
-      system: systemPrompt(new Date(), allocateCitations(pendingCitations), deps.profile ?? null),
+      system: systemPrompt(deps.now ?? new Date(), allocateCitations(pendingCitations), deps.profile ?? null),
       toolSpecs: budgetExceeded ? [] : toolSpecs,
       forceToolUse: !budgetExceeded && ((i === 0 && !isGreeting) || requireDocumentTool),
       signal,

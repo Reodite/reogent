@@ -1,16 +1,37 @@
 // Runs the same questions through the v1 and v2 agent harnesses and scores both.
-// Usage: npm run bench -- [--harness v1|v2|both] [--runs 3] [--only id,id] [--concurrency 2]
+// Usage: npm run bench -- [--harness v1|v2|both] [--runs 3] [--only id,id] [--concurrency 2] [--now ISO] [--check]
 // Uses the LLM and Meilisearch settings in .env. Results go to bench-results/.
+//
+// Determinism: the clock is fixed (--now, default below), student fixtures come from students.json,
+// and every question with a `check` is verified against the loaded data before it runs. A question
+// whose gold no longer matches the data is reported as stale and left out of the scores, so a data
+// refresh shows up as "update this question" rather than as a harness regression. The data commit
+// is saved with the results. --check runs only the gold checks.
 
+import { execSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { streamAgent as streamV1, type StreamEvent } from "@/src/server/agent/stream";
 import { streamAgent as streamV2, V2_TOOLS } from "@/src/server/agent2/loop";
+import { get, search, type SearchInput } from "@/src/server/agent2/sources";
 import type { ActivityBlock, ChatMessage } from "@/src/server/core/types";
 import { modules } from "@/src/server/modules";
 import { getSearch } from "@/src/server/search";
+import type { StudentProfile } from "@/src/shared/profile";
 
 type Fact = string | string[];
+/** A gold check: the record (by ref, or the first search result) must match every `has` pattern. */
+interface Check {
+  ref?: string;
+  part?: string;
+  search?: SearchInput;
+  has: string[];
+}
+interface Student {
+  profile: StudentProfile;
+  plan?: unknown;
+  schedule?: unknown;
+}
 interface Question {
   id: string;
   domain: string;
@@ -20,6 +41,9 @@ interface Question {
   noAnswer?: boolean;
   /** Depends on a live API, so only the card is checked. */
   live?: boolean;
+  /** Key in students.json: the signed-in student's profile and saved plan. */
+  student?: string;
+  check?: Check[];
 }
 
 interface Result {
@@ -53,10 +77,13 @@ const harnesses = (flag("harness", "both") === "both" ? ["v1", "v2"] : [flag("ha
 const runs = Number(flag("runs", "1"));
 const concurrency = Number(flag("concurrency", "2"));
 const only = flag("only", "").split(",").filter(Boolean);
-const now = new Date(flag("now", new Date().toISOString()));
+const now = new Date(flag("now", "2026-12-05T12:00:00-08:00"));
+const checkOnly = args.includes("--check");
 
 const all = JSON.parse(readFileSync(join(__dirname, "questions.json"), "utf8")) as Question[];
-const questions = only.length ? all.filter((q) => only.includes(q.id)) : all;
+const selected = only.length ? all.filter((q) => only.includes(q.id)) : all;
+const students = JSON.parse(readFileSync(join(__dirname, "students.json"), "utf8")) as Record<string, Student>;
+let questions = selected;
 
 const NO_ANSWER =
   /(couldn'?t|could not|can'?t|cannot|wasn'?t able|unable to|don'?t have|do not have|no (information|results?|record|data|details)|not (find|found|available|listed|able|sure)|isn'?t (listed|available)|doesn'?t (exist|appear))/i;
@@ -64,9 +91,42 @@ const NO_ANSWER =
 const matches = (text: string, fact: Fact) =>
   (Array.isArray(fact) ? fact : [fact]).some((f) => new RegExp(f, "i").test(text));
 
-function stream(harness: "v1" | "v2", messages: ChatMessage[]): AsyncGenerator<StreamEvent> {
-  const search = getSearch();
-  return harness === "v1" ? streamV1(messages, { modules, search }) : streamV2(messages, { search, now });
+function stream(harness: "v1" | "v2", messages: ChatMessage[], q: Question): AsyncGenerator<StreamEvent> {
+  const s = getSearch();
+  const student = q.student ? students[q.student] : undefined;
+  if (q.student && !student) throw new Error(`${q.id}: no student "${q.student}" in students.json`);
+  const profile = student?.profile ?? null;
+  // v1 has no planner tool, so it only sees the profile.
+  if (harness === "v1") return streamV1(messages, { modules, search: s, profile, now });
+  const records = student
+    ? { plan: async () => student.plan ?? null, schedule: async () => student.schedule ?? null }
+    : undefined;
+  return streamV2(messages, { search: s, profile, records, now });
+}
+
+/** Returns why the question's gold no longer matches the data, or null when it still does. */
+async function stale(q: Question): Promise<string | null> {
+  for (const c of q.check ?? []) {
+    try {
+      const record = c.search
+        ? ((await search(c.search, getSearch())) as { results?: unknown[] }).results?.[0]
+        : await get(c.ref ?? "", c.part, getSearch());
+      const text = JSON.stringify(record ?? null);
+      const missing = c.has.filter((h) => !new RegExp(h, "i").test(text));
+      if (missing.length) return `${c.ref ?? c.search?.query}: no ${missing.join(", ")}`;
+    } catch (e) {
+      return `${c.ref ?? c.search?.query}: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+  return null;
+}
+
+function dataCommit(): string | null {
+  try {
+    return execSync("git -C ubc-unified-data rev-parse --short HEAD", { encoding: "utf8" }).trim();
+  } catch {
+    return null;
+  }
 }
 
 async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Promise<Result> {
@@ -85,7 +145,7 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
     const turnStart = Date.now();
     answer = "";
     try {
-      for await (const event of stream(harness, messages)) {
+      for await (const event of stream(harness, messages, q)) {
         if (event.type === "text" && firstTextMs === null && turn === q.turns.at(-1))
           firstTextMs = Date.now() - turnStart;
         if (event.type === "turn_start") totals.steps++;
@@ -212,6 +272,17 @@ function summary(results: Result[]) {
 }
 
 async function main() {
+  const staleIds: Record<string, string> = {};
+  for (const q of selected) {
+    const why = await stale(q);
+    if (why) staleIds[q.id] = why;
+  }
+  for (const [id, why] of Object.entries(staleIds)) console.log(`STALE ${id}: ${why}`);
+  console.log(
+    `Gold checks: ${selected.filter((q) => q.check).length - Object.keys(staleIds).length} ok, ${Object.keys(staleIds).length} stale`,
+  );
+  if (checkOnly) return;
+  questions = selected.filter((q) => !staleIds[q.id]);
   console.log(
     `${questions.length} questions x ${runs} runs x ${harnesses.join("+")} on ${process.env.LLM_API_TYPE ?? "openai"} ${process.env.LLM_MODEL ?? "(default model)"}`,
   );
@@ -224,7 +295,18 @@ async function main() {
   const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
   writeFileSync(
     file,
-    JSON.stringify({ model: process.env.LLM_MODEL, api: process.env.LLM_API_TYPE, results }, null, 2),
+    JSON.stringify(
+      {
+        model: process.env.LLM_MODEL,
+        api: process.env.LLM_API_TYPE,
+        now: now.toISOString(),
+        data: dataCommit(),
+        stale: staleIds,
+        results,
+      },
+      null,
+      2,
+    ),
   );
   summary(results);
   console.log(`\nFull answers: ${file}`);

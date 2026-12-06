@@ -19,6 +19,7 @@ export const KINDS = {
   t: "cost",
   d: "page",
   r: "route",
+  u: "user",
 } as const;
 
 export type Prefix = keyof typeof KINDS;
