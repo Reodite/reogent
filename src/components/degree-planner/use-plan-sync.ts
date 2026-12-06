@@ -30,25 +30,43 @@ function isApplicablePlan(plan: unknown): plan is Partial<PersistedPlan> {
   return !!plan && typeof plan === "object" && Array.isArray((plan as { years?: unknown }).years);
 }
 
+/** Whether the planner holds the server's plan for this auth session, not only a local copy. */
+export function isPlanHydrated(api: ReturnType<typeof useApi>): boolean {
+  return hydratedApi === api;
+}
+
 // While the assistant's plan change saves, planner edits are not saved: the assistant's plan
 // replaces them when its save lands. If nothing gets saved, the edits are saved as usual.
+// Holds run one after another, so each builds on the plan the one before it put in the planner.
 let holds = 0;
-const holdListeners = new Set<(event: "start" | "saved" | "unsaved") => void>();
+// Counts holds ever started, so a server read that overlapped one can tell.
+let holdGeneration = 0;
+let holdChain: Promise<unknown> = Promise.resolve();
+// The account whose planner edits weren't saved because sync was held. Kept here, not in a
+// pane, so the edits are still saved when the pane closed during the hold.
+let heldChangeOwner: string | null = null;
+const holdListeners = new Set<(event: "start" | "release") => void>();
 
 /**
- * Runs `save` with plan sync held. `save` resolves true once it has saved a plan and put it in
- * the planner; edits made meanwhile are then dropped. Otherwise they are saved on release.
+ * Runs `save` with plan sync held, after any earlier hold has finished. `save` resolves true
+ * once it has saved a plan and put it in the planner; edits made before that are dropped.
+ * Edits that the planner still holds unsaved are saved once the last hold ends.
  */
 export async function holdPlanSync(save: () => Promise<boolean>): Promise<boolean> {
   holds++;
+  holdGeneration++;
   for (const listener of holdListeners) listener("start");
-  let saved = false;
-  try {
-    saved = await save();
+  const run = holdChain.then(async () => {
+    const saved = await save();
+    if (saved) heldChangeOwner = null;
     return saved;
+  });
+  holdChain = run.catch(() => {});
+  try {
+    return await run;
   } finally {
     holds--;
-    if (holds === 0) for (const listener of holdListeners) listener(saved ? "saved" : "unsaved");
+    if (holds === 0) for (const listener of holdListeners) listener("release");
   }
 }
 
@@ -63,8 +81,6 @@ export function usePlanSync(): void {
     let unsubscribe: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let pending: PersistedPlan | null = null;
-    // Set when a change wasn't saved because sync was held.
-    let heldChange = false;
 
     const flush = () => {
       if (timer) {
@@ -86,17 +102,25 @@ export function usePlanSync(): void {
     (async () => {
       if (hydratedApi !== api) {
         try {
-          const { plan } = await api.getPlan();
-          if (cancelled || usePlanner.getState().ownerId !== userId) return;
-          hydratedApi = api;
-          if (isApplicablePlan(plan)) {
-            // Server wins: migrate legacy term names before applying the plan,
-            // then start with fresh undo history.
-            const { schemaVersion: _, ...migrated } = migratePersistedPlan(plan);
-            usePlanner.setState({ ...migrated, ownerId: userId, past: [], future: [], flashBlockId: null });
-          } else {
-            // The auth boundary has already claimed or cleared the local cache.
-            api.savePlan(persistedSlice(usePlanner.getState())).catch(() => {});
+          for (;;) {
+            if (holds > 0) await holdChain;
+            if (cancelled) return;
+            const generation = holdGeneration;
+            const { plan } = await api.getPlan();
+            if (cancelled || usePlanner.getState().ownerId !== userId) return;
+            // A plan change saved while the request was out may be newer than its answer: ask again.
+            if (holds > 0 || generation !== holdGeneration) continue;
+            hydratedApi = api;
+            if (isApplicablePlan(plan)) {
+              // Server wins: migrate legacy term names before applying the plan,
+              // then start with fresh undo history.
+              const { schemaVersion: _, ...migrated } = migratePersistedPlan(plan);
+              usePlanner.setState({ ...migrated, ownerId: userId, past: [], future: [], flashBlockId: null });
+            } else {
+              // The auth boundary has already claimed or cleared the local cache.
+              api.savePlan(persistedSlice(usePlanner.getState())).catch(() => {});
+            }
+            break;
           }
         } catch {
           // Server unreachable — keep local; saves retry on later changes.
@@ -111,25 +135,27 @@ export function usePlanSync(): void {
       const drop = () => {
         if (timer) clearTimeout(timer);
         timer = null;
-        if (pending) heldChange = true;
+        if (pending) heldChangeOwner = userId;
         pending = null;
       };
-      const onHold = (event: "start" | "saved" | "unsaved") => {
+      // Saves edits held back while the pane was closed or the planner was held.
+      const saveHeld = () => {
+        if (heldChangeOwner !== userId) return;
+        heldChangeOwner = null;
+        if (usePlanner.getState().ownerId === userId) schedule(persistedSlice(usePlanner.getState()));
+      };
+      const onHold = (event: "start" | "release") => {
         if (event === "start") drop();
-        else {
-          if (event === "unsaved" && heldChange && usePlanner.getState().ownerId === userId) {
-            schedule(persistedSlice(usePlanner.getState()));
-          }
-          heldChange = false;
-        }
+        else saveHeld();
       };
       holdListeners.add(onHold);
+      if (holds === 0) saveHeld();
       const unsubscribeStore = usePlanner.subscribe((state, prev) => {
         if (state.ownerId !== userId || prev.ownerId !== userId) return;
         const next = persistedSlice(state);
         if (samePersistedSlice(next, persistedSlice(prev))) return;
         if (holds > 0) {
-          heldChange = true;
+          heldChangeOwner = userId;
           return;
         }
         schedule(next);

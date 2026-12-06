@@ -3,7 +3,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { SearchClient } from "../core/types";
 
-const stubs = vi.hoisted(() => ({ costs: vi.fn(), hours: vi.fn(), widget: vi.fn() }));
+const stubs = vi.hoisted(() => ({
+  costs: vi.fn(),
+  hours: vi.fn(),
+  widget: vi.fn(),
+  course: vi.fn(),
+  courses: vi.fn(),
+}));
 
 vi.mock("@/src/server/modules", () => {
   const tool = (name: string, execute: unknown) => ({
@@ -19,6 +25,8 @@ vi.mock("@/src/server/modules", () => {
           tool("get_costs", stubs.costs),
           tool("get_library_hours", stubs.hours),
           tool("show_widget", stubs.widget),
+          tool("get_course", stubs.course),
+          tool("find_courses", stubs.courses),
         ],
       },
     ],
@@ -40,6 +48,11 @@ const branch = (title: string, date = "2026-12-07") => ({
 beforeEach(() => {
   stubs.costs.mockReset().mockResolvedValue({ total: 1 });
   stubs.widget.mockReset().mockResolvedValue({ ok: true });
+  stubs.course.mockReset().mockResolvedValue({ code: "CPSC_V 110", title: "Computation", grade_avg: 75 });
+  // A catalogue of 100 courses, cut at the limit the way find_courses cuts at 50.
+  stubs.courses.mockReset().mockImplementation(async (input: { limit: number }) => ({
+    courses: Array.from({ length: Math.min(input.limit, 50) }, (_, i) => ({ code: `CPSC_V ${100 + i}`, title: "x" })),
+  }));
   stubs.hours.mockReset().mockImplementation(async (input: { date?: string }) => ({
     branches: [branch("Koerner Library", input.date), branch("Woodward Library", input.date), branch("Law Library")],
   }));
@@ -101,4 +114,77 @@ it("takes the tuition year in Vancouver time", async () => {
     now: new Date("2027-01-01T03:00:00Z"),
   });
   expect(stubs.costs).toHaveBeenCalledWith(expect.objectContaining({ cohort_year: 2026 }), client);
+});
+
+it("refuses ref ids that aren't document ids before they reach Meilisearch", async () => {
+  const getDocument = vi.fn(async () => ({ title: "secret" }));
+  const meili = { index: () => ({ getDocument }) } as unknown as SearchClient;
+  for (const r of ["k:../../../keys", "p:?limit=100", "h:a/b", "d:page/../../keys", "g:../keys", "z:1%2F2"]) {
+    const out = await executeTool("get", { ref: r }, meili);
+    expect(out.error, r).toBe(true);
+    expect(String(out.result.error)).toContain("not a ref search gave out");
+  }
+  expect(getDocument).not.toHaveBeenCalled();
+
+  await executeTool("get", { ref: "k:key-date_42" }, meili);
+  expect(getDocument).toHaveBeenCalledWith("key-date_42");
+});
+
+it("reads a part named after # in the ref, as show does", async () => {
+  const out = await executeTool("get", { ref: "c:CPSC 110#grades" }, client);
+  expect(out.error).toBeUndefined();
+  expect(stubs.course).toHaveBeenCalledWith({ course_code: "CPSC 110", include_grades: true }, client);
+  expect(out.result).toMatchObject({ ref: "c:CPSC 110", part: "grades", grade_avg: 75 });
+});
+
+it("pages through course search and says where the 50-course cap stops it", async () => {
+  const first = await executeTool("search", { query: "cpsc", type: "course" }, client);
+  expect(stubs.courses).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 6 }), client);
+  expect(first.result).toMatchObject({ more: "offset 5" });
+
+  const last = await executeTool("search", { query: "cpsc", type: "course", offset: 45 }, client);
+  expect((last.result.results as unknown[]).length).toBe(5);
+  expect(last.result.more).toBeUndefined();
+  expect(String(last.result.note)).toContain("first 50 matches");
+
+  stubs.courses.mockClear();
+  const past = await executeTool("search", { query: "cpsc", type: "course", offset: 60 }, client);
+  expect(stubs.courses).not.toHaveBeenCalled();
+  expect(String(past.result.note)).toContain("past the end");
+});
+
+it("answers search arguments of the wrong type with a clear error", async () => {
+  for (const input of [
+    { query: "x", type: "course", filter: { subject: "CPSC" } },
+    { query: "x", type: "place", near: 12 },
+    { query: "x", type: "event", date: ["2026-12-01"] },
+  ]) {
+    const out = await executeTool("search", input, client);
+    expect(out.error).toBe(true);
+    expect(String(out.result.error)).toContain("must be text");
+  }
+  for (const type of ["constructor", "toString", "__proto__"]) {
+    const out = await executeTool("search", { query: "x", type }, client);
+    expect(out.result.error).toMatch(/^Unknown type/);
+  }
+});
+
+it("shows refs passed as one string and says why records without cards aren't shown", async () => {
+  const one = await executeTool("show", { refs: "c:CPSC 110" }, client);
+  expect(one.result.shown).toBe(1);
+  expect(stubs.widget).toHaveBeenCalledWith({ type: "course", course: "CPSC 110" }, client);
+
+  const none = await executeTool("show", { refs: ["f:12", "h:abc", "d:doc/7"] }, client);
+  expect(none.result.not_shown).toEqual([
+    "f:12: food records have no card; give the details in the answer.",
+    "h:abc: person records have no card; give the details in the answer.",
+    "d:doc/7: page records have no card; give the details in the answer and cite the page.",
+  ]);
+});
+
+it("lists edit_plan among the tools for a signed-in student", async () => {
+  const anon = await executeTool("nope", {}, client);
+  expect(anon.result.error).toBe("Unknown tool nope. Tools: search, get, route, show.");
+  const student = await executeTool("nope", {}, client, { records: { plan: async () => null } });
+  expect(student.result.error).toBe("Unknown tool nope. Tools: search, get, route, show, edit_plan.");
 });

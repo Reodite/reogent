@@ -1,5 +1,10 @@
 // The v2 harness runs its tools in parallel, so one step can carry two calls with the
 // same name. The route records those calls and their results for session history.
+import {
+  activityBlockListSchema,
+  CLEARED_TOOL_RESULT,
+  MAX_MESSAGE_METADATA_BYTES,
+} from "@/src/shared/user-data-schemas";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -40,17 +45,21 @@ vi.mock("@/src/server/agent2/loop", () => ({ streamAgent: mocks.streamAgentV2, V
 const sessionId = "550e8400-e29b-41d4-a716-446655440000";
 
 /** Posts one chat message through a route instance that reads AGENT_V2 as enabled. */
-async function post(): Promise<number> {
+async function send(): Promise<Response> {
   vi.stubEnv("AGENT_V2", "true");
   vi.resetModules();
   const { POST } = await import("./route");
-  const response = await POST(
+  return POST(
     new Request("http://localhost/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ session_id: sessionId, messages: [{ role: "user", content: "question" }] }),
     }),
   );
+}
+
+async function post(): Promise<number> {
+  const response = await send();
   await response.text();
   return response.status;
 }
@@ -102,6 +111,60 @@ it("gives up on loading stored history when the chat deadline passes", async () 
     await vi.advanceTimersByTimeAsync(1000);
     expect(await pending).toBe(504);
     expect(mocks.streamAgentV2).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Forty steps of parallel calls and cards can record more than one stored answer holds.
+it("saves a turn whose activity is too big to store by shrinking it, keeping the newest results", async () => {
+  mocks.streamAgentV2.mockImplementation(async function* () {
+    for (let step = 0; step < 130; step++) {
+      yield { type: "thinking", delta: `step ${step}` };
+      yield { type: "tool_start", name: "search", input: { query: `q${step}` } };
+      yield { type: "tool_end", name: "search", result: { results: [{ ref: `c:${step}`, text: "x".repeat(4_000) }] } };
+    }
+    yield { type: "done", message: "answer", tool_calls: [], citations: [] };
+  });
+
+  const response = await send();
+  const text = await response.text();
+  expect(text).toContain('"type":"done"');
+  const activity = mocks.appendExchange.mock.calls[0][4];
+  expect(() => activityBlockListSchema.parse(activity)).not.toThrow();
+  expect(new TextEncoder().encode(JSON.stringify({ activity, citations: [] })).length).toBeLessThanOrEqual(
+    MAX_MESSAGE_METADATA_BYTES,
+  );
+  expect(activity).toHaveLength(130);
+  expect(activity.some((block: { type: string }) => block.type === "thinking")).toBe(false);
+  expect(activity[0]).toMatchObject({ content: "search", input: { query: "q0" }, result: CLEARED_TOOL_RESULT });
+  expect(activity.at(-1).result.results[0].ref).toBe("c:129");
+});
+
+it("sends the answer when the deadline passes while the exchange is being saved", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubEnv("CHAT_TIMEOUT_MS", "1000");
+    let saveStarted!: () => void;
+    const started = new Promise<void>((resolve) => (saveStarted = resolve));
+    let finishSave!: () => void;
+    mocks.appendExchange.mockImplementation(() => {
+      saveStarted();
+      return new Promise<void>((resolve) => (finishSave = resolve));
+    });
+    mocks.streamAgentV2.mockImplementation(async function* () {
+      yield { type: "done", message: "answer", tool_calls: [], citations: [] };
+    });
+
+    const response = await send();
+    const body = response.text();
+    await started;
+    await vi.advanceTimersByTimeAsync(1000);
+    finishSave();
+    const text = await body;
+    expect(text).toContain('"type":"done"');
+    expect(text).not.toContain("Could not complete");
+    expect(mocks.appendExchange).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
   }

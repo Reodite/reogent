@@ -162,6 +162,9 @@ export function parseCostId(id: string): CostId {
   };
 }
 
+/** find_courses returns at most this many courses, so course search can't page past it. */
+export const COURSE_CAP = 50;
+
 /** Library hours records read back through get as p:hours/<branch title>. */
 export const HOURS_ID = "hours/";
 
@@ -181,7 +184,8 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         min_grade_avg: num(f.min_avg),
         max_grade_avg: num(f.max_avg),
         sort: q.sort === "distance" || q.sort === "date" ? undefined : q.sort,
-        limit: (q.offset ?? 0) + (q.limit ?? 5),
+        // One extra tells whether there is a next page.
+        limit: Math.min((q.offset ?? 0) + (q.limit ?? 5) + 1, COURSE_CAP),
       },
       s,
     );
@@ -419,10 +423,20 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 export async function search(q: SearchInput, s: SearchClient, now: Date = new Date()): Promise<Rec> {
   const limit = clampInt(q.limit, 5, 1, 20);
   const offset = clampInt(q.offset, 0, 0, MAX_OFFSET);
+  const wrong = (["type", "filter", "near", "date", "sort"] as const).filter(
+    (k) => q[k] !== undefined && q[k] !== null && typeof q[k] !== "string",
+  );
+  if (wrong.length) return { error: `${wrong.join(", ")} must be text, e.g. filter:"subject:CPSC level:300".` };
+  if (q.type === "course" && offset >= COURSE_CAP)
+    return {
+      results: [],
+      note: `Course search stops at the first ${COURSE_CAP} matches, so offset ${offset} is past the end. Narrow it with more words or filters (subject:, level:, term:) instead.`,
+    };
   const filter = parseFilter(q.filter);
   let records: Rec[];
   if (q.type) {
-    if (!SEARCHERS[q.type]) throw new Error(`Unknown type "${q.type}". Use one of: ${TYPES.join(", ")}.`);
+    if (!Object.hasOwn(SEARCHERS, q.type))
+      return { error: `Unknown type "${q.type}". Use one of: ${TYPES.join(", ")}.` };
     try {
       records = await SEARCHERS[q.type]({ ...q, limit, offset }, filter, s, now);
     } catch (error) {
@@ -447,10 +461,18 @@ export async function search(q: SearchInput, s: SearchClient, now: Date = new Da
   }
   const page = records.slice(offset, offset + limit).map((r) => compact(r) as Rec);
   const more = records.length > offset + limit;
+  // At the cap a full list may hide more matches that no offset reaches.
+  const capped = q.type === "course" && !more && records.length >= COURSE_CAP;
   return {
     results: page,
     ...(more ? { more: `offset ${offset + limit}` } : {}),
-    ...(page.length === 0 ? { note: "No matches. Try other words, a different type, or fewer filters." } : {}),
+    ...(capped
+      ? {
+          note: `Course search stops at the first ${COURSE_CAP} matches; there may be more. Narrow it with more words or filters (subject:, level:, term:).`,
+        }
+      : page.length === 0
+        ? { note: "No matches. Try other words, a different type, or fewer filters." }
+        : {}),
   };
 }
 
@@ -520,7 +542,7 @@ async function getPage(id: string, part: string | undefined, s: SearchClient): P
     markdown = doc.content_markdown;
     updated = doc.source_modified_at;
   } else {
-    const doc = (await s.index("pages").getDocument(key)) as unknown as Rec;
+    const doc = (await s.index("pages").getDocument(documentId(key, ref("d", id)))) as unknown as Rec;
     title = String(doc.title);
     url = String(doc.url);
     markdown = String(doc.text ?? "");
@@ -570,7 +592,7 @@ async function getCourse(code: string, part: string | undefined, s: SearchClient
 }
 
 async function getProgram(id: string, part: string | undefined, s: SearchClient): Promise<Rec> {
-  const doc = (await s.index("admission_programs").getDocument(id)) as unknown as Rec;
+  const doc = (await s.index("admission_programs").getDocument(documentId(id, ref("g", id)))) as unknown as Rec;
   const base = { ref: ref("g", id), title: doc.name, url: doc.url };
   if (!part) {
     return {
@@ -587,6 +609,15 @@ async function getProgram(id: string, part: string | undefined, s: SearchClient)
   return { ...base, part, ...(compact(req) as Rec) };
 }
 
+/** Meilisearch document ids are letters, digits, _ and -, at most 511 bytes. */
+const DOCUMENT_ID = /^[A-Za-z0-9_-]{1,511}$/;
+
+/** A ref's id as a Meilisearch document id; refuses anything else so it can't reach another API path. */
+function documentId(id: string, r: string): string {
+  if (!DOCUMENT_ID.test(id)) throw new Error(`"${r}" is not a ref search gave out. Use a ref from search results.`);
+  return id;
+}
+
 const DIRECT_INDEX: Partial<Record<Prefix, string>> = {
   b: "buildings",
   p: "poi",
@@ -598,7 +629,11 @@ const DIRECT_INDEX: Partial<Record<Prefix, string>> = {
 };
 
 /** Reads one record by ref. */
-export async function get(r: string, part: string | undefined, s: SearchClient): Promise<Rec> {
+export async function get(full: string, given: string | undefined, s: SearchClient): Promise<Rec> {
+  // "c:CPSC 110#grades" names a part as show does; refs never carry a raw "#" otherwise.
+  const hash = full.indexOf("#");
+  const r = hash === -1 ? full : full.slice(0, hash);
+  const part = given?.trim() || (hash === -1 ? undefined : full.slice(hash + 1).trim() || undefined);
   const parsed = parseRef(r);
   if (!parsed) throw new Error(`"${r}" is not a ref. Refs look like c:CPSC 110 or d:doc/123 and come from search.`);
   const { prefix, id } = parsed;
@@ -614,7 +649,7 @@ export async function get(r: string, part: string | undefined, s: SearchClient):
   if (!index) throw new Error(`Records of type ${prefix} have nothing more to read; the search result is complete.`);
   const doc = (await s
     .index(index)
-    .getDocument(id)
+    .getDocument(documentId(id, r))
     .catch(() => null)) as unknown as Rec | null;
   if (!doc) throw new Error(`Nothing more to read for ${r}; its search record is complete.`);
   return compact({ ref: r, ...doc }) as Rec;

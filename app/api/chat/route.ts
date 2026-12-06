@@ -14,6 +14,7 @@ import { getSchedule } from "@/src/server/schedules";
 import { getSearch } from "@/src/server/search";
 import { appendExchange, canWriteSession, createSession } from "@/src/server/sessions/store";
 import { generateSessionTitle } from "@/src/server/sessions/title";
+import { fitActivity } from "@/src/shared/user-data-schemas";
 import { json, readJson, requireJson, serverError } from "../http";
 
 const MAX_BODY_BYTES = 256 * 1024; // 256 KB
@@ -205,23 +206,30 @@ export async function POST(request: Request): Promise<Response> {
             if (call) call.result = event.result;
           }
           if (event.type === "done") {
+            let saved = false;
             if (lastUser) {
               persistencePending = true;
               try {
+                // A long turn can record more activity than one stored answer holds; it is
+                // shrunk rather than losing the whole exchange.
+                const stored = activity.length > 0 ? fitActivity(activity, event.citations) : [];
                 await appendExchange(
                   user.sub,
                   sessionId,
                   lastUser.content,
                   event.message,
-                  activity.length > 0 ? activity : undefined,
+                  stored.length > 0 ? stored : undefined,
                   event.citations,
                 );
+                saved = true;
               } finally {
                 persistencePending = false;
                 if (clientCancelled || request.signal.aborted || owner.signal.aborted) finalize();
               }
             }
-            if (clientCancelled || request.signal.aborted || owner.signal.aborted) {
+            // The deadline passing while the exchange was saved doesn't undo the save, so a
+            // student still connected gets the answer instead of a Retry that stores it twice.
+            if (clientCancelled || request.signal.aborted || (owner.signal.aborted && !saved)) {
               await cleanupIterator();
               return;
             }

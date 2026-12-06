@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { SearchClient } from "../core/types";
+import type { ActivityBlock, ChatMessage, ConverseMessage, SearchClient } from "../core/types";
 import type { LlmAdapter } from "../llm/types";
 import { streamAgent, toConverse, WAITING_FOR_ALLOW_MESSAGE } from "./loop";
 import { SYSTEM_PROMPT } from "./prompt";
@@ -29,7 +29,7 @@ it("runs every tool call in a step together, then answers with refs swapped for 
   llm.converseStream
     .mockImplementationOnce(async function* (req) {
       expect(req.system).toBe(SYSTEM_PROMPT);
-      expect(req.messages[0].content[0].text).toContain("December 5, 2026");
+      expect(req.messages[0].content.at(-1)?.text).toContain("December 5, 2026");
       yield { type: "text", delta: "Let me look." };
       yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "CPSC 110" } };
       yield { type: "tool_use", toolUseId: "b", name: "search", input: { query: "CPSC 121" } };
@@ -109,7 +109,7 @@ it("replays earlier tool results so old refs still cite, and clears the oldest p
     "user",
   ]);
   expect(JSON.stringify(convo[2])).toContain("Older result removed");
-  expect(convo.at(-1)?.content.map((b) => b.text)).toEqual(["[note]", "third"]);
+  expect(convo.at(-1)?.content.map((b) => b.text)).toEqual(["third", "[note]"]);
   expect([...citations.seeds.keys()]).toEqual(["c:CPSC 110"]);
 });
 
@@ -254,4 +254,83 @@ it("doesn't pause when the plan change was rejected", async () => {
     });
 
   expect((await run("add CPSC 999")).at(-1)).toMatchObject({ type: "done", message: "CPSC 999 doesn't exist." });
+});
+
+it("replays a result cleared when it was stored as the marker the model already knows", () => {
+  const convo = toConverse(
+    [
+      { role: "user", content: "first" },
+      {
+        role: "assistant",
+        content: "a",
+        activity: [
+          {
+            type: "tool_call",
+            content: "search",
+            input: { query: "x" },
+            result: { cleared: "Older result removed to save space. Search again if needed." },
+          },
+        ],
+      },
+      { role: "user", content: "second" },
+    ],
+    "[note]",
+    new CitationMap(),
+  );
+  expect(convo[2].content[0].toolResult?.content).toEqual([
+    { json: { cleared: "Older result removed to save space. Search again if needed." } },
+  ]);
+});
+
+// A turn's requests share the earlier turns' prefix with the next turn's, so the provider's
+// prompt cache carries across turns: only the newest question's note differs.
+it("sends earlier turns the same way every turn so the prompt cache carries across turns", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockImplementation(async (_name: string, input: { query?: string }) => ({
+    result: { results: [{ ref: `c:${input.query}`, title: "Course" }] },
+  }));
+  const firstRequests: ConverseMessage[][] = [];
+  let calls = 0;
+  llm.converseStream.mockImplementation(async function* (req) {
+    const last = req.messages.at(-1);
+    if (!last?.content.some((b) => b.toolResult)) {
+      firstRequests.push(structuredClone(req.messages));
+      calls++;
+      yield { type: "tool_use", toolUseId: `toolu_${calls}a`, name: "search", input: { query: `A${calls}` } };
+      yield { type: "tool_use", toolUseId: `toolu_${calls}b`, name: "search", input: { query: `B${calls}` } };
+      return;
+    }
+    yield { type: "text", delta: `Answer [c:A${calls}].` };
+  });
+
+  // Records the turn the way the chat route stores it.
+  const turn = async (history: ChatMessage[], now: Date): Promise<ChatMessage> => {
+    const activity: ActivityBlock[] = [];
+    let message = "";
+    for await (const event of streamAgent(history, { search: {} as SearchClient, now })) {
+      if (event.type === "tool_start") activity.push({ type: "tool_call", content: event.name, input: event.input });
+      if (event.type === "tool_end") {
+        const call = activity.find((a) => a.content === event.name && a.result === undefined);
+        if (call) call.result = event.result;
+      }
+      if (event.type === "done") message = event.message;
+    }
+    return { role: "assistant", content: message, activity };
+  };
+
+  const history: ChatMessage[] = [{ role: "user", content: "one" }];
+  history.push(await turn(history, new Date("2026-12-05T20:00:00Z")), { role: "user", content: "two" });
+  history.push(await turn(history, new Date("2026-12-05T21:07:00Z")), { role: "user", content: "three" });
+  await turn(history, new Date("2026-12-05T22:41:00Z"));
+
+  const [, second, third] = firstRequests;
+  // Everything before the second turn's question, and the question itself, is unchanged.
+  expect(third.slice(0, second.length - 1)).toEqual(second.slice(0, -1));
+  expect(third[second.length - 1].content).toEqual(second.at(-1)?.content.slice(0, -1));
+  const note = (request: ConverseMessage[]) => request.at(-1)?.content.at(-1)?.text;
+  expect(note(second)).toMatch(/^\[It is .* in Vancouver\.\]$/);
+  expect(note(third)).toMatch(/^\[It is .* in Vancouver\.\]$/);
+  expect(note(third)).not.toBe(note(second));
+  expect(third.at(-1)?.content[0].text).toBe("three");
 });

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyPlanEdits, isEditApplied, type EditablePlan } from "./plan-edits";
+import { applyPlanEdits, areEditsApplied, isEditApplied, type EditablePlan, type PlanEdit } from "./plan-edits";
 
 const plan: EditablePlan = {
   years: [
@@ -49,4 +49,19 @@ it("refuses edits that don't fit the plan", () => {
   expect(applyPlanEdits(plan, [{ action: "add", course: "MATH 100", year: 7, term: "w1" }])).toMatchObject({
     error: expect.stringContaining("outside"),
   });
+});
+
+it("sees a plan as already edited when a course has several edits", () => {
+  const edits: PlanEdit[] = [
+    { action: "add", course: "CPSC 210", year: 1, term: "w1" },
+    { action: "move", course: "CPSC 210", year: 2, term: "w1" },
+    { action: "remove", course: "CPSC 110" },
+    { action: "set_minor", program: "minor-math", title: "Math" },
+  ];
+  expect(areEditsApplied(plan, edits)).toBe(false);
+  const out = applyPlanEdits(plan, edits);
+  if ("error" in out) throw new Error(out.error);
+  // Edit by edit, the add no longer matches; the plan as a whole does.
+  expect(edits.map((e) => isEditApplied(out.plan, e))).toEqual([false, true, true, true]);
+  expect(areEditsApplied(out.plan, edits)).toBe(true);
 });

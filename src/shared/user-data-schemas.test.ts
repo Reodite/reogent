@@ -4,7 +4,9 @@ import { parseWith } from "./schema";
 import {
   activityBlockListSchema,
   citationListSchema,
+  CLEARED_TOOL_RESULT,
   degreePlanSchema,
+  fitActivity,
   savedScheduleSchema,
   sharerPersonDataSchema,
 } from "./user-data-schemas";
@@ -205,5 +207,33 @@ describe("user data schemas", () => {
     expect(citationListSchema.parse(citations)).toEqual(citations);
     expect(parseWith(activityBlockListSchema, [{ type: "unknown", content: "x" }]).ok).toBe(false);
     expect(parseWith(citationListSchema, [{ ...citations[0], index: 0 }]).ok).toBe(false);
+  });
+
+  it("fits a turn's activity into what one stored answer holds", () => {
+    const deep = (n: number): unknown => (n === 0 ? 1 : { a: deep(n - 1) });
+    const calls = Array.from({ length: 210 }, (_, i) => ({
+      type: "tool_call" as const,
+      content: "search",
+      input: { query: `q${i}` },
+      result: { n: i },
+    }));
+    const activity = [
+      { type: "thinking" as const, content: "x".repeat(40_000) },
+      { type: "tool_call" as const, content: "get", result: deep(20) },
+      ...calls,
+    ];
+    const before = JSON.stringify(activity);
+
+    const fitted = fitActivity(activity);
+    expect(() => activityBlockListSchema.parse(fitted)).not.toThrow();
+    // Thinking goes first, then the oldest blocks; the newest stay as they were.
+    expect(fitted).toHaveLength(200);
+    expect(fitted.some((block) => block.type === "thinking")).toBe(false);
+    expect(fitted.at(-1)).toEqual(calls.at(-1));
+    expect(JSON.stringify(activity)).toBe(before);
+
+    // A result the schema can't store is cleared rather than failing the whole save.
+    expect(fitActivity([activity[1]])).toEqual([{ type: "tool_call", content: "get", result: CLEARED_TOOL_RESULT }]);
+    expect(fitActivity([activity[0]])[0].content).toHaveLength(32_000);
   });
 });

@@ -114,7 +114,7 @@ describe("PUT /api/plan", () => {
     expect(savePlan).not.toHaveBeenCalled();
   });
 
-  // The endpoint checks the plan's shape only, so any program id saves.
+  // The endpoint checks program ids against the planner's registry, not only the plan's shape.
   it("400 when the plan names a program the planner doesn't have", async () => {
     const bogus = { ...PLAN, major: "not-a-program", faculty: "The Faculty of Science" };
     expect((await PUT(req({ method: "PUT", body: JSON.stringify(bogus) }))).status).toBe(400);

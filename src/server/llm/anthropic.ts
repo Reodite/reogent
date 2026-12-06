@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { ContentBlock, ConverseMessage, ToolSpec } from "../core/types";
 import type { ConverseStreamEvent, LlmAdapter } from "./types";
+import { UsageReporter } from "./usage";
 
 type AnthropicMessage = Anthropic.MessageParam;
 type AnthropicContent = Anthropic.ContentBlockParam;
@@ -47,17 +48,34 @@ function toAnthropicMessages(messages: ConverseMessage[]): AnthropicMessage[] {
 }
 
 /** Puts a cache breakpoint on the conversation's last block, so each step of a tool loop
- * reads the earlier steps from cache and pays full price only for the new tail. With the
- * tools and system breakpoints this makes three of Anthropic's four. */
+ * reads the earlier steps from cache and pays full price only for the new tail, and a second
+ * one where the next request will find a cache entry. Anthropic looks back only about 20
+ * blocks from a breakpoint for an earlier entry, and a step with many parallel calls adds
+ * more than that. With the tools and system breakpoints this makes Anthropic's four. */
 function withCachedTail(messages: AnthropicMessage[]): AnthropicMessage[] {
-  const last = messages.at(-1);
+  const lastIndex = messages.length - 1;
+  const last = messages[lastIndex];
   if (!last || typeof last.content === "string" || last.content.length === 0) return messages;
-  const content = [...last.content];
-  content[content.length - 1] = {
-    ...content[content.length - 1],
-    cache_control: { type: "ephemeral" },
-  } as AnthropicContent;
-  return [...messages.slice(0, -1), { ...last, content }];
+  const out = [...messages];
+  const mark = (index: number, block: number) => {
+    const message = out[index];
+    if (typeof message.content === "string" || !message.content[block]) return;
+    const content = [...message.content];
+    content[block] = { ...content[block], cache_control: { type: "ephemeral" } } as AnthropicContent;
+    out[index] = { ...message, content };
+  };
+  if (last.content.some((block) => block.type === "tool_result")) {
+    // A tool step added the assistant's calls and these results: the previous request ended
+    // just before them, and its tail is already cached.
+    const previous = out[lastIndex - 2];
+    if (previous && typeof previous.content !== "string") mark(lastIndex - 2, previous.content.length - 1);
+  } else if (last.content.length > 1) {
+    // A new question ends with the turn's context note, which later turns replay without:
+    // the block before the note is where the next turn's request stops matching this one.
+    mark(lastIndex, last.content.length - 2);
+  }
+  mark(lastIndex, last.content.length - 1);
+  return out;
 }
 
 function toAnthropicTools(specs: ToolSpec[]): AnthropicTool[] {
@@ -164,11 +182,35 @@ export function createAnthropicAdapter(): LlmAdapter {
     let currentToolId = "";
     let currentToolName = "";
     let currentToolInput = "";
+    // Usage is reported as it arrives, so a step stopped part way still counts what it used.
+    const usage = new UsageReporter();
+    const known = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
+    const reportUsage = (next: {
+      input_tokens?: number | null;
+      output_tokens?: number | null;
+      cache_creation_input_tokens?: number | null;
+      cache_read_input_tokens?: number | null;
+    }) => {
+      known.input = next.input_tokens ?? known.input;
+      known.output = next.output_tokens ?? known.output;
+      known.cacheWrite = next.cache_creation_input_tokens ?? known.cacheWrite;
+      known.cacheRead = next.cache_read_input_tokens ?? known.cacheRead;
+      const input = known.input + known.cacheWrite + known.cacheRead;
+      return usage.report({
+        totalTokens: input + known.output,
+        inputTokens: input,
+        outputTokens: known.output,
+        cachedTokens: known.cacheRead,
+      });
+    };
 
     try {
       for await (const event of stream) {
         req.signal?.throwIfAborted();
-        if (event.type === "content_block_start") {
+        if (event.type === "message_start" || event.type === "message_delta") {
+          const reported = reportUsage(event.type === "message_start" ? event.message.usage : event.usage);
+          if (reported) yield reported;
+        } else if (event.type === "content_block_start") {
           const block = event.content_block;
           if (block.type === "thinking") {
             // Thinking block start; deltas follow
@@ -201,15 +243,8 @@ export function createAnthropicAdapter(): LlmAdapter {
           }
         } else if (event.type === "message_stop") {
           const msg = await stream.finalMessage();
-          const tokens = totalTokens(msg.usage);
-          if (tokens !== undefined)
-            yield {
-              type: "usage",
-              totalTokens: tokens,
-              inputTokens: tokens - msg.usage.output_tokens,
-              outputTokens: msg.usage.output_tokens,
-              cachedTokens: msg.usage.cache_read_input_tokens ?? 0,
-            };
+          const reported = msg.usage ? reportUsage(msg.usage) : undefined;
+          if (reported) yield reported;
           const reason = msg.stop_reason === "tool_use" ? "tool_use" : "end_turn";
           yield { type: "stop", reason };
         }

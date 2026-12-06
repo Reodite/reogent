@@ -64,7 +64,18 @@ export function recordsIn(value: unknown, out: Record<string, unknown>[] = []): 
   return out;
 }
 
-const MARKER = /\[([a-z]:[^[\]\n]{1,160})\]/g;
+/** The longest bracket read as a citation; several cost or hours refs together run to a few hundred characters. */
+const MARKER_MAX = 1000;
+const MARKER = new RegExp(`\\[([a-z]:[^[\\]\\n]{1,${MARKER_MAX}})\\]`, "g");
+
+/** One spelling per ref: "c: cpsc110" and "c:CPSC_V 110" read as "c:CPSC 110". */
+export function canonicalRef(value: string): string {
+  const parsed = parseRef(value);
+  if (!parsed) return value.trim();
+  if (parsed.prefix !== "c") return ref(parsed.prefix, parsed.id);
+  const m = /^([A-Za-z]{2,5})(?:_V)?\s*(\d{3}[A-Za-z]?)$/.exec(parsed.id);
+  return ref("c", m ? `${m[1].toUpperCase()} ${m[2].toUpperCase()}` : parsed.id);
+}
 
 /** Whether an unknown ref reads like a record id rather than prose such as "[h:mm]".
  * Tool ids carry a digit, a capital, or a separator ("c:CPSC 110", "d:doc/7", "g:bsc-cpsc"). */
@@ -83,7 +94,8 @@ export class CitationMap {
   learn(result: unknown, tool: string) {
     for (const rec of recordsIn(result)) {
       const seed = seedFor(rec, tool);
-      if (seed && !this.seeds.has(String(rec.ref))) this.seeds.set(String(rec.ref), seed);
+      const key = canonicalRef(String(rec.ref));
+      if (seed && !this.seeds.has(key)) this.seeds.set(key, seed);
     }
   }
 
@@ -114,7 +126,7 @@ export class CitationMap {
     return text.replace(MARKER, (whole, inner: string) => {
       const parts = inner
         .split(/\s*[,;]\s*/)
-        .map((p) => p.trim())
+        .map(canonicalRef)
         .filter(Boolean);
       if (!parts.every((p) => parseRef(p))) return whole;
       if (!parts.some((p) => this.seeds.has(p) || looksLikeId(p))) return whole;
@@ -132,7 +144,10 @@ export class CitationStream {
   push(delta: string): string {
     const text = this.pending + delta;
     const open = text.lastIndexOf("[");
-    const holdFrom = open !== -1 && !text.includes("]", open) && text.length - open <= 160 ? open : text.length;
+    // Hold only what could still become a marker: "[", "[c", "[c:..." with no newline yet.
+    const tail = open === -1 ? "" : text.slice(open);
+    const holdFrom =
+      open !== -1 && tail.length <= MARKER_MAX + 1 && /^\[(?:[a-z](?::[^[\]\n]*)?)?$/.test(tail) ? open : text.length;
     this.pending = text.slice(holdFrom);
     return this.map.rewrite(text.slice(0, holdFrom));
   }

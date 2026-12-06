@@ -88,6 +88,20 @@ export function applyPlanEdits<P extends EditablePlan>(plan: P, edits: PlanEdit[
   return { plan: { ...plan, years, faculty, major, minor } };
 }
 
+/**
+ * Whether the plan already looks as it would after all the edits. Only the last edit of
+ * each course (or of the major or minor) counts, so [add X to Year 1, move X to Year 2] is
+ * applied when X is in Year 2.
+ */
+export function areEditsApplied(plan: EditablePlan, edits: PlanEdit[]): boolean {
+  const last = new Map<string, PlanEdit>();
+  for (const edit of edits) {
+    const key = edit.action === "set_major" || edit.action === "set_minor" ? edit.action : `course:${edit.course}`;
+    last.set(key, edit);
+  }
+  return [...last.values()].every((edit) => isEditApplied(plan, edit));
+}
+
 /** Whether the plan already reflects an edit, so a reloaded card can show it as applied. */
 export function isEditApplied(plan: EditablePlan, edit: PlanEdit): boolean {
   switch (edit.action) {
