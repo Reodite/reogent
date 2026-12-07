@@ -49,6 +49,8 @@ function renderProgress(progress: IngestProgress) {
     currentStage = "preparing";
   } else if (progress.type === "documents") {
     currentStage = `indexed ${progress.count} docs`;
+  } else if (progress.type === "diff") {
+    currentStage = `${progress.added} new, ${progress.changed} changed, ${progress.unchanged} unchanged, ${progress.deleted} deleted`;
   } else if (progress.type === "index-complete") {
     currentStage = "complete";
     process.stdout.write("\r\x1b[2K");
@@ -60,7 +62,12 @@ function renderProgress(progress: IngestProgress) {
 }
 
 async function ingest() {
-  if (process.argv.length > 2) throw new Error("Ingest does not accept arguments");
+  const args = process.argv.slice(2);
+  const diffOnly = args.includes("--diff");
+  const rebuild = args.includes("--rebuild");
+  const unknown = args.filter((arg) => arg !== "--diff" && arg !== "--rebuild");
+  if (unknown.length > 0) throw new Error(`Ingest does not accept ${unknown.join(" ")}`);
+  if (diffOnly && rebuild) throw new Error("Choose either --diff or --rebuild");
   const spinnerTimer = process.stdout.isTTY
     ? setInterval(() => {
         frame = (frame + 1) % spinner.length;
@@ -69,6 +76,8 @@ async function ingest() {
   const renderTimer = process.stdout.isTTY ? setInterval(renderCurrentLine, 100) : undefined;
   try {
     await runIngest(modules, getAdminSearch(), dataStore(), {
+      diffOnly,
+      rebuild,
       onProgress: renderProgress,
       onLog: (message) => writeAroundProgress(() => console.log(message)),
       onError: (message) => writeAroundProgress(() => console.error(message)),

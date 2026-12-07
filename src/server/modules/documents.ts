@@ -214,6 +214,7 @@ export const documents: DatasetModule = {
     {
       index: "documents",
       replace: true,
+      diffExclude: ["content_markdown", "search_sections"],
       settings: {
         searchableAttributes: ["title", "search_sections"],
         filterableAttributes: ["subcategory", "hostname", "source_id", "original_id", "source_url"],
