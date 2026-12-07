@@ -11,11 +11,12 @@ type Rec = Record<string, unknown>;
 
 const TOOLS = new Map<string, ToolDef>(modules.flatMap((m) => m.tools).map((t) => [t.spec.name, t]));
 
-/** Runs an existing dataset tool by name. */
-export function run(name: string, input: Rec, search: SearchClient): Promise<Rec> {
+/** Runs an existing dataset tool by name. Dataset tools take no signal, so an aborted call stops before it starts. */
+export async function run(name: string, input: Rec, search: SearchClient, signal?: AbortSignal): Promise<Rec> {
+  signal?.throwIfAborted();
   const tool = TOOLS.get(name);
   if (!tool) throw new Error(`Unknown tool ${name}`);
-  return tool.execute(input, search) as Promise<Rec>;
+  return (await tool.execute(input, search)) as Rec;
 }
 
 const DROP =
@@ -120,7 +121,13 @@ function dateRange(date?: string): { from?: string; to?: string } {
   return { from, to: to || from };
 }
 
-type Searcher = (q: SearchInput, f: Record<string, string>, s: SearchClient, now: Date) => Promise<Rec[]>;
+type Searcher = (
+  q: SearchInput,
+  f: Record<string, string>,
+  s: SearchClient,
+  now: Date,
+  signal?: AbortSignal,
+) => Promise<Rec[]>;
 
 /** The calendar year on a date in Vancouver. */
 export function vancouverYear(now: Date): number {
@@ -169,7 +176,7 @@ export const COURSE_CAP = 50;
 export const HOURS_ID = "hours/";
 
 const SEARCHERS: Record<RecordType, Searcher> = {
-  async course(q, f, s) {
+  async course(q, f, s, _now, signal) {
     const res = await run(
       "find_courses",
       {
@@ -188,18 +195,19 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         limit: Math.min((q.offset ?? 0) + (q.limit ?? 5) + 1, COURSE_CAP),
       },
       s,
+      signal,
     );
     return ((res.courses as Rec[]) ?? []).map(courseSummary);
   },
-  async program(q, f, s) {
-    const res = await run("find_programs", { query: q.query, degree: f.degree, limit: 20 }, s);
+  async program(q, f, s, _now, signal) {
+    const res = await run("find_programs", { query: q.query, degree: f.degree, limit: 20 }, s, signal);
     return ((res.programs as Rec[]) ?? []).map((p) => ({ ref: ref("g", String(p.id)), ...p }));
   },
-  async building(q, _f, s) {
-    const res = await run("find_building", { query: q.query }, s);
+  async building(q, _f, s, _now, signal) {
+    const res = await run("find_building", { query: q.query }, s, signal);
     return [{ ref: ref("b", String(res.code)), ...res }];
   },
-  async place(q, f, s) {
+  async place(q, f, s, _now, signal) {
     const res = await run(
       "find_places",
       {
@@ -213,18 +221,19 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         limit: 20,
       },
       s,
+      signal,
     );
     const parking = f.category === "parking";
     return ((res[parking ? "parking" : "places"] as Rec[]) ?? []).map(withRef(parking ? "z" : "p", "id"));
   },
-  async food(q, _f, s) {
-    const res = await run("find_food", { query: q.query || undefined, near_building: q.near, limit: 20 }, s);
+  async food(q, _f, s, _now, signal) {
+    const res = await run("find_food", { query: q.query || undefined, near_building: q.near, limit: 20 }, s, signal);
     return ((res.places as Rec[]) ?? []).map(withRef("f", "id"));
   },
-  async parking(q, f, s, now) {
-    return SEARCHERS.place(q, { ...f, category: "parking" }, s, now);
+  async parking(q, f, s, now, signal) {
+    return SEARCHERS.place(q, { ...f, category: "parking" }, s, now, signal);
   },
-  async space(q, f, s) {
+  async space(q, f, s, _now, signal) {
     const res = await run(
       "find_study_spaces",
       {
@@ -239,33 +248,35 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         limit: 20,
       },
       s,
+      signal,
     );
     return ((res.spaces as Rec[]) ?? []).map((r) => ({
       ...withRef("s", "id")(r),
       ...(res.kind ? { kind: res.kind } : {}),
     }));
   },
-  async person(q, _f, s) {
-    const res = await run("find_person", { query: q.query, limit: 20 }, s);
+  async person(q, _f, s, _now, signal) {
+    const res = await run("find_person", { query: q.query, limit: 20 }, s, signal);
     return ((res.people as Rec[]) ?? []).map(withRef("h", "id"));
   },
-  async event(q, f, s) {
+  async event(q, f, s, _now, signal) {
     const { from, to } = dateRange(q.date);
     const res = await run(
       "find_events",
       { query: q.query || undefined, from_date: from, to_date: to, category: f.category, limit: 30 },
       s,
+      signal,
     );
     return ((res.events as Rec[]) ?? []).map((e) => ({
       ...withRef("e", "id")(e),
       text: String(e.text ?? "").slice(0, 200),
     }));
   },
-  async date(q, f, s) {
-    const res = await run("get_key_dates", { query: q.query || undefined, kind: f.kind, limit: 20 }, s);
+  async date(q, f, s, _now, signal) {
+    const res = await run("get_key_dates", { query: q.query || undefined, kind: f.kind, limit: 20 }, s, signal);
     return ((res.dates as Rec[]) ?? []).map((d) => ({ ...withRef("k", "id")(d), url: d.source_url }));
   },
-  async cost(q, f, s, now) {
+  async cost(q, f, s, now, signal) {
     const student = f.student ?? f.student_type;
     const kind = f.kind ?? (student ? "tuition" : "estimate");
     const year = num(f.year) ?? vancouverYear(now);
@@ -282,16 +293,17 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         fees_student_type: kind === "fees" ? student : undefined,
       },
       s,
+      signal,
     );
     const id = costId({ kind, query: q.query, student, year: kind === "tuition" ? year : undefined });
     return [{ ref: ref("t", id), title: `${kind} ${q.query}`.trim(), ...res }];
   },
-  async hours(q, _f, s) {
-    const res = await run("get_library_hours", { query: q.query || undefined, date: q.date, limit: 20 }, s);
+  async hours(q, _f, s, _now, signal) {
+    const res = await run("get_library_hours", { query: q.query || undefined, date: q.date, limit: 20 }, s, signal);
     return ((res.branches as Rec[]) ?? []).map(hoursRecord);
   },
-  async page(q, _f, s) {
-    return searchPages(q, s);
+  async page(q, _f, s, _now, signal) {
+    return searchPages(q, s, signal);
   },
 };
 
@@ -312,9 +324,9 @@ function hoursRecord(b: Rec): Rec {
 }
 
 /** One library branch's hours by title; part may name another date as YYYY-MM-DD. */
-async function getHours(title: string, part: string | undefined, s: SearchClient): Promise<Rec> {
+async function getHours(title: string, part: string | undefined, s: SearchClient, signal?: AbortSignal): Promise<Rec> {
   const date = part && /^\d{4}-\d{2}-\d{2}$/.test(part.trim()) ? part.trim() : undefined;
-  const res = await run("get_library_hours", { query: title, date, limit: 20 }, s);
+  const res = await run("get_library_hours", { query: title, date, limit: 20 }, s, signal);
   const branches = (res.branches as Rec[]) ?? [];
   const branch = branches.find((b) => String(b.title) === title);
   if (!branch) throw new Error(`No library branch named "${title}". Search with type hours to find it.`);
@@ -343,19 +355,23 @@ export function keywords(query: string): string {
 }
 
 /** Keyword search over documents and pages, hybrid when MEILI_EMBEDDER names an embedder on both indexes. */
-async function searchPages(q: SearchInput, s: SearchClient): Promise<Rec[]> {
+async function searchPages(q: SearchInput, s: SearchClient, signal?: AbortSignal): Promise<Rec[]> {
   const embedder = process.env.MEILI_EMBEDDER;
-  const res = await s.multiSearch({
-    federation: { limit: 20, offset: 0 },
-    queries: PAGE_INDEXES.map((indexUid) => ({
-      indexUid,
-      q: embedder ? q.query : keywords(q.query),
-      attributesToCrop: indexUid === "documents" ? ["search_sections"] : ["text"],
-      cropLength: 40,
-      attributesToRetrieve: ["original_id", "id", "title", "source_url", "url", "source_modified_at", "date"],
-      ...(embedder ? { hybrid: { embedder, semanticRatio: 0.5 } } : {}),
-    })),
-  });
+  signal?.throwIfAborted();
+  const res = await s.multiSearch(
+    {
+      federation: { limit: 20, offset: 0 },
+      queries: PAGE_INDEXES.map((indexUid) => ({
+        indexUid,
+        q: embedder ? q.query : keywords(q.query),
+        attributesToCrop: indexUid === "documents" ? ["search_sections"] : ["text"],
+        cropLength: 40,
+        attributesToRetrieve: ["original_id", "id", "title", "source_url", "url", "source_modified_at", "date"],
+        ...(embedder ? { hybrid: { embedder, semanticRatio: 0.5 } } : {}),
+      })),
+    },
+    { signal },
+  );
   const seen = new Set<string>();
   const out: Rec[] = [];
   for (const hit of res.hits as Rec[]) {
@@ -388,21 +404,27 @@ const ENTITIES: Record<string, (hit: Rec) => Rec> = {
 };
 
 /** One ranked list across pages and the entity indexes; weak entity matches are dropped. */
-async function searchAll(q: SearchInput, s: SearchClient): Promise<Rec[]> {
+async function searchAll(q: SearchInput, s: SearchClient, signal?: AbortSignal): Promise<Rec[]> {
+  signal?.throwIfAborted();
   const [pages, entities] = await Promise.all([
-    searchPages(q, s).catch(() => [] as Rec[]),
+    searchPages(q, s, signal).catch(() => [] as Rec[]),
     s
-      .multiSearch({
-        federation: { limit: 10 },
-        queries: Object.keys(ENTITIES).map((indexUid) => ({
-          indexUid,
-          q: keywords(q.query),
-          rankingScoreThreshold: 0.85,
-        })),
-      })
+      .multiSearch(
+        {
+          federation: { limit: 10 },
+          queries: Object.keys(ENTITIES).map((indexUid) => ({
+            indexUid,
+            q: keywords(q.query),
+            rankingScoreThreshold: 0.85,
+          })),
+        },
+        { signal },
+      )
       .then((r) => r.hits as Rec[])
       .catch(() => [] as Rec[]),
   ]);
+  // Both halves stand in empty lists for failures; an abort is not an empty result.
+  signal?.throwIfAborted();
   const hits = entities.map((h) => ENTITIES[String((h._federation as Rec).indexUid)](h));
   return [...hits.slice(0, 5), ...pages];
 }
@@ -418,9 +440,14 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 
 /**
  * Runs a search and returns at most `limit` compact records plus how to get more. `now` is
- * the caller's clock, for searches that depend on the date.
+ * the caller's clock, for searches that depend on the date; `signal` stops it between lookups.
  */
-export async function search(q: SearchInput, s: SearchClient, now: Date = new Date()): Promise<Rec> {
+export async function search(
+  q: SearchInput,
+  s: SearchClient,
+  now: Date = new Date(),
+  signal?: AbortSignal,
+): Promise<Rec> {
   const limit = clampInt(q.limit, 5, 1, 20);
   const offset = clampInt(q.offset, 0, 0, MAX_OFFSET);
   const wrong = (["type", "filter", "near", "date", "sort"] as const).filter(
@@ -438,7 +465,7 @@ export async function search(q: SearchInput, s: SearchClient, now: Date = new Da
     if (!Object.hasOwn(SEARCHERS, q.type))
       return { error: `Unknown type "${q.type}". Use one of: ${TYPES.join(", ")}.` };
     try {
-      records = await SEARCHERS[q.type]({ ...q, limit, offset }, filter, s, now);
+      records = await SEARCHERS[q.type]({ ...q, limit, offset }, filter, s, now, signal);
     } catch (error) {
       // Dataset tools throw "No ... matched" for empty results; that is data, not a failure.
       if (error instanceof Error && /^No /.test(error.message)) records = [];
@@ -457,7 +484,7 @@ export async function search(q: SearchInput, s: SearchClient, now: Date = new Da
       return {
         error: `${unused.join(", ")} only work with a type. Pass type too: e.g. course for subject:/level: filters or a grade sort; place, food or space for near; event, hours or space for date; cost for kind:/student:/year:.`,
       };
-    records = await searchAll(q, s);
+    records = await searchAll(q, s, signal);
   }
   const page = records.slice(offset, offset + limit).map((r) => compact(r) as Rec);
   const more = records.length > offset + limit;
@@ -529,19 +556,20 @@ function pickPart(parts: { name: string; text: string }[], part?: string) {
   );
 }
 
-async function getPage(id: string, part: string | undefined, s: SearchClient): Promise<Rec> {
+async function getPage(id: string, part: string | undefined, s: SearchClient, signal?: AbortSignal): Promise<Rec> {
   const [index, key] = [id.slice(0, id.indexOf("/")), id.slice(id.indexOf("/") + 1)];
   let title: string;
   let url: string;
   let markdown: string;
   let updated: unknown;
   if (index === "doc") {
-    const doc = (await run("get_document", { article_id: key }, s)) as unknown as DocumentDoc;
+    const doc = (await run("get_document", { article_id: key }, s, signal)) as unknown as DocumentDoc;
     title = doc.title;
     url = doc.source_url;
     markdown = doc.content_markdown;
     updated = doc.source_modified_at;
   } else {
+    signal?.throwIfAborted();
     const doc = (await s.index("pages").getDocument(documentId(key, ref("d", id)))) as unknown as Rec;
     title = String(doc.title);
     url = String(doc.url);
@@ -562,9 +590,9 @@ async function getPage(id: string, part: string | undefined, s: SearchClient): P
   };
 }
 
-async function getCourse(code: string, part: string | undefined, s: SearchClient): Promise<Rec> {
+async function getCourse(code: string, part: string | undefined, s: SearchClient, signal?: AbortSignal): Promise<Rec> {
   if (part === "prereqs") {
-    const tree = await run("get_prereq_tree", { course_code: code }, s);
+    const tree = await run("get_prereq_tree", { course_code: code }, s, signal);
     const nodes = ((tree.nodes as Rec[]) ?? []).filter((n) => n.kind === "course" && n.depth !== 0);
     return {
       ref: ref("c", code),
@@ -572,7 +600,7 @@ async function getCourse(code: string, part: string | undefined, s: SearchClient
       prerequisite_courses: nodes.map((n) => `${n.code}${n.title ? ` ${n.title}` : ""}`).slice(0, 40),
     };
   }
-  const c = await run("get_course", { course_code: code, include_grades: part === "grades" }, s);
+  const c = await run("get_course", { course_code: code, include_grades: part === "grades" }, s, signal);
   const base = courseSummary(c);
   if (part === "sections") {
     return { ref: base.ref, part, sections: compact(((c.sections as Rec[]) ?? []).slice(0, 40)) };
@@ -591,7 +619,8 @@ async function getCourse(code: string, part: string | undefined, s: SearchClient
   return { ...base, session: c.session, note: c.note, parts: ["sections", "grades", "prereqs"] };
 }
 
-async function getProgram(id: string, part: string | undefined, s: SearchClient): Promise<Rec> {
+async function getProgram(id: string, part: string | undefined, s: SearchClient, signal?: AbortSignal): Promise<Rec> {
+  signal?.throwIfAborted();
   const doc = (await s.index("admission_programs").getDocument(documentId(id, ref("g", id)))) as unknown as Rec;
   const base = { ref: ref("g", id), title: doc.name, url: doc.url };
   if (!part) {
@@ -601,8 +630,10 @@ async function getProgram(id: string, part: string | undefined, s: SearchClient)
       parts: "admission requirements: pass a province, country or curriculum as part, e.g. BC, Ontario, IB",
     };
   }
-  const req = await run("get_admission_requirements", { program: String(doc.name), location: part }, s).catch(
+  const req = await run("get_admission_requirements", { program: String(doc.name), location: part }, s, signal).catch(
     (error: Error) => {
+      // An abort is not a wrong location.
+      signal?.throwIfAborted();
       throw new Error(`${error.message}. Name the province, country or curriculum in full, e.g. British Columbia.`);
     },
   );
@@ -628,8 +659,13 @@ const DIRECT_INDEX: Partial<Record<Prefix, string>> = {
   k: "key_dates",
 };
 
-/** Reads one record by ref. */
-export async function get(full: string, given: string | undefined, s: SearchClient): Promise<Rec> {
+/** Reads one record by ref; `signal` stops it between lookups. */
+export async function get(
+  full: string,
+  given: string | undefined,
+  s: SearchClient,
+  signal?: AbortSignal,
+): Promise<Rec> {
   // "c:CPSC 110#grades" names a part as show does; refs never carry a raw "#" otherwise.
   const hash = full.indexOf("#");
   const r = hash === -1 ? full : full.slice(0, hash);
@@ -637,16 +673,18 @@ export async function get(full: string, given: string | undefined, s: SearchClie
   const parsed = parseRef(r);
   if (!parsed) throw new Error(`"${r}" is not a ref. Refs look like c:CPSC 110 or d:doc/123 and come from search.`);
   const { prefix, id } = parsed;
-  if (prefix === "c") return getCourse(id, part, s);
-  if (prefix === "d") return getPage(id, part, s);
-  if (prefix === "g") return getProgram(id, part, s);
-  if (prefix === "p" && id.startsWith(HOURS_ID)) return getHours(decodePart(id.slice(HOURS_ID.length)), part, s);
+  if (prefix === "c") return getCourse(id, part, s, signal);
+  if (prefix === "d") return getPage(id, part, s, signal);
+  if (prefix === "g") return getProgram(id, part, s, signal);
+  if (prefix === "p" && id.startsWith(HOURS_ID))
+    return getHours(decodePart(id.slice(HOURS_ID.length)), part, s, signal);
   if (prefix === "b") {
-    const b = await run("find_building", { query: id }, s);
+    const b = await run("find_building", { query: id }, s, signal);
     return compact({ ref: r, ...b }) as Rec;
   }
   const index = DIRECT_INDEX[prefix];
   if (!index) throw new Error(`Records of type ${prefix} have nothing more to read; the search result is complete.`);
+  signal?.throwIfAborted();
   const doc = (await s
     .index(index)
     .getDocument(documentId(id, r))

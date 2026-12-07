@@ -3,10 +3,16 @@ import { parseProfile } from "./profile";
 import { parseWith } from "./schema";
 import {
   activityBlockListSchema,
+  ANSWER_CUT_MARKER,
   citationListSchema,
   CLEARED_TOOL_RESULT,
   degreePlanSchema,
   fitActivity,
+  fitAnswer,
+  fitCitations,
+  fitExchange,
+  MAX_MESSAGE_METADATA_BYTES,
+  MAX_STORED_MESSAGE,
   savedScheduleSchema,
   sharerPersonDataSchema,
 } from "./user-data-schemas";
@@ -235,5 +241,72 @@ describe("user data schemas", () => {
     // A result the schema can't store is cleared rather than failing the whole save.
     expect(fitActivity([activity[1]])).toEqual([{ type: "tool_call", content: "get", result: CLEARED_TOOL_RESULT }]);
     expect(fitActivity([activity[0]])[0].content).toHaveLength(32_000);
+  });
+
+  it("cuts an answer too long to store, with a marker, without splitting a citation or a character", () => {
+    expect(fitAnswer("short [1]")).toBe("short [1]");
+    const room = MAX_STORED_MESSAGE - ANSWER_CUT_MARKER.length;
+    const atMarker = fitAnswer(`${"a".repeat(room - 3)} [12, 3] ${"tail ".repeat(100)}`);
+    expect(atMarker).toBe(`${"a".repeat(room - 3)}${ANSWER_CUT_MARKER}`);
+    const atEmoji = fitAnswer(`${"a".repeat(room - 1)}😀${"b".repeat(100)}`);
+    expect(atEmoji).toBe(`${"a".repeat(room - 1)}${ANSWER_CUT_MARKER}`);
+    expect(fitAnswer("x".repeat(MAX_STORED_MESSAGE + 1)).length).toBeLessThanOrEqual(MAX_STORED_MESSAGE);
+  });
+
+  it("keeps the citations an answer references when there are more than one answer stores", () => {
+    const citations = Array.from({ length: 230 }, (_, i) => ({
+      index: i + 1,
+      label: `Source ${i + 1}`,
+      kind: "page",
+      used: true,
+      tool: "search",
+    }));
+    const before = JSON.stringify(citations);
+    const fitted = fitCitations(citations, "See [229] and [1, 7].");
+    expect(() => citationListSchema.parse(fitted)).not.toThrow();
+    expect(fitted).toHaveLength(200);
+    // Unreferenced ones go from the end; numbers are kept so markers still match.
+    expect(fitted?.map((c) => c.index)).toEqual([...Array.from({ length: 199 }, (_, i) => i + 1), 229]);
+    expect(JSON.stringify(citations)).toBe(before);
+    expect(fitCitations(null, "x")).toBeNull();
+  });
+
+  it("fits a citation the schema rejects instead of failing the save", () => {
+    const fitted = fitCitations(
+      [
+        { index: 1, label: "L".repeat(2_000), kind: "page", used: true, tool: "search" },
+        { index: 2, label: "ok", kind: "page", used: true, tool: "search", source_url: "u".repeat(3_000) },
+        { index: 3, label: "ok", kind: "", used: true, tool: "search" },
+      ],
+      "[1] [2] [3]",
+    );
+    expect(fitted).toEqual([
+      { index: 1, label: "L".repeat(1_024), kind: "page", used: true, tool: "search" },
+      { index: 2, label: "ok", kind: "page", used: true, tool: "search" },
+    ]);
+  });
+
+  it("keeps citations and activity together within the metadata limit", () => {
+    const citations = Array.from({ length: 200 }, (_, i) => ({
+      index: i + 1,
+      label: "L".repeat(1_024),
+      kind: "page",
+      used: true,
+      tool: "search",
+      source_url: `https://example.com/${"p".repeat(2_000)}`,
+    }));
+    const activity = Array.from({ length: 50 }, (_, i) => ({
+      type: "tool_call" as const,
+      content: "search",
+      result: { text: "x".repeat(5_000), i },
+    }));
+    const stored = fitExchange("Only [200].", activity, citations);
+    expect(stored.citations?.map((c) => c.index)).toContain(200);
+    expect(stored.citations?.length).toBeLessThan(200);
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ activity: stored.activity, citations: stored.citations }),
+    ).length;
+    expect(bytes).toBeLessThanOrEqual(MAX_MESSAGE_METADATA_BYTES);
+    expect(stored.message).toBe("Only [200].");
   });
 });

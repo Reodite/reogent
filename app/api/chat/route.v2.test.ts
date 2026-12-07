@@ -2,8 +2,11 @@
 // same name. The route records those calls and their results for session history.
 import {
   activityBlockListSchema,
+  ANSWER_CUT_MARKER,
+  citationListSchema,
   CLEARED_TOOL_RESULT,
   MAX_MESSAGE_METADATA_BYTES,
+  MAX_STORED_MESSAGE,
 } from "@/src/shared/user-data-schemas";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -139,6 +142,36 @@ it("saves a turn whose activity is too big to store by shrinking it, keeping the
   expect(activity.some((block: { type: string }) => block.type === "thinking")).toBe(false);
   expect(activity[0]).toMatchObject({ content: "search", input: { query: "q0" }, result: CLEARED_TOOL_RESULT });
   expect(activity.at(-1).result.results[0].ref).toBe("c:129");
+});
+
+// The store rejects an answer over 32,000 characters or 200 citations; the route fits both.
+it("saves an answer too long and too well cited to store whole, keeping the citations it references", async () => {
+  const citations = Array.from({ length: 260 }, (_, i) => ({
+    index: i + 1,
+    label: `Source ${i + 1}`,
+    kind: "page",
+    used: true,
+    tool: "search",
+  }));
+  const message = `Start [250] and [3].${" word".repeat(10_000)} End [260].`;
+  mocks.streamAgentV2.mockImplementation(async function* () {
+    yield { type: "done", message, tool_calls: [], citations };
+  });
+
+  const text = await (await send()).text();
+  expect(text).toContain('"type":"done"');
+  expect(text).toContain("End [260].");
+  const [, , , stored, , storedCitations] = mocks.appendExchange.mock.calls[0];
+  expect(stored.length).toBeLessThanOrEqual(MAX_STORED_MESSAGE);
+  expect(stored.startsWith("Start [250] and [3].")).toBe(true);
+  expect(stored.endsWith(ANSWER_CUT_MARKER)).toBe(true);
+  expect(() => citationListSchema.parse(storedCitations)).not.toThrow();
+  const kept = storedCitations.map((c: { index: number }) => c.index);
+  expect(kept).toHaveLength(200);
+  expect(kept).toContain(250);
+  expect(kept).toContain(3);
+  // The cut answer no longer references [260], so it goes with the unreferenced ones.
+  expect(kept).not.toContain(260);
 });
 
 it("sends the answer when the deadline passes while the exchange is being saved", async () => {

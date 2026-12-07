@@ -19,7 +19,7 @@ const SAVE_DEBOUNCE_MS = 1000;
 // edits; signing back in hydrates again even for the same account.
 let hydratedApi: ReturnType<typeof useApi> | null = null;
 
-function samePersistedSlice(a: PersistedPlan, b: PersistedPlan): boolean {
+export function samePersistedSlice(a: PersistedPlan, b: PersistedPlan): boolean {
   // The store replaces fields immutably, so reference equality per field is an
   // exact change signal — no deep compare needed.
   return (Object.keys(a) as (keyof PersistedPlan)[]).every((k) => a[k] === b[k]);
@@ -42,15 +42,17 @@ let holds = 0;
 // Counts holds ever started, so a server read that overlapped one can tell.
 let holdGeneration = 0;
 let holdChain: Promise<unknown> = Promise.resolve();
-// The account whose planner edits weren't saved because sync was held. Kept here, not in a
-// pane, so the edits are still saved when the pane closed during the hold.
-let heldChangeOwner: string | null = null;
+// The accounts whose planner edits weren't saved because sync was held, one entry per account
+// so that switching accounts during a hold neither loses one account's held edits nor saves
+// them into another. Kept here, not in a pane, so the edits are still saved when the pane
+// closed during the hold.
+const heldChangeOwners = new Set<string>();
 const holdListeners = new Set<(event: "start" | "release") => void>();
 
 /**
  * Runs `save` with plan sync held, after any earlier hold has finished. `save` resolves true
- * once it has saved a plan and put it in the planner; edits made before that are dropped.
- * Edits that the planner still holds unsaved are saved once the last hold ends.
+ * once it has saved a plan and put it in the planner; the planner owner's edits made before
+ * that are dropped. Edits that the planner still holds unsaved are saved once the last hold ends.
  */
 export async function holdPlanSync(save: () => Promise<boolean>): Promise<boolean> {
   holds++;
@@ -58,7 +60,9 @@ export async function holdPlanSync(save: () => Promise<boolean>): Promise<boolea
   for (const listener of holdListeners) listener("start");
   const run = holdChain.then(async () => {
     const saved = await save();
-    if (saved) heldChangeOwner = null;
+    // The plan just put in the planner replaced its owner's held edits; nobody else's.
+    const owner = usePlanner.getState().ownerId;
+    if (saved && owner) heldChangeOwners.delete(owner);
     return saved;
   });
   holdChain = run.catch(() => {});
@@ -135,14 +139,16 @@ export function usePlanSync(): void {
       const drop = () => {
         if (timer) clearTimeout(timer);
         timer = null;
-        if (pending) heldChangeOwner = userId;
+        if (pending) heldChangeOwners.add(userId);
         pending = null;
       };
       // Saves edits held back while the pane was closed or the planner was held.
       const saveHeld = () => {
-        if (heldChangeOwner !== userId) return;
-        heldChangeOwner = null;
-        if (usePlanner.getState().ownerId === userId) schedule(persistedSlice(usePlanner.getState()));
+        // Only this account's held edits, and only into its own planner: another account's
+        // stay held until that account's sync runs again.
+        if (!heldChangeOwners.has(userId) || usePlanner.getState().ownerId !== userId) return;
+        heldChangeOwners.delete(userId);
+        schedule(persistedSlice(usePlanner.getState()));
       };
       const onHold = (event: "start" | "release") => {
         if (event === "start") drop();
@@ -155,7 +161,7 @@ export function usePlanSync(): void {
         const next = persistedSlice(state);
         if (samePersistedSlice(next, persistedSlice(prev))) return;
         if (holds > 0) {
-          heldChangeOwner = userId;
+          heldChangeOwners.add(userId);
           return;
         }
         schedule(next);

@@ -4,6 +4,7 @@ import {
   activityBlockListSchema,
   citationListSchema,
   MAX_MESSAGE_METADATA_BYTES,
+  MAX_STORED_MESSAGE,
 } from "@/src/shared/user-data-schemas";
 import { getSecret } from "../auth";
 import type { ActivityBlock, ChatMessage, SessionPage } from "../core/types";
@@ -168,8 +169,11 @@ export async function appendExchange(
   activity?: ActivityBlock[],
   citations?: Citation[] | null,
 ): Promise<void> {
-  if (typeof userMessage !== "string" || userMessage.length > 32_000) throw new Error("Invalid user message");
-  if (typeof assistantMessage !== "string" || assistantMessage.length > 32_000) {
+  // The chat route fits an answer with fitExchange first; these only guard other callers.
+  if (typeof userMessage !== "string" || userMessage.length > MAX_STORED_MESSAGE) {
+    throw new Error("Invalid user message");
+  }
+  if (typeof assistantMessage !== "string" || assistantMessage.length > MAX_STORED_MESSAGE) {
     throw new Error("Invalid assistant message");
   }
   const parsedActivity = activity === undefined ? undefined : activityBlockListSchema.parse(activity);

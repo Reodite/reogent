@@ -20,6 +20,8 @@ vi.mock("@/src/server/plans", () => ({
 }));
 
 const { GET, PUT } = await import("./route");
+const { plannerData, programById } = await import("@/src/server/agent2/progress");
+const { parseProgramYears, requirementKey } = await import("@/src/lib/program-years");
 
 const req = (init?: RequestInit, auth = true) =>
   new Request("http://localhost/api/plan", {
@@ -130,6 +132,33 @@ describe("PUT /api/plan", () => {
     const swapped = { ...ok, major: minor, minor: major };
     expect((await PUT(req({ method: "PUT", body: JSON.stringify(swapped) }))).status).toBe(400);
     expect(savePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops ticked requirements that aren't checklist items of the plan's programs", async () => {
+    const major = "fory-forest-operations-major";
+    const entry = await programById(major);
+    const records = await (await plannerData()).records();
+    const url = [entry?.url ?? "", ...(entry?.source_urls ?? [])].find((u) => records.has(u)) ?? "";
+    const year = parseProgramYears(records.get(url)?.text ?? "").years[0];
+    const key = requirementKey(url, year.label, year.items[0]);
+    const plan = {
+      ...PLAN,
+      faculty: "The Faculty of Forestry",
+      major,
+      checkedRequirements: [key, "made-up", key, "https://other.example::First Year::X"],
+    };
+    expect((await PUT(req({ method: "PUT", body: JSON.stringify(plan) }))).status).toBe(204);
+    expect(savePlan).toHaveBeenCalledWith("u1", { ...plan, checkedRequirements: [key] });
+
+    // With no major, no tick names anything.
+    await PUT(req({ method: "PUT", body: JSON.stringify({ ...PLAN, checkedRequirements: [key] }) }));
+    expect(savePlan).toHaveBeenLastCalledWith("u1", PLAN);
+  });
+
+  it("400 when a plan sends more ticked requirements than the schema allows", async () => {
+    const plan = { ...PLAN, checkedRequirements: Array.from({ length: 3001 }, (_, i) => `k${i}`) };
+    expect((await PUT(req({ method: "PUT", body: JSON.stringify(plan) }))).status).toBe(400);
+    expect(savePlan).not.toHaveBeenCalled();
   });
 
   it("413 when the payload exceeds the size ceiling", async () => {

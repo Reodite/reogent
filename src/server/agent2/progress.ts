@@ -13,7 +13,7 @@ import {
   type RequirementCategory,
   type StructuredRequirements,
 } from "@/src/lib/program-requirements";
-import { isRequirementMet, parseProgramYears, requirementKey } from "@/src/lib/program-years";
+import { isRequirementMet, parseProgramYears, requirementKey, type ParsedProgramYears } from "@/src/lib/program-years";
 import type { SearchClient } from "@/src/server/core/types";
 
 type Rec = Record<string, unknown>;
@@ -87,6 +87,40 @@ export async function invalidPlanPrograms(major: unknown, minor: unknown): Promi
   if (!known(major, false)) return `Unknown major "${String(major)}".`;
   if (!known(minor, true)) return `Unknown minor "${String(minor)}".`;
   return null;
+}
+
+/**
+ * A program's year-by-year checklist, which the planner shows (and lets the student tick) only for a
+ * program with no structured requirements, read from its calendar page. Null when it has none.
+ */
+async function checklistFor(entry: RegistryEntry): Promise<{ url: string; parsed: ParsedProgramYears } | null> {
+  const d = await plannerData();
+  if ([entry.id, entry.url, ...entry.source_urls].some((k) => d.overlay[k])) return null;
+  const records = await d.records();
+  const url = [entry.url, ...entry.source_urls].find((u) => records.has(u));
+  const record = url ? records.get(url) : undefined;
+  return record && url ? { url, parsed: parseProgramYears(record.text) } : null;
+}
+
+/** The most ticks a saved plan keeps; a checklist has a few dozen items. */
+export const MAX_CHECKED_REQUIREMENTS = 500;
+
+/**
+ * The ticked checklist items worth saving: keys of the major's or minor's checklist, as the planner
+ * builds them, each once and at most MAX_CHECKED_REQUIREMENTS. Ticks left from another program or
+ * made up by a client are dropped rather than refused, so an older client can still save.
+ */
+export async function knownCheckedRequirements(checked: string[], major: unknown, minor: unknown): Promise<string[]> {
+  if (!checked.length) return [];
+  const keys = new Set<string>();
+  for (const id of [major, minor]) {
+    const entry = typeof id === "string" ? await programById(id) : null;
+    const checklist = entry ? await checklistFor(entry) : null;
+    if (!checklist) continue;
+    for (const year of checklist.parsed.years)
+      for (const item of year.items) keys.add(requirementKey(checklist.url, year.label, item));
+  }
+  return [...new Set(checked.filter((k) => keys.has(k)))].slice(0, MAX_CHECKED_REQUIREMENTS);
 }
 
 const norm = (s: string) =>
@@ -258,31 +292,38 @@ export async function planProgress(plan: Rec, s: SearchClient, studyYear: number
         requirements: categoryProgress(structured.categories, courses, d.subjectFaculty),
       };
     }
-    const records = await d.records();
-    const url = [entry.url, ...entry.source_urls].find((u) => records.has(u));
-    const record = url ? records.get(url) : undefined;
-    if (!record || !url) return { program: `${entry.title} (${entry.degree})`, note: "No requirements on file." };
-    const checked = new Set((plan.checkedRequirements as string[] | undefined) ?? []);
+    const checklist = await checklistFor(entry);
+    if (!checklist) return { program: `${entry.title} (${entry.degree})`, note: "No requirements on file." };
+    const { url, parsed } = checklist;
+    const checked = new Set(Array.isArray(plan.checkedRequirements) ? (plan.checkedRequirements as string[]) : []);
     const set = (list: PlannedCourse[]) => new Set(list.map((c) => c.code));
     const [doneSet, currentSet, allSet] = [set(done), set(courses.current), set(all)];
-    const parsed = parseProgramYears(record.text);
+    const requirements = parsed.years.flatMap((year) =>
+      year.items
+        .filter((item) => item.kind === "course")
+        .map((item) => ({
+          name: `${year.label}: ${item.label}`,
+          // A tick is the student's word, not a course in the plan, so it reads apart from course matches.
+          status: isRequirementMet(item, doneSet)
+            ? "complete"
+            : checked.has(requirementKey(url, year.label, item))
+              ? "ticked"
+              : isRequirementMet(item, currentSet)
+                ? "in progress"
+                : isRequirementMet(item, allSet)
+                  ? "planned"
+                  : "missing",
+        })),
+    );
     return {
       program: `${entry.title} (${entry.degree})`,
-      requirements: parsed.years.flatMap((year) =>
-        year.items
-          .filter((item) => item.kind === "course")
-          .map((item) => ({
-            name: `${year.label}: ${item.label}`,
-            status:
-              checked.has(requirementKey(url, year.label, item)) || isRequirementMet(item, doneSet)
-                ? "complete"
-                : isRequirementMet(item, currentSet)
-                  ? "in progress"
-                  : isRequirementMet(item, allSet)
-                    ? "planned"
-                    : "missing",
-          })),
-      ),
+      requirements,
+      ...(requirements.some((r) => r.status === "ticked")
+        ? {
+            ticked:
+              "Ticked means the student checked it off in the planner with no completed course in the plan to show it, e.g. transfer credit or a course taken elsewhere. It is the student's own word, not checked against their courses.",
+          }
+        : {}),
     };
   };
 

@@ -6,9 +6,9 @@ import type { ChatMessage, ContentBlock, ConverseMessage, SearchClient, ToolCall
 import { converseStream } from "@/src/server/llm";
 import type { StudentProfile } from "@/src/shared/profile";
 import { CLEARED_TOOL_RESULT, isClearedToolResult } from "@/src/shared/user-data-schemas";
-import { contextNote, systemPrompt } from "./prompt";
+import { contextNote, systemPrompt, type RecordState } from "./prompt";
 import { CitationMap, CitationStream } from "./refs";
-import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS } from "./tools";
+import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS, type Student, type ToolOutcome } from "./tools";
 import type { StudentRecords } from "./user";
 
 /** A runaway guard far above normal use; the chat deadline usually ends a long turn first. */
@@ -16,6 +16,14 @@ const MAX_STEPS = 40;
 /** Tool results kept verbatim, newest first, before older ones are cleared. Applies to
  * replayed history and, before each model call, to the whole conversation. */
 const RESULT_CHARS = 80_000;
+/** Text of replayed history (questions, answers and tool inputs; results have their own
+ * budget above) before whole oldest exchanges are left out. */
+export const HISTORY_CHARS = 120_000;
+/** Exchanges left out at a time once history is over budget, so the replayed prefix, and
+ * the provider's prompt cache with it, stays the same for several turns. */
+const HISTORY_STEP = 4;
+/** Opens replayed history when older exchanges were left out. */
+export const HISTORY_CUT_NOTE = "[Earlier messages in this chat were left out to save space.]";
 const TOOL_TIMEOUT_MS = 30_000;
 const CLEARED = CLEARED_TOOL_RESULT;
 /** Citation numbers like "[1]" or "[2, 3]" in a stored answer. */
@@ -32,6 +40,30 @@ interface Deps {
   now?: Date;
 }
 
+/** The stored tool calls of an answer that are replayed to the model. */
+const replayedCalls = (m: ChatMessage) =>
+  (m.activity ?? []).filter((a) => a.type === "tool_call" && V2_TOOLS.has(a.content));
+
+/** Where replayed history starts. Once its text passes HISTORY_CHARS, whole oldest exchanges
+ * are left out, so tool calls stay paired with their results; the newest question and the
+ * exchange before it always stay. The cut moves HISTORY_STEP exchanges at a time and only
+ * depends on the history itself, so consecutive turns usually replay the same prefix. */
+function historyStart(messages: ChatMessage[]): number {
+  const starts = messages.flatMap((m, i) => (i === 0 || m.role === "user" ? [i] : []));
+  if (starts.length <= 2) return 0;
+  const size = (m: ChatMessage) =>
+    m.content.length +
+    (m.role === "assistant" ? replayedCalls(m).reduce((n, c) => n + JSON.stringify(c.input ?? {}).length, 0) : 0);
+  const sizes = starts.map((start, k) =>
+    messages.slice(start, starts[k + 1] ?? messages.length).reduce((n, m) => n + size(m), 0),
+  );
+  let total = sizes.reduce((n, s) => n + s, 0);
+  let cut = 0;
+  while (cut < starts.length - 2 && total > HISTORY_CHARS) total -= sizes[cut++];
+  if (cut === 0) return 0;
+  return starts[Math.min(Math.ceil(cut / HISTORY_STEP) * HISTORY_STEP, starts.length - 2)];
+}
+
 /** Rebuilds earlier turns, replaying their v2 tool calls so refs stay readable. The note
  * goes after the newest question, as its own last block, so every earlier block is sent
  * the same way next turn and the provider's prompt cache still matches it. */
@@ -39,17 +71,18 @@ export function toConverse(messages: ChatMessage[], note: string, citations: Cit
   const out: ConverseMessage[] = [];
   let budget = RESULT_CHARS;
   const lastUser = messages.findLastIndex((m) => m.role === "user");
+  const start = historyStart(messages);
   // Walk newest to oldest so the newest results keep their text.
-  for (let i = messages.length - 1; i >= 0; i--) {
+  for (let i = messages.length - 1; i >= start; i--) {
     const m = messages[i];
     if (m.role === "user") {
-      out.unshift({
-        role: "user",
-        content: i === lastUser ? [{ text: m.content }, { text: note }] : [{ text: m.content }],
-      });
+      const content: ContentBlock[] = [{ text: m.content }];
+      if (i === lastUser) content.push({ text: note });
+      if (i === start && start > 0) content.unshift({ text: HISTORY_CUT_NOTE });
+      out.unshift({ role: "user", content });
       continue;
     }
-    const calls = (m.activity ?? []).filter((a) => a.type === "tool_call" && V2_TOOLS.has(a.content));
+    const calls = replayedCalls(m);
     const turn: ConverseMessage[] = [];
     if (calls.length) {
       const uses: ContentBlock[] = [];
@@ -128,14 +161,70 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Pro
   });
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+/** Runs one tool call under a signal of its own, aborted when the call times out or the turn
+ * ends, so the searches a timeout gave up on stop too instead of running on unseen. */
+function runTool(
+  use: { name: string; input: Record<string, unknown> },
+  search: SearchClient,
+  student: Student,
+  signal: AbortSignal | undefined,
+): Promise<ToolOutcome> {
+  const call = new AbortController();
+  const onAbort = () => call.abort(signal?.reason);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
-    promise,
-    new Promise<T>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out. Try again or narrow it.`)), ms);
+    executeTool(use.name, use.input, search, student, call.signal),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(`${use.name} timed out. Try again or narrow it.`);
+        call.abort(error);
+        reject(error);
+      }, TOOL_TIMEOUT_MS);
     }),
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  });
+}
+
+type Loader = NonNullable<StudentRecords["plan"]>;
+
+/** Reads the student's saved records once, so the prompt, the tools offered and every tool
+ * call this turn see the same thing. Each comes back wrapped as a loader again, handing out
+ * copies so a tool can't change what the next one reads. A record that fails to load keeps
+ * its loader, for get to try again and report the error. */
+async function loadRecords(
+  records: StudentRecords,
+  signal: AbortSignal | undefined,
+): Promise<{ records: StudentRecords; state: { plan: RecordState; schedule: RecordState } }> {
+  const load = async (name: string, loader: Loader | undefined): Promise<[Loader | undefined, RecordState]> => {
+    if (!loader) return [undefined, false];
+    try {
+      const value = await loader();
+      if (value == null) return [async () => null, "none"];
+      const copy = () => {
+        try {
+          return structuredClone(value);
+        } catch {
+          return value;
+        }
+      };
+      return [async () => copy(), "saved"];
+    } catch (error) {
+      console.warn(`student ${name} load failed`, error instanceof Error ? error.message : error);
+      return [loader, true];
+    }
+  };
+  const [[plan, planState], [schedule, scheduleState]] = await abortable(
+    Promise.all([load("plan", records.plan), load("schedule", records.schedule)]),
+    signal,
+  );
+  return {
+    records: { ...(plan ? { plan } : {}), ...(schedule ? { schedule } : {}) },
+    state: { plan: planState, schedule: scheduleState },
+  };
 }
 
 export const WAITING_FOR_ALLOW_MESSAGE =
@@ -148,9 +237,10 @@ function isWaitingForAllow(result: unknown): boolean {
 export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGenerator<StreamEvent> {
   const { search, signal } = deps;
   const citations = new CitationMap();
-  const records = deps.records ?? {};
-  const system = systemPrompt(deps.profile ?? null, { plan: !!records.plan, schedule: !!records.schedule });
+  const { records, state } = await loadRecords(deps.records ?? {}, signal);
+  const system = systemPrompt(deps.profile ?? null, state);
   const convo = toConverse(messages, contextNote(deps.now ?? new Date()), citations);
+  // A signed-in student without a saved plan can still have edit_plan start one.
   const toolSpecs = records.plan ? [...TOOL_SPECS, EDIT_PLAN_SPEC] : TOOL_SPECS;
   const student = { records, studyYear: deps.profile?.year, now: deps.now };
   const toolCalls: ToolCall[] = [];
@@ -205,18 +295,17 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
       content: [...(text ? [{ text }] : []), ...uses.map((toolUse) => ({ toolUse }))],
     });
 
+    signal?.throwIfAborted();
     for (const use of uses) yield { type: "tool_start", name: use.name, input: use.input };
     // Racing the signal lets a cancel or the deadline end the turn without waiting for tools.
     const outcomes = await abortable(
       Promise.all(
         uses.map((use) =>
-          withTimeout(executeTool(use.name, use.input, search, student), TOOL_TIMEOUT_MS, use.name).catch(
-            (error: Error) => ({
-              result: { error: error.message },
-              error: true,
-              cards: undefined,
-            }),
-          ),
+          runTool(use, search, student, signal).catch((error: Error) => ({
+            result: { error: error.message },
+            error: true,
+            cards: undefined,
+          })),
         ),
       ),
       signal,

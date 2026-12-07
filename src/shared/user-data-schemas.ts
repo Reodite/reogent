@@ -1,4 +1,4 @@
-import type { Citation } from "./citations/citation";
+import { citationMarkers, type Citation } from "./citations/citation";
 import type { StudentProfile, StudentType, ThemeMode } from "./profile";
 import { parseWith, schema, type Schema } from "./schema";
 import type { ActivityBlock } from "./types";
@@ -57,7 +57,9 @@ export const degreePlanSchema = schema.object({
   sidebarCollapsed: schema.boolean(),
   lookupQuery: schema.string({ max: 256 }),
   ignoredBlocks: schema.array(schema.string({ min: 1, max: 128 }), { max: 3000 }),
-  checkedRequirements: schema.array(schema.string({ min: 1, max: 256 }), { max: 3000 }),
+  // Ticked checklist items. A program's checklist has a few dozen; PUT /api/plan also drops keys that
+  // aren't items of the plan's major or minor, so this only bounds what a request may send.
+  checkedRequirements: schema.array(schema.string({ min: 1, max: 512 }), { max: 3000 }),
 });
 
 const savedScheduleEntrySchema = schema.object(
@@ -178,7 +180,13 @@ export const activityBlockSchema = schema.object({
 });
 
 export const activityBlockListSchema = schema.array(activityBlockSchema, { max: MAX_ACTIVITY_BLOCKS });
-export const citationListSchema = schema.array(citationSchema, { max: 200 });
+/** The most citations stored with one answer. */
+export const MAX_CITATIONS = 200;
+export const citationListSchema = schema.array(citationSchema, { max: MAX_CITATIONS });
+/** The longest chat message stored, in UTF-16 code units. */
+export const MAX_STORED_MESSAGE = 32_000;
+/** Ends an answer cut to fit storage. */
+export const ANSWER_CUT_MARKER = "\n\n… (This answer was too long to save in full.)";
 
 /** Stands in for a tool result removed to save space, in stored activity and in what the
  * agent sends the model. */
@@ -236,6 +244,71 @@ export function fitActivity(activity: ActivityBlock[], citations?: Citation[] | 
   }
   while (blocks.length > 0 && over()) total -= size(blocks.shift() as ActivityBlock);
   return blocks;
+}
+
+/** Cuts an answer longer than one stored message holds, ending it with a marker instead of
+ * losing it. A citation marker or a character cut in half is left out. */
+export function fitAnswer(message: string): string {
+  if (message.length <= MAX_STORED_MESSAGE) return message;
+  let cut = message.slice(0, MAX_STORED_MESSAGE - ANSWER_CUT_MARKER.length);
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut.replace(/\[[\d,\s]*$/, "").trimEnd() + ANSWER_CUT_MARKER;
+}
+
+/** Makes one citation storable: a long label is cut, then a detail or source link the
+ * schema rejects is removed. Undefined when even that isn't enough. */
+function fitCitation(citation: Citation): Citation | undefined {
+  const fits = (c: Citation) => parseWith(citationSchema, c).ok;
+  if (fits(citation)) return citation;
+  const fitted =
+    typeof citation.label === "string" && citation.label.length > 1024
+      ? { ...citation, label: citation.label.slice(0, 1024) }
+      : citation;
+  if (fits(fitted)) return fitted;
+  const { detail: _detail, ...withoutDetail } = fitted;
+  if (fits(withoutDetail)) return withoutDetail;
+  const { source_url: _url, ...bare } = withoutDetail;
+  return fits(bare) ? bare : undefined;
+}
+
+/** Shrinks an answer's citations to what one stored answer can hold, so a turn that cited a
+ * lot is saved rather than lost. Citations the answer doesn't reference go first, then the
+ * highest numbers; the rest keep their numbers, so the answer's markers still match. */
+export function fitCitations(citations: Citation[] | null | undefined, message: string): Citation[] | null {
+  if (!citations) return null;
+  const referenced = new Set<number>();
+  for (const marker of citationMarkers(message)) for (const n of marker.references) referenced.add(Number(n));
+  const fitted = citations.flatMap((citation) => fitCitation(citation) ?? []);
+  // Each citation also costs the comma that separates it from the next.
+  const size = (citation: Citation) => jsonBytes(citation) + 1;
+  let total = jsonBytes({ activity: null, citations: [] }) + fitted.reduce((n, c) => n + size(c), 0);
+  const kept = new Set(fitted);
+  const dropOrder = [
+    ...fitted.filter((c) => !referenced.has(c.index)).reverse(),
+    ...fitted.filter((c) => referenced.has(c.index)).reverse(),
+  ];
+  for (const citation of dropOrder) {
+    if (kept.size <= MAX_CITATIONS && total <= MAX_MESSAGE_METADATA_BYTES) break;
+    kept.delete(citation);
+    total -= size(citation);
+  }
+  return fitted.filter((citation) => kept.has(citation));
+}
+
+/** Fits a whole answer to what storage holds: the text, its citations, then its activity in
+ * the room the citations leave. The input is left as it was. */
+export function fitExchange(
+  message: string,
+  activity: ActivityBlock[],
+  citations: Citation[] | null | undefined,
+): { message: string; activity: ActivityBlock[]; citations: Citation[] | null } {
+  const answer = fitAnswer(message);
+  const fittedCitations = fitCitations(citations, answer);
+  return {
+    message: answer,
+    activity: activity.length > 0 ? fitActivity(activity, fittedCitations) : [],
+    citations: fittedCitations,
+  };
 }
 
 export type SavedSchedule = ReturnType<typeof savedScheduleSchema.parse>;

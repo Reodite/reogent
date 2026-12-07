@@ -1,9 +1,11 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ActivityBlock, ChatMessage, ConverseMessage, SearchClient } from "../core/types";
 import type { LlmAdapter } from "../llm/types";
-import { streamAgent, toConverse, WAITING_FOR_ALLOW_MESSAGE } from "./loop";
+import { HISTORY_CHARS, HISTORY_CUT_NOTE, streamAgent, toConverse, WAITING_FOR_ALLOW_MESSAGE } from "./loop";
 import { SYSTEM_PROMPT } from "./prompt";
 import { CitationMap } from "./refs";
+import type { Student } from "./tools";
+import type { StudentRecords } from "./user";
 
 const llm = vi.hoisted(() => ({ converseStream: vi.fn<LlmAdapter["converseStream"]>() }));
 vi.mock("../llm", () => ({ converse: vi.fn(), converseStream: llm.converseStream }));
@@ -209,6 +211,193 @@ it("stops waiting for running tools as soon as the turn is aborted", async () =>
   await toolStarted;
   controller.abort(new Error("client disconnected"));
   await expect(pending).rejects.toThrow("client disconnected");
+  // The tool's own signal is aborted too, so its searches stop.
+  const toolSignal: AbortSignal = tools.executeTool.mock.calls[0][4];
+  expect(toolSignal.aborted).toBe(true);
+  expect(toolSignal.reason).toEqual(new Error("client disconnected"));
+});
+
+it("aborts a tool's work when it times out, and tells the model it timed out", async () => {
+  vi.useFakeTimers();
+  try {
+    tools.executeTool.mockReset();
+    llm.converseStream.mockReset();
+    let started!: () => void;
+    const toolStarted = new Promise<void>((resolve) => (started = resolve));
+    tools.executeTool.mockImplementation(() => {
+      started();
+      return new Promise(() => {});
+    });
+    llm.converseStream
+      .mockImplementationOnce(async function* () {
+        yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "x" } };
+      })
+      .mockImplementationOnce(async function* (req) {
+        expect(req.messages.at(-1)?.content[0].toolResult).toMatchObject({
+          status: "error",
+          content: [{ json: { error: "search timed out. Try again or narrow it." } }],
+        });
+        yield { type: "text", delta: "Search is slow right now." };
+      });
+
+    const pending = run("q");
+    await toolStarted;
+    const toolSignal: AbortSignal = tools.executeTool.mock.calls[0][4];
+    expect(toolSignal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(toolSignal.aborted).toBe(true);
+    expect(String(toolSignal.reason)).toContain("timed out");
+    expect((await pending).at(-1)).toMatchObject({ type: "done", message: "Search is slow right now." });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("doesn't start another step once the turn is aborted", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  const controller = new AbortController();
+  llm.converseStream.mockImplementationOnce(async function* () {
+    yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "x" } };
+    controller.abort(new Error("deadline"));
+  });
+  await expect(
+    Array.fromAsync(
+      streamAgent([{ role: "user", content: "q" }], { search: {} as SearchClient, signal: controller.signal }),
+    ),
+  ).rejects.toThrow("deadline");
+  expect(tools.executeTool).not.toHaveBeenCalled();
+  expect(llm.converseStream).toHaveBeenCalledOnce();
+});
+
+describe("the student's saved records", () => {
+  const answer = () =>
+    llm.converseStream.mockImplementation(async function* () {
+      yield { type: "text", delta: "ok" };
+    });
+  const turn = (records: StudentRecords) =>
+    Array.fromAsync(streamAgent([{ role: "user", content: "q" }], { search: {} as SearchClient, records }));
+
+  it("says there is no saved plan or timetable instead of claiming one, and still offers edit_plan", async () => {
+    llm.converseStream.mockReset();
+    answer();
+    await turn({ plan: async () => null, schedule: async () => null });
+    const req = llm.converseStream.mock.calls[0][0];
+    expect(req.system).toContain("no saved degree plan yet");
+    expect(req.system).toContain("no saved timetable yet");
+    expect(req.system).not.toContain("u:plan");
+    expect(req.system).not.toContain("u:schedule");
+    expect(req.toolSpecs?.map((t) => t.name)).toContain("edit_plan");
+  });
+
+  it("reads each record once a turn and hands the tools what it read", async () => {
+    llm.converseStream.mockReset();
+    tools.executeTool.mockReset();
+    const plan = vi.fn(async () => ({ years: [], major: "CPSC" }));
+    const schedule = vi.fn(async () => null);
+    const seen: unknown[] = [];
+    tools.executeTool.mockImplementation(async (_name: string, _input: unknown, _s: unknown, student: Student) => {
+      seen.push(await student.records?.plan?.(), await student.records?.schedule?.());
+      return { result: { ok: true } };
+    });
+    llm.converseStream
+      .mockImplementationOnce(async function* () {
+        yield { type: "tool_use", toolUseId: "a", name: "get", input: { ref: "u:plan" } };
+        yield { type: "tool_use", toolUseId: "b", name: "get", input: { ref: "u:progress" } };
+      })
+      .mockImplementationOnce(async function* () {
+        yield { type: "text", delta: "ok" };
+      });
+
+    await turn({ plan, schedule });
+    expect(plan).toHaveBeenCalledOnce();
+    expect(schedule).toHaveBeenCalledOnce();
+    expect(seen).toEqual([{ years: [], major: "CPSC" }, null, { years: [], major: "CPSC" }, null]);
+    const system = llm.converseStream.mock.calls[0][0].system;
+    expect(system).toContain("degree plan (u:plan)");
+    expect(system).toContain("no saved timetable yet");
+  });
+
+  it("keeps a record that failed to load readable, so get can try again and report it", async () => {
+    llm.converseStream.mockReset();
+    answer();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const plan = vi.fn().mockRejectedValue(new Error("db down"));
+    await turn({ plan });
+    expect(llm.converseStream.mock.calls[0][0].system).toContain("degree plan (u:plan)");
+    expect(llm.converseStream.mock.calls[0][0].system).not.toContain("no saved degree plan");
+    expect(warn).toHaveBeenCalledWith("student plan load failed", "db down");
+    warn.mockRestore();
+  });
+
+  it("offers no plan or records to a student who isn't signed in", async () => {
+    llm.converseStream.mockReset();
+    answer();
+    await turn({});
+    const req = llm.converseStream.mock.calls[0][0];
+    expect(req.system).toBe(SYSTEM_PROMPT);
+    expect(req.toolSpecs?.map((t) => t.name)).not.toContain("edit_plan");
+  });
+});
+
+describe("replayed history", () => {
+  /** n earlier exchanges of about `size` characters each, one tool call apiece, then a question. */
+  const history = (n: number, size: number): ChatMessage[] => [
+    ...Array.from({ length: n }, (_, i): ChatMessage[] => [
+      { role: "user", content: `q${i} ${"u".repeat(size / 2)}` },
+      {
+        role: "assistant",
+        content: `a${i} ${"a".repeat(size / 2)}`,
+        activity: [
+          { type: "tool_call", content: "search", input: { query: `s${i}` }, result: { results: [{ ref: `c:${i}` }] } },
+        ],
+      },
+    ]).flat(),
+    { role: "user", content: "newest" },
+  ];
+  const text = (convo: ConverseMessage[]) =>
+    convo.reduce((n, m) => n + m.content.reduce((k, b) => k + (b.text?.length ?? 0), 0), 0);
+
+  it("is replayed whole while it fits", () => {
+    const convo = toConverse(history(5, 1_000), "[note]", new CitationMap());
+    expect(convo[0].content[0].text).toMatch(/^q0 /);
+    expect(JSON.stringify(convo)).not.toContain(HISTORY_CUT_NOTE);
+  });
+
+  it("leaves out whole oldest exchanges past its budget, keeping calls paired with results", () => {
+    const citations = new CitationMap();
+    const convo = toConverse(history(40, 10_000), "[note]", citations);
+    expect(text(convo)).toBeLessThanOrEqual(HISTORY_CHARS + 1_000);
+    expect(convo[0].role).toBe("user");
+    expect(convo[0].content[0].text).toBe(HISTORY_CUT_NOTE);
+    expect(convo.at(-1)?.content.map((b) => b.text)).toEqual(["newest", "[note]"]);
+    expect(convo.at(-2)?.content.at(-1)?.text).toMatch(/^a39 /);
+    // Every tool call is answered by a result in the next message, and nothing else is.
+    convo.forEach((m, i) => {
+      const uses = m.content.flatMap((b) => (b.toolUse ? [b.toolUse.toolUseId] : []));
+      const results = (convo[i + 1]?.content ?? []).flatMap((b) => (b.toolResult ? [b.toolResult.toolUseId] : []));
+      if (m.role === "assistant") expect(results).toEqual(uses);
+    });
+    // Refs from left-out exchanges aren't learned.
+    expect(citations.seeds.has("c:0")).toBe(false);
+    expect(citations.seeds.has("c:39")).toBe(true);
+  });
+
+  it("always keeps the exchange before the newest question, however long", () => {
+    const convo = toConverse(history(3, 300_000), "[note]", new CitationMap());
+    expect(convo[0].content.map((b) => b.text?.slice(0, 3))).toEqual([HISTORY_CUT_NOTE.slice(0, 3), "q2 "]);
+    expect(convo.at(-1)?.content[0].text).toBe("newest");
+  });
+
+  it("moves the cut a few exchanges at a time, so most turns replay the same prefix", () => {
+    const firsts: string[] = [];
+    for (let n = 20; n < 40; n++) {
+      const convo = toConverse(history(n, 10_000), "[note]", new CitationMap());
+      firsts.push(convo[0].content[1]?.text?.split(" ")[0] ?? "");
+    }
+    const changes = firsts.filter((first, i) => i > 0 && first !== firsts[i - 1]).length;
+    expect(changes).toBeLessThanOrEqual(firsts.length / 4 + 1);
+  });
 });
 
 it("ends the turn on a proposed plan change until the student answers", async () => {

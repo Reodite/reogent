@@ -5,7 +5,7 @@
 // and highlight publication for the map via the walking_distance renderer.
 import { ChatComposerFrame, ChatFrame } from "@/src/components/chat/chat-frame";
 import { ChatInput, type ChatInputHandle } from "@/src/components/chat/chat-input";
-import { ChatAnswerContext, ChatReplyContext } from "@/src/components/chat/chat-reply-context";
+import { ChatAnswerContext, ChatPlanCardsContext, ChatReplyContext } from "@/src/components/chat/chat-reply-context";
 import { useChatShell } from "@/src/components/chat/chat-shell-context";
 import {
   AssistantMessage,
@@ -163,6 +163,15 @@ interface QueuedReply {
   /** The conversationKey and session id that showed when the card was pressed. */
   conversation: number;
   session: string;
+}
+
+/** How many plan-change cards an assistant message shows: its edit_plan calls that proposed edits. */
+function planCardCount(activity: ActivityBlock[] | undefined): number {
+  return (activity ?? []).filter((block) => {
+    if (block.type !== "tool_call" || block.content !== "edit_plan" || isToolError(block.result)) return false;
+    const edits = (block.result as { edits?: unknown } | undefined)?.edits;
+    return Array.isArray(edits) && edits.length > 0;
+  }).length;
 }
 
 function toConversation(messages: DisplayMessage[]): ChatMessage[] {
@@ -767,10 +776,12 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
                 <UserMessage key={message.id} message={message} />
               ) : message.content || (message.activity && message.activity.length > 0) ? (
                 <ChatAnswerContext.Provider key={message.id} value={answers.get(message.id) ?? null}>
-                  <AssistantMessage
-                    message={message}
-                    showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
-                  />
+                  <ChatPlanCardsContext.Provider value={planCardCount(message.activity)}>
+                    <AssistantMessage
+                      message={message}
+                      showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
+                    />
+                  </ChatPlanCardsContext.Provider>
                 </ChatAnswerContext.Provider>
               ) : null,
             )}

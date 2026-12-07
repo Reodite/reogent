@@ -188,3 +188,61 @@ it("lists edit_plan among the tools for a signed-in student", async () => {
   const student = await executeTool("nope", {}, client, { records: { plan: async () => null } });
   expect(student.result.error).toBe("Unknown tool nope. Tools: search, get, route, show, edit_plan.");
 });
+
+it("shows at most 25 refs per call and names the rest in not_shown", async () => {
+  // Every course ref goes to its own grade card, so the card count is the ref count.
+  const refs = Array.from({ length: 40 }, (_, i) => `c:CPSC ${100 + i}#grades`);
+  const out = await executeTool("show", { refs: refs.join(", ") }, client);
+  expect(out.result.shown).toBe(25);
+  expect(stubs.widget).toHaveBeenCalledTimes(25);
+  const notShown = out.result.not_shown as string[];
+  expect(notShown).toHaveLength(15);
+  expect(notShown[0]).toBe(
+    "c:CPSC 125#grades: show takes at most 25 refs per call; show it in another call if the student needs it.",
+  );
+
+  stubs.widget.mockClear();
+  const many = await executeTool("show", { refs: Array.from({ length: 500 }, (_, i) => `e:${i}`) }, client);
+  // The first 25 events share one list card.
+  expect(stubs.widget).toHaveBeenCalledTimes(1);
+  expect((stubs.widget.mock.calls[0][0] as { event_ids: string[] }).event_ids).toHaveLength(25);
+  expect(many.result.not_shown).toHaveLength(26);
+  expect((many.result.not_shown as string[]).at(-1)).toBe("450 more refs past the 25-ref limit were not shown.");
+});
+
+it("stops a tool's lookups once its signal aborts", async () => {
+  const aborted = AbortSignal.abort(new Error("tool timed out"));
+  for (const [name, input] of [
+    ["search", { query: "cpsc", type: "course" }],
+    ["get", { ref: "c:CPSC 110" }],
+    ["show", { refs: ["c:CPSC 110"] }],
+    ["route", { from: "ICCS", to: "DMP" }],
+  ] as const) {
+    const out = await executeTool(name, input, client, {}, aborted);
+    expect(out).toMatchObject({ error: true, result: { error: "tool timed out" } });
+  }
+  expect(stubs.courses).not.toHaveBeenCalled();
+  expect(stubs.course).not.toHaveBeenCalled();
+  expect(stubs.widget).not.toHaveBeenCalled();
+
+  // An abort while the cards render ends the call with its reason instead of a partial result.
+  const controller = new AbortController();
+  stubs.widget.mockImplementation(async () => {
+    controller.abort(new Error("tool timed out"));
+    return { ok: true };
+  });
+  const out = await executeTool("show", { refs: ["c:CPSC 110#grades", "c:CPSC 110"] }, client, {}, controller.signal);
+  expect(out.result).toEqual({ error: "tool timed out" });
+
+  // Page search hands the signal to Meilisearch, which cancels the request itself.
+  const pages = new AbortController();
+  const multiSearch = vi.fn(async () => ({ hits: [] }));
+  await executeTool(
+    "search",
+    { query: "fees", type: "page" },
+    { multiSearch } as unknown as SearchClient,
+    {},
+    pages.signal,
+  );
+  expect(multiSearch).toHaveBeenCalledWith(expect.anything(), { signal: pages.signal });
+});

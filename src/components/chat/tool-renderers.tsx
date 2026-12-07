@@ -36,6 +36,8 @@ import { useId, useMemo, useState } from "react";
 
 interface ToolCallRendererProps {
   call: ToolCall;
+  /** Identifies this call within the conversation: its message id and place in the message. */
+  callKey?: string;
 }
 
 type ToolCallRenderer = React.ComponentType<ToolCallRendererProps>;
@@ -897,7 +899,7 @@ export function ResponseWidget({ call, callKey }: { call: ToolCall; callKey?: st
       {loaded ? (
         <div className="ui-content-enter">
           <ErrorBoundary fallback={<ToolResultFailure name={call.name} result={call.result} />}>
-            <Renderer call={call} />
+            <Renderer call={call} callKey={callKey} />
           </ErrorBoundary>
         </div>
       ) : null}

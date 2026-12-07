@@ -4,6 +4,7 @@
 import {
   applyPlanEdits,
   describeEdit,
+  MAX_PLAN_EDITS,
   SEASONS as PLAN_TERMS,
   type EditablePlan,
   type PlanEdit,
@@ -113,6 +114,10 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
   };
   const raw = Array.isArray(input.changes) ? (input.changes as Rec[]) : [];
   if (!raw.length) throw new Error("Pass at least one change.");
+  if (raw.length > MAX_PLAN_EDITS)
+    throw new Error(
+      `Too many changes (${raw.length}): one edit_plan call takes at most ${MAX_PLAN_EDITS}. Split them: propose up to ${MAX_PLAN_EDITS} now and the rest after the student answers.`,
+    );
   const edits: PlanEdit[] = [];
   const codes: string[] = [];
   for (const c of raw) {

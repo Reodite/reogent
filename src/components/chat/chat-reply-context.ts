@@ -22,3 +22,13 @@ export const ChatAnswerContext = createContext<string | null>(null);
 export function useChatAnswer(): string | null {
   return useContext(ChatAnswerContext);
 }
+
+/**
+ * How many plan-change cards the assistant message holding a card shows. With more than one,
+ * a card's reply names the changes it answers, so the assistant can tell them apart.
+ */
+export const ChatPlanCardsContext = createContext(1);
+
+export function useChatPlanCards(): number {
+  return useContext(ChatPlanCardsContext);
+}

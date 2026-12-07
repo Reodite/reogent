@@ -117,12 +117,23 @@ export interface Card {
   result: unknown;
 }
 
-/** Groups refs into show_widget calls and renders each. */
-export async function renderCards(refs: string[], s: SearchClient): Promise<{ cards: Card[]; skipped: string[] }> {
+/** The most refs one show call renders; the rest come back in not_shown. */
+export const SHOW_MAX = 25;
+
+/** How many refs past SHOW_MAX are named one by one in not_shown before the rest are counted. */
+const OVER_LISTED = 25;
+
+/** Groups refs into show_widget calls and renders each. Takes at most SHOW_MAX refs. */
+export async function renderCards(
+  refs: string[],
+  s: SearchClient,
+  signal?: AbortSignal,
+): Promise<{ cards: Card[]; skipped: string[] }> {
   const groups = new Map<string, string[]>();
   const cardInputs: { tool: Card["tool"]; input: Rec }[] = [];
   const skipped: string[] = [];
-  for (const raw of refs) {
+  const over = refs.slice(SHOW_MAX);
+  for (const raw of refs.slice(0, SHOW_MAX)) {
     const [base, part] = raw.split("#");
     const parsed = parseRef(base);
     if (!parsed) {
@@ -177,7 +188,9 @@ export async function renderCards(refs: string[], s: SearchClient): Promise<{ ca
       cardInputs.push({ tool: "show_widget", input: { type, [key]: ids } });
     }
   }
-  const settled = await Promise.allSettled(cardInputs.map((c) => run(c.tool, c.input, s)));
+  const settled = await Promise.allSettled(cardInputs.map((c) => run(c.tool, c.input, s, signal)));
+  // Each failed card is reported on its own below; an abort fails them all, so it ends the call instead.
+  signal?.throwIfAborted();
   const cards: Card[] = [];
   settled.forEach((r, i) => {
     if (r.status === "fulfilled") cards.push({ ...cardInputs[i], result: r.value });
@@ -186,6 +199,12 @@ export async function renderCards(refs: string[], s: SearchClient): Promise<{ ca
         `${JSON.stringify(cardInputs[i].input)}: ${r.reason instanceof Error ? r.reason.message : r.reason}`,
       );
   });
+  for (const raw of over.slice(0, OVER_LISTED))
+    skipped.push(
+      `${raw}: show takes at most ${SHOW_MAX} refs per call; show it in another call if the student needs it.`,
+    );
+  if (over.length > OVER_LISTED)
+    skipped.push(`${over.length - OVER_LISTED} more refs past the ${SHOW_MAX}-ref limit were not shown.`);
   return { cards, skipped };
 }
 
@@ -216,14 +235,17 @@ export interface Student {
   now?: Date;
 }
 
+/** Runs one tool call. `signal` stops its lookups once the caller gives up, e.g. on a tool timeout. */
 export async function executeTool(
   name: string,
   input: Rec,
   s: SearchClient,
   student: Student = {},
+  signal?: AbortSignal,
 ): Promise<ToolOutcome> {
   const records = student.records ?? {};
   try {
+    signal?.throwIfAborted();
     switch (name) {
       case "search": {
         const result = await search(
@@ -235,6 +257,7 @@ export async function executeTool(
           },
           s,
           student.now ?? new Date(),
+          signal,
         );
         return "error" in result ? { result, error: true } : { result };
       }
@@ -248,11 +271,11 @@ export async function executeTool(
                 studyYear: student.studyYear,
                 now: student.now ?? new Date(),
               })
-            : await get(r, str(input.part), s),
+            : await get(r, str(input.part), s, signal),
         };
       }
       case "route": {
-        const r = await run("walking_distance", { from_building: input.from, to_building: input.to }, s);
+        const r = await run("walking_distance", { from_building: input.from, to_building: input.to }, s, signal);
         return {
           result: { ref: ref("r", `${r.from}>${r.to}`), from: r.from, to: r.to, meters: r.meters, minutes: r.minutes },
         };
@@ -264,7 +287,7 @@ export async function executeTool(
           : typeof input.refs === "string"
             ? input.refs.split(/\s*[,;]\s*/).filter(Boolean)
             : [];
-        const { cards, skipped } = await renderCards(refs, s);
+        const { cards, skipped } = await renderCards(refs, s, signal);
         return {
           result: { shown: cards.length, ...(skipped.length ? { not_shown: skipped } : {}) },
           cards,
