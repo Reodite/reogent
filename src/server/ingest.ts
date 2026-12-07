@@ -41,7 +41,7 @@ export async function runIngest(
 ): Promise<void> {
   const batchTargetBytes = positiveIntegerEnv("INGEST_BATCH_BYTES", 8 * 1024 * 1024);
   const maxRequestBytes = positiveIntegerEnv("INGEST_MAX_REQUEST_BYTES", 100_000_000);
-  const inFlightLimitBytes = positiveIntegerEnv("INGEST_INFLIGHT_BYTES", 64 * 1024 * 1024);
+  const inFlightLimitBytes = positiveIntegerEnv("INGEST_INFLIGHT_BYTES", 256 * 1024 * 1024);
   if (batchTargetBytes > maxRequestBytes) {
     throw new Error("INGEST_BATCH_BYTES must not exceed INGEST_MAX_REQUEST_BYTES");
   }
