@@ -219,6 +219,9 @@ export async function runIngest(
   /**
    * Reads the live index's ids and comparison digests. Returns null when the index does not exist,
    * which forces a rebuild. Bulky fields declared by `diffExclude` stay out of the comparison.
+   *
+   * The requested fields come from the index-wide field distribution. A sample document would miss
+   * fields that only some documents carry, and every such document would look changed on each run.
    */
   const readLive = async (idx: IndexDef): Promise<Map<string, string> | null> => {
     const index = search.index(idx.index);
@@ -226,10 +229,10 @@ export async function runIngest(
     let fields: string[] | undefined;
     try {
       if (exclude.length > 0) {
-        const sample = await index.getDocuments<Record<string, unknown>>({ limit: 1 });
-        const document = sample.results[0];
-        if (!document) return new Map();
-        fields = Object.keys(document).filter((key) => !exclude.includes(key));
+        const { fieldDistribution } = await index.getStats();
+        fields = Object.keys(fieldDistribution ?? {}).filter((key) => !exclude.includes(key));
+        // A server without a field distribution reads whole documents instead of guessing fields.
+        if (fields.length === 0) fields = undefined;
       }
       const live = new Map<string, string>();
       for (let offset = 0; ;) {

@@ -55,7 +55,14 @@ function fixture(rowCount = 1) {
         for (const id of ids) documentsFor(index).delete(String(id));
         return { taskUid: documentUid++ };
       }),
-      getStats: vi.fn(async () => ({ numberOfDocuments: documentsFor(index).size })),
+      getStats: vi.fn(async () => {
+        const all = [...documentsFor(index).values()];
+        const fieldDistribution: Record<string, number> = {};
+        for (const document of all) {
+          for (const field of Object.keys(document)) fieldDistribution[field] = (fieldDistribution[field] ?? 0) + 1;
+        }
+        return { numberOfDocuments: all.length, fieldDistribution };
+      }),
     });
     const apiFor = (index: string) => {
       const existing = apis.get(index);
@@ -716,6 +723,18 @@ describe("incremental ingest", () => {
       expect.stringContaining("first: 0 new, 0 changed, 5 unchanged, 0 deleted; incremental update"),
     );
     expect(onLog).toHaveBeenCalledWith(expect.stringMatching(/\(reading 0\.0s, diff \d+\.\ds, waiting/));
+  });
+
+  it("compares fields that only some documents carry", async () => {
+    const f = fixture(3);
+    f.first.definition.diffExclude = ["title"];
+    (f.first.rows[2] as Record<string, unknown>).body = "Only this document has a body";
+    await firstRun(f);
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    expect(f.first.api.addDocuments).not.toHaveBeenCalled();
+    expect(f.first.api.getDocuments).toHaveBeenCalledWith(expect.objectContaining({ fields: ["id", "kind", "body"] }));
   });
 
   it("updates exactly the changed document and deletes the vanished one", async () => {
