@@ -4,7 +4,11 @@ import type { DatasetModule, DataWriter } from "./core/types";
 import { recordIndexFreshness } from "./freshness";
 import { positiveIntegerEnv } from "./resource-limits";
 
-const BATCH_DOCS = 500;
+const TASK_TIMEOUT_MS = 300_000;
+const TASK_POLL_MS = 100;
+
+/** Result of enqueueing one batch, kept as a value so a later failure cannot surface as an unhandled rejection. */
+type EnqueueResult = { ok: true; task: EnqueuedTask } | { ok: false; error: unknown };
 
 export type IngestProgress =
   | { type: "index-start"; index: string; position: number; total: number }
@@ -26,6 +30,8 @@ export function sanitizeMeiliId(id: string): string {
 /**
  * Indexes datasets sequentially and atomically swaps complete replacement snapshots.
  * Checks Meilisearch tasks, removes temporary indexes, and aggregates failures after attempting other indexes.
+ * Keeps several document batches in flight per index so Meilisearch batches consecutive additions
+ * instead of committing once per batch.
  */
 export async function runIngest(
   modules: DatasetModule[],
@@ -35,6 +41,7 @@ export async function runIngest(
 ): Promise<void> {
   const batchTargetBytes = positiveIntegerEnv("INGEST_BATCH_BYTES", 8 * 1024 * 1024);
   const maxRequestBytes = positiveIntegerEnv("INGEST_MAX_REQUEST_BYTES", 100_000_000);
+  const inFlightLimitBytes = positiveIntegerEnv("INGEST_INFLIGHT_BYTES", 64 * 1024 * 1024);
   if (batchTargetBytes > maxRequestBytes) {
     throw new Error("INGEST_BATCH_BYTES must not exceed INGEST_MAX_REQUEST_BYTES");
   }
@@ -64,8 +71,11 @@ export async function runIngest(
       // Progress reporting must not interrupt indexing.
     }
   };
-  const waitForTask = async (task: Promise<EnqueuedTask>) => {
-    const result = await search.tasks.waitForTask((await task).taskUid, { timeout: 300_000, interval: 100 });
+  const waitForTask = async (task: EnqueuedTask | Promise<EnqueuedTask>) => {
+    const result = await search.tasks.waitForTask((await task).taskUid, {
+      timeout: TASK_TIMEOUT_MS,
+      interval: TASK_POLL_MS,
+    });
     if (result.status !== "succeeded") {
       throw new Error(`Task ${result.uid} ${result.status}: ${result.error?.message ?? "No error details"}`, {
         cause: result.error,
@@ -111,13 +121,36 @@ export async function runIngest(
         let batch: Record<string, unknown>[] = [];
         let batchBytes = 2;
         let count = 0;
+        const inFlight: { bytes: number; count: number; enqueued: Promise<EnqueueResult> }[] = [];
+        let inFlightBytes = 0;
+
+        // Settles the oldest batch, which keeps failures reported in enqueue order.
+        const settleOldest = async () => {
+          const oldest = inFlight.shift();
+          if (!oldest) return;
+          inFlightBytes -= oldest.bytes;
+          const result = await oldest.enqueued;
+          if (!result.ok) throw result.error;
+          await waitForTask(result.task);
+          reportProgress({ type: "documents", index: idx.index, count: oldest.count });
+        };
+
+        const drain = async () => {
+          while (inFlight.length > 0) await settleOldest();
+        };
 
         const flush = async () => {
           if (batch.length === 0) return;
-          await waitForTask(index.addDocuments(batch));
+          const bytes = batchBytes;
+          const enqueued = index.addDocuments(batch).then<EnqueueResult>(
+            (task) => ({ ok: true, task }),
+            (error: unknown) => ({ ok: false, error }),
+          );
           batch = [];
           batchBytes = 2;
-          reportProgress({ type: "documents", index: idx.index, count });
+          inFlight.push({ bytes, count, enqueued });
+          inFlightBytes += bytes;
+          if (inFlightBytes >= inFlightLimitBytes) await settleOldest();
         };
 
         for await (const raw of idx.read(store)) {
@@ -139,9 +172,9 @@ export async function runIngest(
           batchBytes += (batch.length > 0 ? 1 : 0) + documentBytes;
           batch.push(document);
           count++;
-          if (batch.length >= BATCH_DOCS || batchBytes >= batchTargetBytes) await flush();
         }
         await flush();
+        await drain();
 
         if (idx.derive) {
           await idx.derive(store);

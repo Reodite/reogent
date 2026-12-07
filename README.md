@@ -114,6 +114,7 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 | `TITLE_MAX_CONCURRENT`                | Concurrent title-generation requests per app process         | `2`                                                                       |
 | `TITLE_TIMEOUT_MS`                    | Title-generation timeout                                     | `15000` ms                                                                |
 | `INGEST_BATCH_BYTES`                  | Target size of each Meilisearch ingestion batch              | `8388608` bytes                                                           |
+| `INGEST_INFLIGHT_BYTES`               | Document payload kept queued for Meilisearch during ingest   | `67108864` bytes                                                          |
 | `INGEST_MAX_REQUEST_BYTES`            | Maximum Meilisearch ingestion request size                   | `100000000` bytes                                                         |
 | `MONGODB_APP_USERNAME`                | MongoDB user for the Compose app                             | `reodite_app`; setup creates it with `readWrite` access to `reodite`      |
 

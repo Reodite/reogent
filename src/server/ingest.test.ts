@@ -166,6 +166,60 @@ describe("runIngest", () => {
     }
   });
 
+  it("enqueues every batch before checking any of them", async () => {
+    vi.stubEnv("INGEST_BATCH_BYTES", "72");
+    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "256");
+    vi.stubEnv("INGEST_INFLIGHT_BYTES", "4096");
+    const f = fixture(3);
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    const enqueued = f.first.addDocuments.mock.invocationCallOrder;
+    expect(enqueued).toHaveLength(3);
+    // The first index checks its creation and settings tasks before any batch is enqueued.
+    expect(enqueued[2]).toBeLessThan(f.waitForTask.mock.invocationCallOrder[2]);
+    expect(f.waitForTask.mock.calls.map(([uid]) => uid).slice(2, 5)).toEqual([3, 4, 5]);
+  });
+
+  it("stops enqueueing once the in-flight byte budget is spent", async () => {
+    vi.stubEnv("INGEST_BATCH_BYTES", "72");
+    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "256");
+    vi.stubEnv("INGEST_INFLIGHT_BYTES", "80");
+    const f = fixture(3);
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    // One batch per document and room for two, so the budget forces a wait before the last enqueue.
+    const enqueued = f.first.addDocuments.mock.invocationCallOrder;
+    const waits = f.waitForTask.mock.invocationCallOrder;
+    expect(waits[2]).toBeGreaterThan(enqueued[1]);
+    expect(waits[2]).toBeLessThan(enqueued[2]);
+  });
+
+  it("reports a queued batch failure from the middle of the pipeline and cleans up", async () => {
+    vi.stubEnv("INGEST_BATCH_BYTES", "72");
+    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "256");
+    vi.stubEnv("INGEST_INFLIGHT_BYTES", "4096");
+    const f = replacementFixture(3);
+    f.waitForTask.mockImplementation(async (uid) => ({
+      uid,
+      status: uid === 4 ? "failed" : "succeeded",
+      error:
+        uid === 4
+          ? { message: "batch rejected", code: "invalid_document_id", type: "invalid_request", link: "https://x" }
+          : null,
+    }));
+
+    await expect(runIngest(f.modules, f.search, f.store)).rejects.toMatchObject({
+      errors: [expect.objectContaining({ message: expect.stringContaining("batch rejected") })],
+    });
+
+    expect(f.first.addDocuments).toHaveBeenCalledTimes(3);
+    expect(f.first.definition.derive).not.toHaveBeenCalled();
+    expect(f.swapIndexes).not.toHaveBeenCalled();
+    expect(f.deleteIndex).toHaveBeenCalledExactlyOnceWith(f.createIndex.mock.calls[0][0]);
+  });
+
   it("rejects one document larger than the hard request ceiling", async () => {
     vi.stubEnv("INGEST_BATCH_BYTES", "64");
     vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "64");
@@ -202,7 +256,7 @@ describe("runIngest", () => {
     ).toBeGreaterThan(100);
   });
 
-  it("awaits each task, batches sanitized documents, and finishes indexes sequentially", async () => {
+  it("batches sanitized documents by bytes, checks each task, and finishes indexes sequentially", async () => {
     const f = fixture(501);
 
     await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
@@ -211,18 +265,18 @@ describe("runIngest", () => {
       ["first", { primaryKey: "id" }],
       ["second", { primaryKey: "id" }],
     ]);
-    expect(f.waitForTask.mock.calls.map(([uid]) => uid)).toEqual([1, 2, 3, 4, 101, 102, 103]);
+    expect(f.waitForTask.mock.calls.map(([uid]) => uid)).toEqual([1, 2, 3, 101, 102, 103]);
     expect(f.waitForTask.mock.calls.map(([, options]) => options)).toEqual(
-      Array(7).fill({ timeout: 300_000, interval: 100 }),
+      Array(6).fill({ timeout: 300_000, interval: 100 }),
     );
     expect(f.first.updateSettings).toHaveBeenCalledExactlyOnceWith(f.first.definition.settings);
-    expect(f.first.addDocuments.mock.calls.map(([docs]) => docs.length)).toEqual([500, 1]);
+    expect(f.first.addDocuments.mock.calls.map(([docs]) => docs.length)).toEqual([501]);
     expect(f.first.addDocuments.mock.calls[0][0][0]).toEqual({
       id: "events_ubc_ca_id_0",
       title: "Event 0",
       kind: "event",
     });
-    expect(f.first.addDocuments.mock.calls[1][0][0]).toEqual({
+    expect(f.first.addDocuments.mock.calls[0][0][500]).toEqual({
       id: "events_ubc_ca_id_500",
       title: "Event 500",
       kind: "event",
@@ -230,7 +284,7 @@ describe("runIngest", () => {
     expect(f.first.definition.derive).toHaveBeenCalledExactlyOnceWith(f.store);
     expect(f.second.definition.derive).toHaveBeenCalledExactlyOnceWith(f.store);
     expect(vi.mocked(recordIndexFreshness).mock.calls).toEqual([["first"], ["second"]]);
-    expect(f.waitForTask.mock.invocationCallOrder[3]).toBeLessThan(
+    expect(f.waitForTask.mock.invocationCallOrder[2]).toBeLessThan(
       f.first.definition.derive.mock.invocationCallOrder[0],
     );
     expect(f.first.definition.derive.mock.invocationCallOrder[0]).toBeLessThan(
@@ -251,7 +305,6 @@ describe("runIngest", () => {
 
     expect(progress.mock.calls.map(([event]) => event)).toEqual([
       { type: "index-start", index: "first", position: 1, total: 2 },
-      { type: "documents", index: "first", count: 500 },
       { type: "documents", index: "first", count: 501 },
       { type: "index-complete", index: "first", count: 501 },
       { type: "index-start", index: "second", position: 2, total: 2 },
@@ -397,10 +450,10 @@ describe("runIngest", () => {
     const staging = f.createIndex.mock.calls[0][0];
     expect(staging).toMatch(/^first__[a-f0-9-]+$/);
     expect(f.createIndex.mock.calls.map(([name]) => name)).toEqual([staging, "first", "second"]);
-    expect(f.first.addDocuments.mock.calls.map(([docs]) => docs.length)).toEqual([500, 1]);
+    expect(f.first.addDocuments.mock.calls.map(([docs]) => docs.length)).toEqual([501]);
     expect(f.swapIndexes).toHaveBeenCalledExactlyOnceWith([{ indexes: ["first", staging], rename: false }]);
     expect(f.deleteIndex).toHaveBeenCalledExactlyOnceWith(staging);
-    expect(f.waitForTask.mock.calls.map(([uid]) => uid)).toEqual([5, 2, 3, 4, 1, 6, 7, 101, 102, 103]);
+    expect(f.waitForTask.mock.calls.map(([uid]) => uid)).toEqual([5, 2, 3, 1, 6, 7, 101, 102, 103]);
     expect(f.first.definition.derive.mock.invocationCallOrder[0]).toBeLessThan(
       f.swapIndexes.mock.invocationCallOrder[0],
     );
