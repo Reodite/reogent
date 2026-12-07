@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageJson from "../../package.json";
 import type { DatasetModule, DataWriter, IndexDef } from "./core/types";
 import { recordIndexFreshness } from "./freshness";
-import { documentDigest, REBUILD_CHANGED_FRACTION, runIngest, type IngestProgress } from "./ingest";
+import { documentDigest, REBUILD_CHANGED_FRACTION, runIngest, TASK_TIMEOUT_MS, type IngestProgress } from "./ingest";
 
 vi.mock("./freshness", () => ({ recordIndexFreshness: vi.fn() }));
 
@@ -334,7 +334,7 @@ describe("runIngest", () => {
     ]);
     expect(f.waitForTask.mock.calls.map(([uid]) => uid)).toEqual([1, 2, 3, 101, 102, 103]);
     expect(f.waitForTask.mock.calls.map(([, options]) => options)).toEqual(
-      Array(6).fill({ timeout: 300_000, interval: 100 }),
+      Array(6).fill({ timeout: TASK_TIMEOUT_MS, interval: 100 }),
     );
     expect(f.first.api.updateSettings).toHaveBeenCalledExactlyOnceWith(f.first.definition.settings);
     expect(f.first.api.addDocuments.mock.calls.map(([docs]) => docs.length)).toEqual([501]);

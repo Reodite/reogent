@@ -7,6 +7,9 @@ import { positiveIntegerEnv } from "./resource-limits";
 /** A batch result held as a value, so a failure surfaces when its turn comes and is not an unhandled rejection. */
 type EnqueueResult = { ok: true; task: EnqueuedTask } | { ok: false; error: unknown };
 
+/** Per-task wait budget. Segment merges at the end of a large build run for minutes. */
+export const TASK_TIMEOUT_MS = 30 * 60_000;
+
 export type IngestProgress =
   | { type: "index-start"; index: string; position: number; total: number }
   | { type: "documents"; index: string; count: number }
@@ -164,7 +167,10 @@ export async function runIngest(
   const waitForTask = async (task: EnqueuedTask | Promise<EnqueuedTask>) => {
     const started = performance.now();
     try {
-      const result = await search.tasks.waitForTask((await task).taskUid, { timeout: 300_000, interval: 100 });
+      const result = await search.tasks.waitForTask((await task).taskUid, {
+        timeout: TASK_TIMEOUT_MS,
+        interval: 100,
+      });
       if (result.status !== "succeeded") {
         throw new Error(`Task ${result.uid} ${result.status}: ${result.error?.message ?? "No error details"}`, {
           cause: result.error,
