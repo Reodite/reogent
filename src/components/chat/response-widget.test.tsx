@@ -37,8 +37,10 @@ const storagePolyfill: Storage = {
 };
 
 beforeAll(() => {
-  Object.defineProperty(window, "sessionStorage", { value: storagePolyfill, configurable: true, writable: true });
-  Object.defineProperty(window, "localStorage", { value: storagePolyfill, configurable: true, writable: true });
+  for (const target of [globalThis, window])
+    Object.defineProperty(target, "sessionStorage", { value: storagePolyfill, configurable: true, writable: true });
+  for (const target of [globalThis, window])
+    Object.defineProperty(target, "localStorage", { value: storagePolyfill, configurable: true, writable: true });
   Object.defineProperty(window, "matchMedia", {
     value: () => ({
       matches: false,

@@ -50,13 +50,15 @@ const call = {
   },
 };
 
+const DECISIONS_KEY = "reodite.planEditDecisions";
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   session.hydrated = true;
   session.currentUser = "u1";
   session.userId = "u1";
-  localStorage.clear();
+  localStorage.removeItem(DECISIONS_KEY);
 });
 
 it("saves the plan only after the student presses Allow", async () => {
@@ -461,7 +463,6 @@ it("shows and applies at most ten changes", async () => {
   expect(plannerCodes()).not.toContain("CPSC 310");
 });
 
-const DECISIONS_KEY = "reodite.planEditDecisions";
 const withChangeYears = () => [
   ...structuredClone(saved.years),
   { id: "y2", label: "Year 2", terms: [{ season: "w1", kind: "study", blocks: [{ id: "b", code: "CPSC 210" }] }] },

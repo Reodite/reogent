@@ -112,8 +112,10 @@ const storage: Storage = {
 };
 
 beforeAll(() => {
-  Object.defineProperty(window, "sessionStorage", { value: storage, configurable: true, writable: true });
-  Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+  for (const target of [globalThis, window])
+    Object.defineProperty(target, "sessionStorage", { value: storage, configurable: true, writable: true });
+  for (const target of [globalThis, window])
+    Object.defineProperty(target, "localStorage", { value: storage, configurable: true, writable: true });
   Object.defineProperty(window, "matchMedia", {
     value: (query: string) => ({
       matches: query.includes("prefers-reduced-motion"),

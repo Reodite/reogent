@@ -303,10 +303,10 @@ export class CitationMap {
 
   /**
    * The ref at `at` in a part, where a ref prefix starts (at 0, the whole part from there): its key when known,
-   * else null for a ref to drop, and where in the part it ends; or null when the prefix starts prose. In the last
-   * part of a cut-off bracket (`last`) a ref the model stopped writing is dropped to the end.
+   * else null for a ref to drop, and where in the part it ends; or null when the prefix starts prose. A ref the
+   * model stopped writing, running to the end of the part, is dropped to the end.
    */
-  private refAt(part: string, at: number, last: boolean): { key: string | null; end: number } | null {
+  private refAt(part: string, at: number): { key: string | null; end: number } | null {
     const seg = part.slice(at, at + LEAD_MAX + 1);
     // The rest of the part read as one ref, when it is short enough to be one.
     const rest = part.length - at <= LEAD_MAX ? canonicalRef(seg.replace(/#[a-z]+$/, "")) : null;
@@ -320,7 +320,11 @@ export class CitationMap {
     const alone = rest !== null && refStart(seg, 1) === -1;
     if (alone && (at === 0 || tight) && looksLikeId(rest)) return { key: null, end: part.length };
     if (lead) return { key: null, end: at + lead.end };
-    if (last && alone && unfinishedRef(seg)) return { key: null, end: part.length };
+    // A ref the model stopped writing ("c:CPSC 1", "d:doc/") is dropped, in a closed bracket or a cut-off one, up
+    // to the end of the part or to the next ref.
+    const next = refStart(seg, 1);
+    const unfinished = next === -1 ? (alone ? seg : "") : seg.slice(0, next).trimEnd();
+    if (unfinished && unfinishedRef(unfinished)) return { key: null, end: next === -1 ? part.length : at + next };
     return null;
   }
 
@@ -339,7 +343,7 @@ export class CitationMap {
       const words: string[] = [];
       let pos = 0;
       for (let at = refStart(raw, 0); at !== -1;) {
-        const found = this.refAt(raw, at, last);
+        const found = this.refAt(raw, at);
         if (!found) {
           at = refStart(raw, at + 1);
           continue;
@@ -538,16 +542,21 @@ export class CitationStream {
     }
     const body = content.replace(/^[\s,;]+/, "");
     const window = (at: number) => body.slice(at, at + LEAD_MAX + 1);
-    let lead = this.map.leadingRef(window(0), true);
-    if (lead) {
-      // The refs that follow go out with it, all but those near the end, which may still be arriving.
-      let sent = opened ? "]" : "";
-      let pos = 0;
-      for (; lead; lead = pos < body.length - LEAD_MAX ? this.map.leadingRef(window(pos), true) : null) {
-        sent += this.map.citeLead(lead);
-        pos += lead.end;
-        while (/\s/.test(body[pos] ?? "")) pos++;
-      }
+    // A run of refs at the start goes out at once, all but those near the end, which may still be arriving. A ref
+    // the model stopped writing goes too, once another ref follows it.
+    let sent = opened ? "]" : "";
+    let pos = 0;
+    while (pos === 0 || pos < body.length - LEAD_MAX) {
+      const ahead = window(pos);
+      const lead = this.map.leadingRef(ahead, true);
+      const next = lead ? -1 : refStart(ahead, 1);
+      const end = lead ? lead.end : next !== -1 && unfinishedRef(ahead.slice(0, next).trimEnd()) ? next : 0;
+      if (!end) break;
+      if (lead) sent += this.map.citeLead(lead);
+      pos += end;
+      while (/\s/.test(body[pos] ?? "")) pos++;
+    }
+    if (pos > 0) {
       this.carry = { opened: false };
       this.pending = body.slice(pos);
       return sent;

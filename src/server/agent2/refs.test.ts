@@ -279,6 +279,26 @@ it("rewrites a ref after long prose in a bracket past the stream hold", () => {
   }
 });
 
+it("drops refs the model stopped writing in closed brackets too", () => {
+  const cases: [string, string][] = [
+    ["Take [c:CPSC 1].", "Take ."],
+    ["Take [c:CPSC 110, c:CPSC 1].", "Take [1]."],
+    ["Take [see c:CPSC 1].", "Take [see]."],
+    ["Take [d:doc/].", "Take ."],
+    ["Take [c:CPSC 1, see the note].", "Take [see the note]."],
+  ];
+  for (const [text, want] of cases) expectRawFree(text, want);
+  // Past the stream hold, whole and streamed. (Unclosed, "c:CPSC 1 done." would read as prose, like "c:CPSC 1 echo".)
+  const words = "word ".repeat(1000).trim();
+  for (const end of ["]", "\n"]) expectRawFree(`Take [${words}, c:CPSC 1${end} done.`);
+  for (const end of ["]", "\n"]) expectRawFree(`Take [c:CPSC 110, ${words} c:CPSC 1${end} done.`);
+  // Prose that only opens like a ref stays, closed as well as cut short.
+  for (const prose of ["Take [c:CPSC 1 echo].", "It's [c: 3 credits].", "Open [h:mm] or [e:g] or [b:note]."]) {
+    expect(map().rewrite(prose)).toBe(prose);
+    for (const size of [1, 3, prose.length]) expect(streamed(map(), prose, size)).toBe(prose);
+  }
+});
+
 it("keeps prose that opens like a ref in a bracket cut short", () => {
   // Only a well-formed ref, or one the model stopped writing ("c:CPSC 1"), is dropped from a cut-off bracket.
   // Words after a prefix that no id could start with stay, so "[c:CPSC 1 echo" also stays as written.
@@ -296,24 +316,36 @@ it("keeps prose that opens like a ref in a bracket cut short", () => {
   }
 });
 
-it("rewrites long brackets of short refs quickly", () => {
+it("rewrites long brackets of short refs in time that grows with their length", () => {
   const known = Array.from({ length: 300 }, (_, i) => `t:tuition|Program ${i}|international|2026`);
   const m = () => {
     const out = map();
     out.learn({ results: known.map((ref, i) => ({ ref, title: `Tuition ${i}` })) }, "search");
     return out;
   };
-  const texts = ["t:a ", "p:x ", "r:a ", "r:A>B "].map((word) => `[${word.repeat(50_000)}`);
-  texts.push(Array.from({ length: 4000 }, (_, i) => `Fees [${known[i % 300]}, c:CPSC 110] and [see note] `).join(""));
-  for (const text of texts) {
-    expect(text.length).toBeGreaterThan(150_000);
-    let start = performance.now();
-    const whole = m().rewrite(text);
-    expect(performance.now() - start).toBeLessThan(300);
-    start = performance.now();
-    const out = streamed(m(), text, 20);
-    expect(performance.now() - start).toBeLessThan(300);
-    // "t:a", "p:x" and "r:a" are no ids, so they stay; "r:A>B" and the cited refs are rewritten.
-    for (const result of [whole, out]) expect(result).not.toMatch(/c:CPSC|t:tuition|r:A>B/);
+  const inputs: ((n: number) => string)[] = [
+    ...["t:a ", "p:x ", "r:a ", "r:A>B "].map((word) => (n: number) => `[${word.repeat(n)}`),
+    (n) => Array.from({ length: n / 12 }, (_, i) => `Fees [${known[i % 300]}, c:CPSC 110] and [see note] `).join(""),
+  ];
+  /** The fastest of three runs, so a busy machine slows one run rather than the measure. */
+  const fastest = (run: () => string) =>
+    Math.min(
+      ...[0, 1, 2].map(() => {
+        const start = performance.now();
+        run();
+        return performance.now() - start;
+      }),
+    );
+  for (const input of inputs) {
+    const small = input(12_000);
+    const large = input(48_000);
+    expect(large.length).toBeGreaterThan(150_000);
+    for (const run of [(text: string) => m().rewrite(text), (text: string) => streamed(m(), text, 20)]) {
+      // Four times the text takes about four times as long; work that grew with the square would take sixteen.
+      // The added margin keeps timer noise on a short run from failing the check.
+      expect(fastest(() => run(large))).toBeLessThan(8 * fastest(() => run(small)) + 50);
+      // "t:a", "p:x" and "r:a" are no ids, so they stay; "r:A>B" and the cited refs are rewritten.
+      expect(run(large)).not.toMatch(/c:CPSC|t:tuition|r:A>B/);
+    }
   }
 });
