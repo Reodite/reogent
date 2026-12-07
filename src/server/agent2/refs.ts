@@ -64,9 +64,18 @@ export function recordsIn(value: unknown, out: Record<string, unknown>[] = []): 
   return out;
 }
 
-/** The longest bracket read as a citation; several cost or hours refs together run to a few hundred characters. */
-const MARKER_MAX = 1000;
-const MARKER = new RegExp(`\\[([a-z]:[^[\\]\\n]{1,${MARKER_MAX}})\\]`, "g");
+/** The longest unclosed citation bracket a stream holds back before it rewrites what it has. Several cost or
+ * hours refs together run to a few hundred characters; a closed bracket is rewritten at any length. */
+const HOLD_MAX = 4000;
+
+/** A citation bracket opens with "[" straight followed by a ref prefix and ":". */
+const OPENS_CITATION = /^\[[a-z]:/;
+
+/** Where the next "[", "]" or newline is at or after `from`, or -1. */
+function nextBracketChar(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) if (text[i] === "[" || text[i] === "]" || text[i] === "\n") return i;
+  return -1;
+}
 
 /** One spelling per ref: "c: cpsc110" and "c:CPSC_V 110" read as "c:CPSC 110". */
 export function canonicalRef(value: string): string {
@@ -77,14 +86,35 @@ export function canonicalRef(value: string): string {
   return ref("c", m ? `${m[1].toUpperCase()} ${m[2].toUpperCase()}` : parsed.id);
 }
 
-/** Whether an unknown ref reads like a record id rather than prose such as "[h:mm]".
- * Tool ids carry a digit, a capital, or a separator ("c:CPSC 110", "d:doc/7", "g:bsc-cpsc"). */
-function looksLikeId(value: string): boolean {
+/** Generic dataset ids: one token of id characters with a digit or a separator, e.g. "s:lib-302", "k:term_1". */
+const TOKEN_ID = (id: string) => /^[A-Za-z0-9_.#/|-]+$/.test(id) && /[0-9_#/|-]/.test(id);
+
+/** The id shapes each prefix gives out. Prose that happens to follow a prefix, such as "[h:mm]",
+ * "[s: 24 seats]" or "[c: 3 credits]", matches none of them. */
+const ID_SHAPES: Record<Prefix, (id: string) => boolean> = {
+  c: (id) => /^[A-Z]{2,5} \d{3}[A-Z]?$/.test(id),
+  g: (id) => /^(?:\d+|[a-z0-9]+(?:-[a-z0-9]+)+)$/.test(id),
+  b: (id) => /^[A-Z][A-Z0-9-]{1,11}$/.test(id),
+  p: (id) => /^hours\/\S/.test(id) || TOKEN_ID(id),
+  f: TOKEN_ID,
+  z: TOKEN_ID,
+  s: TOKEN_ID,
+  h: TOKEN_ID,
+  e: TOKEN_ID,
+  k: TOKEN_ID,
+  t: (id) => /^[a-z]+\|[^|]*(?:\|[^|]*){0,2}$/.test(id),
+  d: (id) => /^(?:doc|page)\/\S+$/.test(id),
+  r: (id) => /^[^>\s][^>]*>[^>]*[^>\s]$/.test(id),
+  u: (id) => /^(?:plan|progress|schedule|profile)$/.test(id),
+};
+
+/** Whether a ref is well formed for its prefix, so an unknown one is an invented citation rather than prose. */
+export function looksLikeId(value: string): boolean {
   const parsed = parseRef(value);
-  return !!parsed && (parsed.prefix === "u" || /[0-9A-Z/|>_-]/.test(parsed.id));
+  return !!parsed && ID_SHAPES[parsed.prefix](parsed.id);
 }
 
-/** Numbers cited refs in order of first use. Unknown refs that look like ids are dropped
+/** Numbers cited refs in order of first use. Well-formed refs to sources never read are dropped
  * from the text; bracketed text that only resembles a ref is left alone. */
 export class CitationMap {
   readonly seeds = new Map<string, CitationSeed>();
@@ -121,18 +151,52 @@ export class CitationMap {
     for (const [r, n] of this.index) if (n > mark) this.index.delete(r);
   }
 
-  /** Rewrites complete markers in text: "[c:CPSC 110, d:9]" becomes "[1, 2]". */
+  /**
+   * Rewrites one bracket's inside, or returns null to leave the bracket as written. Known refs become numbers,
+   * well-formed refs to sources never read are dropped, and any other part stays as text:
+   * "c:CPSC 110, see the note" becomes "[1] (see the note)".
+   */
+  rewriteBracket(inner: string): string | null {
+    const nums: number[] = [];
+    const text: string[] = [];
+    let refs = false;
+    for (const part of inner.split(/[,;]/)) {
+      const raw = part.trim();
+      if (!raw) continue;
+      // "c:CPSC 110#grades" cites the course, as show names its parts.
+      const key = canonicalRef(raw.replace(/#[a-z]+$/, ""));
+      const n = this.seeds.has(key) ? this.number(key) : null;
+      if (n !== null) {
+        refs = true;
+        if (!nums.includes(n)) nums.push(n);
+      } else if (looksLikeId(key)) refs = true;
+      else text.push(raw);
+    }
+    if (!refs) return null;
+    const note = text.join(", ");
+    if (!nums.length) return note ? `[${note}]` : "";
+    return `[${nums.join(", ")}]${note ? ` (${note})` : ""}`;
+  }
+
+  /** Rewrites closed citation brackets of any length: "[c:CPSC 110, d:9]" becomes "[1, 2]". */
   rewrite(text: string): string {
-    return text.replace(MARKER, (whole, inner: string) => {
-      const parts = inner
-        .split(/\s*[,;]\s*/)
-        .map(canonicalRef)
-        .filter(Boolean);
-      if (!parts.every((p) => parseRef(p))) return whole;
-      if (!parts.some((p) => this.seeds.has(p) || looksLikeId(p))) return whole;
-      const nums = [...new Set(parts.map((p) => this.number(p)).filter((n): n is number => n !== null))];
-      return nums.length ? `[${nums.join(", ")}]` : "";
-    });
+    let out = "";
+    let i = 0;
+    for (let open = text.indexOf("[", i); open !== -1; open = text.indexOf("[", i)) {
+      const end = nextBracketChar(text, open + 1);
+      if (end === -1) break;
+      if (text[end] !== "]" || !OPENS_CITATION.test(text.slice(open, open + 3))) {
+        // Not a closed citation: keep it, and look again from a "[" that cut it short.
+        const to = text[end] === "[" ? end : end + 1;
+        out += text.slice(i, to);
+        i = to;
+        continue;
+      }
+      const replaced = this.rewriteBracket(text.slice(open + 1, end));
+      out += text.slice(i, open) + (replaced ?? text.slice(open, end + 1));
+      i = end + 1;
+    }
+    return out + text.slice(i);
   }
 }
 
@@ -144,12 +208,38 @@ export class CitationStream {
   push(delta: string): string {
     const text = this.pending + delta;
     const open = text.lastIndexOf("[");
-    // Hold only what could still become a marker: "[", "[c", "[c:..." with no newline yet.
+    // Hold only what could still become a citation: "[", "[c", "[c:..." with no "]" or newline yet.
     const tail = open === -1 ? "" : text.slice(open);
-    const holdFrom =
-      open !== -1 && tail.length <= MARKER_MAX + 1 && /^\[(?:[a-z](?::[^[\]\n]*)?)?$/.test(tail) ? open : text.length;
-    this.pending = text.slice(holdFrom);
-    return this.map.rewrite(text.slice(0, holdFrom));
+    if (open === -1 || !/^\[(?:[a-z](?::[^[\]\n]*)?)?$/.test(tail)) {
+      this.pending = "";
+      return this.map.rewrite(text);
+    }
+    if (tail.length <= HOLD_MAX) {
+      this.pending = tail;
+      return this.map.rewrite(text.slice(0, open));
+    }
+    return this.map.rewrite(text.slice(0, open)) + this.overflow(tail);
+  }
+
+  /**
+   * An open bracket past HOLD_MAX: rewrites its finished parts as a bracket of their own and holds the rest
+   * as a new one, so refs never reach the answer raw. A bracket with no ref in it goes out as written.
+   */
+  private overflow(tail: string): string {
+    const cut = Math.max(tail.lastIndexOf(","), tail.lastIndexOf(";"));
+    const rest = cut === -1 ? "" : tail.slice(cut + 1).trimStart();
+    const replaced = cut === -1 ? null : this.map.rewriteBracket(tail.slice(1, cut));
+    if (replaced === null) {
+      this.pending = "";
+      return tail;
+    }
+    // The rest is held while it can still be a ref; text goes out in brackets of its own, as it was written.
+    if (/^(?:$|[a-z]$|[a-z]:)/.test(rest)) {
+      this.pending = `[${rest}`;
+      return replaced;
+    }
+    this.pending = "";
+    return `${replaced}[${rest}`;
   }
 
   flush(): string {

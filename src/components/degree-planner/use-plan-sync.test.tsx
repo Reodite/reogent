@@ -553,6 +553,55 @@ describe("planner account privacy with real auth and storage", () => {
     expect(writes.at(-1)).toMatchObject({ token: "hold-unmount-A", plan: { lookupQuery: "edit during hold" } });
   });
 
+  it("keeps an account's held edits when a hold saves another account's plan", async () => {
+    vi.useFakeTimers();
+    getPlan = async () => Response.json({ plan: { years: [] } });
+    storedLogin("held-A");
+    render(<App />);
+    await act(async () => {});
+    let finishOther!: () => void;
+    const other = holdPlanSync(async () => {
+      await new Promise<void>((resolve) => (finishOther = resolve));
+      // Another account's plan lands in the planner: only that account's held edits go.
+      store.usePlanner.setState({ ownerId: "held-B" });
+      return true;
+    });
+    let finishLast!: (saved: boolean) => void;
+    const last = holdPlanSync(() => new Promise<boolean>((resolve) => (finishLast = resolve)));
+    act(() => store.usePlanner.getState().setLookupQuery("A during hold"));
+    await act(async () => {});
+    await act(async () => {
+      finishOther();
+      await other;
+    });
+    act(() => store.usePlanner.setState({ ownerId: "held-A" }));
+    await act(async () => {
+      finishLast(false);
+      await last;
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(writes.at(-1)).toMatchObject({ token: "held-A", plan: { lookupQuery: "A during hold" } });
+  });
+
+  it("never saves one account's held edits into another account", async () => {
+    vi.useFakeTimers();
+    getPlan = async () => Response.json({ plan: { years: [] } });
+    storedLogin("switch-A");
+    render(<App />);
+    await act(async () => {});
+    let finish!: (saved: boolean) => void;
+    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    act(() => store.usePlanner.getState().setLookupQuery("A during hold"));
+    await login("switch-B");
+    await act(async () => {
+      finish(false);
+      await held;
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(auth.user?.userId).toBe("switch-B");
+    expect(JSON.stringify(writes.filter((write) => write.token === "switch-B"))).not.toContain("A during hold");
+  });
+
   it("keeps the same session and pending edits across duplicate cross-tab storage notifications", async () => {
     vi.useFakeTimers();
     storedLogin("same-tab-A");

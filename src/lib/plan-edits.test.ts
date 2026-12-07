@@ -1,5 +1,12 @@
 import { expect, it } from "vitest";
-import { applyPlanEdits, areEditsApplied, isEditApplied, type EditablePlan, type PlanEdit } from "./plan-edits";
+import {
+  applyPlanEdits,
+  areEditsApplied,
+  describeEdit,
+  isEditApplied,
+  type EditablePlan,
+  type PlanEdit,
+} from "./plan-edits";
 
 const plan: EditablePlan = {
   years: [
@@ -64,4 +71,18 @@ it("sees a plan as already edited when a course has several edits", () => {
   // Edit by edit, the add no longer matches; the plan as a whole does.
   expect(edits.map((e) => isEditApplied(out.plan, e))).toEqual([false, true, true, true]);
   expect(areEditsApplied(out.plan, edits)).toBe(true);
+});
+
+it("describes every field a major change writes, and needs both to see it as applied", () => {
+  const edit: PlanEdit = {
+    action: "set_major",
+    program: "sci-computer-science-major",
+    title: "Computer Science (Major) (BSc)",
+    faculty: "The Faculty of Science",
+  };
+  expect(describeEdit(edit)).toBe(
+    "Set your major to Computer Science (Major) (BSc) and your faculty to The Faculty of Science",
+  );
+  expect(isEditApplied({ ...plan, major: edit.program, faculty: "The Faculty of Arts" }, edit)).toBe(false);
+  expect(isEditApplied({ ...plan, major: edit.program, faculty: edit.faculty }, edit)).toBe(true);
 });

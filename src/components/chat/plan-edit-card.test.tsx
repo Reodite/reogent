@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePlanner } from "../degree-planner/planner-store";
-import { ChatAnswerContext, ChatReplyContext } from "./chat-reply-context";
-import { ALLOWED_REPLY, DECLINED_REPLY, PlanEditCard } from "./plan-edit-card";
+import { ChatAnswerContext, ChatPlanCardsContext, ChatReplyContext } from "./chat-reply-context";
+import { ALLOWED_REPLY, DECLINED_REPLY, DISCARDED_NOTE, PlanEditCard } from "./plan-edit-card";
 
 const api = vi.hoisted(() => ({ getPlan: vi.fn(), savePlan: vi.fn() }));
 // Whether the planner holds the server plan of this sign-in, and who is signed in now.
@@ -180,6 +181,18 @@ it("drops planner edits made while the allowed plan saves", async () => {
   await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
   const codes = usePlanner.getState().years.flatMap((y) => y.terms.flatMap((t) => t.blocks.map((b) => b.code)));
   expect(codes).toEqual(["CPSC 110", "CPSC 210"]);
+  // The student is told their planner edit didn't survive.
+  expect(screen.getByText(DISCARDED_NOTE)).toBeTruthy();
+});
+
+it("says nothing about discarded edits when the planner wasn't touched while saving", async () => {
+  api.getPlan.mockResolvedValue({ plan: saved });
+  api.savePlan.mockResolvedValue(undefined);
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  render(<PlanEditCard call={call} />);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  expect(screen.queryByText(DISCARDED_NOTE)).toBeNull();
 });
 
 it("builds each of two overlapping Allow presses on the plan the other saved", async () => {
@@ -307,17 +320,127 @@ it("saves nothing when another account signed in while the plan loaded", async (
   expect(plannerCodes()).toEqual(["CPSC 110"]);
 });
 
-it.each([
-  [ALLOWED_REPLY, "Plan updated"],
-  [DECLINED_REPLY, "Changes declined"],
-  ["What about MATH 100?", "Plan not changed"],
-  ["", "Plan not changed"],
-])("shows a card the student already answered with %j as settled, without buttons", (answer, heading) => {
+it.each([ALLOWED_REPLY, DECLINED_REPLY, "What about MATH 100?", ""])(
+  "settles a card answered with %j without claiming an outcome the plan doesn't show",
+  (answer) => {
+    usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+    render(
+      <ChatAnswerContext.Provider value={answer}>
+        <PlanEditCard call={call} />
+      </ChatAnswerContext.Provider>,
+    );
+    expect(screen.getByText("Plan changes proposed")).toBeTruthy();
+    expect(screen.queryByText("Plan updated")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(api.savePlan).not.toHaveBeenCalled();
+  },
+);
+
+it("shows an answered card as applied when the student's plan has its changes", () => {
+  const withChange = [
+    ...structuredClone(saved.years),
+    { id: "y2", label: "Year 2", terms: [{ season: "w1", kind: "study", blocks: [{ id: "b", code: "CPSC 210" }] }] },
+  ];
+  usePlanner.setState({ ownerId: "u1", years: withChange as never });
   render(
-    <ChatAnswerContext.Provider value={answer}>
+    <ChatAnswerContext.Provider value="Thanks">
       <PlanEditCard call={call} />
     </ChatAnswerContext.Provider>,
   );
-  expect(screen.getByText(heading)).toBeTruthy();
+  expect(screen.getByText("Plan updated")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("checks the saved plan when the planner doesn't hold it", async () => {
+  session.hydrated = false;
+  api.getPlan.mockResolvedValue({
+    plan: {
+      ...saved,
+      years: [
+        ...saved.years,
+        {
+          id: "y2",
+          label: "Year 2",
+          terms: [{ season: "w1", kind: "study", blocks: [{ id: "b", code: "CPSC 210" }] }],
+        },
+      ],
+    },
+  });
+  usePlanner.setState({ ownerId: "u1", years: [] as never });
+  render(
+    <ChatAnswerContext.Provider value={ALLOWED_REPLY}>
+      <PlanEditCard call={call} />
+    </ChatAnswerContext.Provider>,
+  );
+  expect(await screen.findByText("Plan updated")).toBeTruthy();
+});
+
+it("keeps each card's answer apart when one message holds two", async () => {
+  api.getPlan.mockResolvedValue({ plan: saved });
+  api.savePlan.mockResolvedValue(undefined);
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  const second = {
+    ...call,
+    result: { ...call.result, edits: [{ action: "add", course: "MATH 100", year: 1, term: "w1" }] },
+  };
+  const sent: string[] = [];
+  // Like the chat: the reply becomes the message's answer, shared by both of its cards.
+  function Message() {
+    const [answer, setAnswer] = useState<string | null>(null);
+    const reply = (text: string) => {
+      sent.push(text);
+      setAnswer(text);
+    };
+    return (
+      <ChatReplyContext.Provider value={reply}>
+        <ChatPlanCardsContext.Provider value={2}>
+          <ChatAnswerContext.Provider value={answer}>
+            <PlanEditCard call={call} callKey="two:tc-0" />
+            <PlanEditCard call={second} callKey="two:tc-1" />
+          </ChatAnswerContext.Provider>
+        </ChatPlanCardsContext.Provider>
+      </ChatReplyContext.Provider>
+    );
+  }
+  render(<Message />);
+  fireEvent.click(screen.getAllByRole("button", { name: /^Allow/ })[0]);
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  expect(sent).toEqual(["I allowed the plan changes: Add CPSC 210 to Year 2, Winter Term 1."]);
+  // The second card never saved, so it doesn't claim to have.
+  expect(screen.getAllByText("Plan updated")).toHaveLength(1);
+  expect(screen.getByText("Plan changes proposed")).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(api.savePlan).toHaveBeenCalledTimes(1);
+  expect(plannerCodes()).toEqual(["CPSC 110", "CPSC 210"]);
+});
+
+it("remembers what its own press did when the card mounts again", () => {
+  usePlanner.setState({ ownerId: "u1", years: structuredClone(saved.years) as never });
+  render(<PlanEditCard call={call} callKey="again:tc-0" />);
+  fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+  cleanup();
+  render(
+    <ChatAnswerContext.Provider value={DECLINED_REPLY}>
+      <PlanEditCard call={call} callKey="again:tc-0" />
+    </ChatAnswerContext.Provider>,
+  );
+  expect(screen.getByText("Changes declined")).toBeTruthy();
+});
+
+it("shows and applies at most ten changes", async () => {
+  api.getPlan.mockResolvedValue({ plan: { ...saved, years: [] } });
+  api.savePlan.mockResolvedValue(undefined);
+  usePlanner.setState({ ownerId: "u1", years: [] as never });
+  const edits = Array.from({ length: 12 }, (_, i) => ({
+    action: "add",
+    course: `CPSC ${300 + i}`,
+    year: 3,
+    term: "w1",
+  }));
+  render(<PlanEditCard call={{ ...call, result: { ...call.result, edits } }} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(10);
+  fireEvent.click(screen.getByRole("button", { name: /Allow/ }));
+  await waitFor(() => expect(screen.getByText("Plan updated")).toBeTruthy());
+  expect(plannerCodes()).toHaveLength(10);
+  expect(plannerCodes()).not.toContain("CPSC 310");
 });

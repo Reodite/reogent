@@ -5,22 +5,32 @@
 // to the student's plan as it was at the press (the planner's own copy when it holds their
 // server plan, else the saved one), saves it and updates the planner. Either button then
 // sends a message saying what the student chose, so the assistant carries on. Once the
-// conversation has moved past the card, it only shows what happened.
+// conversation has moved past the card, it only shows what happened: what its own press did
+// when this tab saw it, else whether the student's plan now has the changes. The reply text
+// alone never settles a card, since a message may hold several cards and the student may
+// type the same words.
 import { useAppAuth } from "@/src/components/auth/app-auth";
-import { useChatAnswer, useChatReply } from "@/src/components/chat/chat-reply-context";
+import { useChatAnswer, useChatPlanCards, useChatReply } from "@/src/components/chat/chat-reply-context";
 import {
   migratePersistedPlan,
   persistedSlice,
   usePlanner,
   type PersistedPlan,
 } from "@/src/components/degree-planner/planner-store";
-import { holdPlanSync, isPlanHydrated } from "@/src/components/degree-planner/use-plan-sync";
+import { holdPlanSync, isPlanHydrated, samePersistedSlice } from "@/src/components/degree-planner/use-plan-sync";
 import { Icon } from "@/src/components/icons";
 import { useApi } from "@/src/components/providers";
 import { Button } from "@/src/components/ui/button";
 import type { ToolCall } from "@/src/lib/api-types";
-import { applyPlanEdits, areEditsApplied, describeEdit, type PlanEdit } from "@/src/lib/plan-edits";
-import { useState } from "react";
+import {
+  applyPlanEdits,
+  areEditsApplied,
+  describeEdit,
+  MAX_PLAN_EDITS,
+  type EditablePlan,
+  type PlanEdit,
+} from "@/src/lib/plan-edits";
+import { useEffect, useState } from "react";
 
 interface Proposal {
   edits: PlanEdit[];
@@ -34,31 +44,108 @@ function isProposal(value: unknown): value is Proposal {
 export const ALLOWED_REPLY = "I allowed the plan changes.";
 export const DECLINED_REPLY = "I didn't allow the plan changes.";
 
-type Phase = "pending" | "saving" | "applied" | "declined" | "failed" | "closed";
+/** The reply for a press. When the message holds several cards it names this card's changes. */
+export function planReply(allowed: boolean, edits: PlanEdit[], named: boolean): string {
+  if (!named) return allowed ? ALLOWED_REPLY : DECLINED_REPLY;
+  const changes = edits.map(describeEdit).join("; ");
+  return `${allowed ? "I allowed" : "I didn't allow"} the plan changes: ${changes}.`;
+}
+
+export const DISCARDED_NOTE = "Planner changes made while saving were discarded.";
+
+// "settled": the conversation moved past a card whose press this tab didn't see, and the
+// student's plan doesn't have its changes; the card then claims neither outcome.
+type Phase = "pending" | "saving" | "applied" | "declined" | "failed" | "settled";
+
+interface Outcome {
+  phase: "applied" | "declined";
+  discarded: boolean;
+}
+
+// What each press did, by account and card, so a card that remounts in this tab still shows
+// it. Nothing is stored anywhere else: after a reload the card checks the plan instead.
+const outcomes = new Map<string, Outcome>();
+
+type Api = ReturnType<typeof useApi>;
+
+// The saved-plan read in flight, shared by the settled cards that mount together (say, on a
+// reload); a card mounted later reads again, so it never sees an older plan.
+const savedPlanReads = new WeakMap<Api, Promise<EditablePlan | null>>();
+
+function readSavedPlan(api: Api): Promise<EditablePlan | null> {
+  let read = savedPlanReads.get(api);
+  if (!read) {
+    read = api.getPlan().then(({ plan }) => (plan ? migratePersistedPlan(plan) : null));
+    const done = () => savedPlanReads.delete(api);
+    read.then(done, done);
+    savedPlanReads.set(api, read);
+  }
+  return read;
+}
+
+/**
+ * Whether the student's plan has the edits: the planner's copy when it holds their server
+ * plan, else the saved one. Undefined while unknown or when `enabled` is false.
+ */
+function useEditsInPlan(edits: PlanEdit[], enabled: boolean): boolean | undefined {
+  const api = useApi();
+  const { user, isGuest } = useAppAuth();
+  const userId = user && !isGuest ? user.userId : null;
+  const ownerId = usePlanner((s) => s.ownerId);
+  const years = usePlanner((s) => s.years);
+  const faculty = usePlanner((s) => s.faculty);
+  const major = usePlanner((s) => s.major);
+  const minor = usePlanner((s) => s.minor);
+  const fromPlanner = !!userId && ownerId === userId && isPlanHydrated(api);
+  const [saved, setSaved] = useState<{ plan: EditablePlan | null } | null>(null);
+  useEffect(() => {
+    if (!enabled || !userId || fromPlanner) return;
+    let live = true;
+    readSavedPlan(api).then(
+      (plan) => live && setSaved({ plan }),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, enabled, userId, fromPlanner]);
+  if (!enabled || !userId) return undefined;
+  if (fromPlanner) return areEditsApplied({ years, faculty, major, minor }, edits);
+  return saved ? !!saved.plan && areEditsApplied(saved.plan, edits) : undefined;
+}
 
 // Counts the plans Allow has put in the planner, so a press can tell that an earlier one
 // finished after it and build on that plan.
 let plannerWrites = 0;
 
-/** How a card the conversation has moved past ended, from what the student wrote next. */
-function answeredPhase(answer: string): Phase {
-  const text = answer.trim();
-  return text === ALLOWED_REPLY ? "applied" : text === DECLINED_REPLY ? "declined" : "closed";
-}
-
-export function PlanEditCard({ call }: { call: ToolCall }) {
+export function PlanEditCard({ call, callKey }: { call: ToolCall; callKey?: string }) {
   const api = useApi();
   const { user, isGuest, getUserId } = useAppAuth();
   const proposal = isProposal(call.result) ? call.result : null;
-  const edits = proposal?.edits ?? [];
-  const [phase, setPhase] = useState<Phase>("pending");
+  // The server refuses longer proposals; a card never shows or writes more than that.
+  const edits = (proposal?.edits ?? []).slice(0, MAX_PLAN_EDITS);
+  // This card's own record, kept apart from any other card in the same message.
+  const outcomeKey = callKey && user && !isGuest ? `${user.userId}:${callKey}` : null;
+  const recorded = outcomeKey ? outcomes.get(outcomeKey) : undefined;
+  const [phase, setPhase] = useState<Phase>(recorded?.phase ?? "pending");
+  const [discarded, setDiscarded] = useState(recorded?.discarded ?? false);
   const [error, setError] = useState<string | null>(null);
   const reply = useChatReply();
+  const named = useChatPlanCards() > 1;
   // What the student wrote after the card's message; null while the card still waits.
   const answer = useChatAnswer();
+  // The conversation moved past a card this tab saw no press on.
+  const unknown = answer !== null && (phase === "pending" || phase === "failed");
+  const inPlan = useEditsInPlan(edits, unknown);
   if (!proposal || !edits.length) return null;
-  const shown = phase === "pending" && answer !== null ? answeredPhase(answer) : phase;
-  const pressable = phase === "saving" || ((shown === "pending" || shown === "failed") && answer === null);
+  const shown: Phase = unknown ? (inPlan ? "applied" : "settled") : phase;
+  const pressable = phase === "saving" || ((phase === "pending" || phase === "failed") && answer === null);
+
+  function record(outcome: Outcome) {
+    if (outcomeKey) outcomes.set(outcomeKey, outcome);
+    setPhase(outcome.phase);
+    setDiscarded(outcome.discarded);
+  }
 
   async function allow() {
     if (!user || isGuest) {
@@ -75,6 +162,15 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
     // Edits made after the press are left out.
     const local = owned() && isPlanHydrated(api) ? persistedSlice(usePlanner.getState()) : null;
     const writesAtPress = plannerWrites;
+    // Whether the student changed the planner after the plan this press builds on was taken:
+    // those changes are replaced when the allowed plan lands, and the card says so.
+    let changedSinceBase = false;
+    let writing = false;
+    const stopWatching = usePlanner.subscribe((state, prev) => {
+      if (writing || state.ownerId !== userId || prev.ownerId !== userId) return;
+      if (!samePersistedSlice(persistedSlice(state), persistedSlice(prev))) changedSinceBase = true;
+    });
+    let dropped = false;
     try {
       // Sync is held until the save lands, so planner edits made meanwhile are dropped. Holds
       // run one at a time, so this one starts once an earlier press has saved.
@@ -82,8 +178,9 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
         const { plan } = await api.getPlan();
         const saved = plan ? migratePersistedPlan(plan) : null;
         // An earlier press put its plan in the planner since this one: build on that plan.
-        const fromPlanner =
-          local && plannerWrites !== writesAtPress && owned() ? persistedSlice(usePlanner.getState()) : local;
+        const rebased = !!local && plannerWrites !== writesAtPress && owned();
+        const fromPlanner = rebased ? persistedSlice(usePlanner.getState()) : local;
+        if (rebased) changedSinceBase = false;
         let next: PersistedPlan;
         if (saved && areEditsApplied(saved, edits)) {
           // Already saved, by an earlier press: save nothing. A planner that lacks the changes
@@ -105,22 +202,31 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
           if (!owned()) return false;
         }
         const { schemaVersion: _, ...fields } = next;
-        usePlanner.setState({ ...fields, past: [], future: [] });
+        // Planner edits made since the base was taken are replaced here, as asked for.
+        dropped = changedSinceBase;
+        writing = true;
+        try {
+          usePlanner.setState({ ...fields, past: [], future: [] });
+        } finally {
+          writing = false;
+        }
         plannerWrites++;
         return true;
       });
-      setPhase("applied");
-      reply?.(ALLOWED_REPLY);
+      record({ phase: "applied", discarded: dropped });
+      reply?.(planReply(true, edits, named));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't save your plan. Try again.");
       setPhase("failed");
+    } finally {
+      stopWatching();
     }
   }
 
   function decline() {
-    setPhase("declined");
+    record({ phase: "declined", discarded: false });
     setError(null);
-    reply?.(DECLINED_REPLY);
+    reply?.(planReply(false, edits, named));
   }
 
   return (
@@ -134,8 +240,8 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
             ? "Plan updated"
             : shown === "declined"
               ? "Changes declined"
-              : shown === "closed"
-                ? "Plan not changed"
+              : shown === "settled"
+                ? "Plan changes proposed"
                 : "Change your degree plan?"}
         </span>
       </div>
@@ -145,7 +251,13 @@ export function PlanEditCard({ call }: { call: ToolCall }) {
           <li key={i}>{describeEdit(edit)}</li>
         ))}
       </ul>
-      {error ? (
+      {shown === "applied" && discarded ? (
+        <p className="text-on-surface-variant flex items-center gap-1.5 text-xs" role="status">
+          <Icon name="alert" size={14} />
+          {DISCARDED_NOTE}
+        </p>
+      ) : null}
+      {error && !unknown ? (
         <p className="text-error flex items-center gap-1.5 text-xs" role="alert">
           <Icon name="alert" size={14} />
           {error}

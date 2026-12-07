@@ -530,20 +530,63 @@ describe("Plan change cards in the conversation", () => {
 
   it("lets only the newest unanswered proposal be pressed after a reload", async () => {
     signInStudent();
+    // The saved plan has CPSC 210 but not MATH 100.
+    api.getPlan.mockImplementation(async () => ({
+      plan: {
+        years: [
+          {
+            id: "y1",
+            label: "Year 1",
+            terms: [{ season: "w1", kind: "study", blocks: [{ id: "a", code: "CPSC 210" }] }],
+          },
+        ],
+      },
+    }));
+    const mathCall: ToolCall = {
+      ...planCall,
+      result: {
+        status: "waiting_for_allow",
+        changes: [],
+        edits: [{ action: "add", course: "MATH 100", year: 1, term: "w1" }],
+      },
+    };
     api.getSession.mockResolvedValue([
       { role: "user", content: "Add CPSC 210" },
       activityMsg("", [planCall]),
       { role: "user", content: "I allowed the plan changes." },
       { role: "assistant", content: "Done." },
-      { role: "user", content: "And again?" },
-      activityMsg("", [planCall]),
-      { role: "user", content: "Never mind" },
+      { role: "user", content: "And MATH 100?" },
+      // The student typed the allow reply without pressing anything: the plan decides.
+      activityMsg("", [mathCall]),
+      { role: "user", content: "I allowed the plan changes." },
       activityMsg("", [planCall]),
     ]);
     const view = renderPanel("saved-plan-session");
     await view.findByText("Plan updated");
-    expect(view.getByText("Plan not changed")).toBeTruthy();
+    expect(view.getAllByText("Plan updated")).toHaveLength(1);
+    expect(view.getByText("Plan changes proposed")).toBeTruthy();
     expect(view.getAllByRole("button", { name: /^Allow/ })).toHaveLength(1);
     expect(view.getAllByRole("button", { name: "Don't allow" })).toHaveLength(1);
+    api.getPlan.mockImplementation(async () => ({ plan: null }));
+  });
+
+  it("names the changes a card answers when its message holds several cards", async () => {
+    signInStudent();
+    const mathCall: ToolCall = {
+      ...planCall,
+      result: { status: "waiting_for_allow", changes: [], edits: [{ action: "remove", course: "MATH 100" }] },
+    };
+    streamResponse([planCall, mathCall]);
+    const view = renderPanel();
+    await send("Change my plan");
+    streamResponse([]);
+    fireEvent.click((await view.findAllByRole("button", { name: "Don't allow" }))[1]);
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+    const conversation = api.chat.mock.calls[1][1] as ChatMessage[];
+    expect(conversation.at(-1)).toEqual({ role: "user", content: "I didn't allow the plan changes: Remove MATH 100." });
+    // The other card is settled by the reply, without claiming an outcome it never had.
+    expect(await view.findByText("Changes declined")).toBeTruthy();
+    expect(view.getByText("Plan changes proposed")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /^Allow/ })).toBeNull();
   });
 });

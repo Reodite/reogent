@@ -27,6 +27,9 @@ const TERM_NAMES: Record<Season, string> = {
 
 export const SEASONS = SEASON_ORDER;
 
+/** The most changes one proposal may hold; a longer list has to be split into several. */
+export const MAX_PLAN_EDITS = 10;
+
 export function describeEdit(edit: PlanEdit): string {
   switch (edit.action) {
     case "add":
@@ -36,7 +39,10 @@ export function describeEdit(edit: PlanEdit): string {
     case "remove":
       return `Remove ${edit.course}`;
     case "set_major":
-      return `Set your major to ${edit.title}`;
+      // Names every field the edit writes: the major and the faculty it belongs to.
+      return edit.faculty
+        ? `Set your major to ${edit.title} and your faculty to ${edit.faculty}`
+        : `Set your major to ${edit.title}`;
     case "set_minor":
       return edit.title ? `Set your minor to ${edit.title}` : "Clear your minor";
   }
@@ -113,7 +119,7 @@ export function isEditApplied(plan: EditablePlan, edit: PlanEdit): boolean {
     case "remove":
       return !locate(plan.years, edit.course);
     case "set_major":
-      return plan.major === edit.program;
+      return plan.major === edit.program && (!edit.faculty || plan.faculty === edit.faculty);
     case "set_minor":
       return plan.minor === edit.program;
   }

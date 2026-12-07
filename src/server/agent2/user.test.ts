@@ -105,6 +105,30 @@ describe("plan edits", () => {
       executeTool("edit_plan", { changes: [{ action: "remove", course: "CPSC 110" }] }, search),
     ).resolves.toMatchObject({ result: { error: expect.stringContaining("signed-in") } });
   });
+
+  it("asks for more than ten changes to be split into several proposals", async () => {
+    const change = { action: "remove", course: "CPSC 110" };
+    const out = await executeTool("edit_plan", { changes: Array(11).fill(change) }, search, records);
+    expect(out).toMatchObject({
+      error: true,
+      result: {
+        error:
+          "Too many changes (11): one edit_plan call takes at most 10. Split them: propose up to 10 now and the rest after the student answers.",
+      },
+    });
+  });
+
+  it("names the faculty a major change also sets", async () => {
+    const out = await executeTool(
+      "edit_plan",
+      { changes: [{ action: "set_major", program: "Computer Science (Major) (BSc)" }] },
+      search,
+      records,
+    );
+    expect(out.result).toMatchObject({
+      changes: [expect.stringMatching(/^Set your major to Computer Science \(Major\) \(BSc\) and your faculty to .+/)],
+    });
+  });
 });
 
 describe("progress", () => {

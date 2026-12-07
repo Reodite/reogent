@@ -14,7 +14,7 @@ import { getSchedule } from "@/src/server/schedules";
 import { getSearch } from "@/src/server/search";
 import { appendExchange, canWriteSession, createSession } from "@/src/server/sessions/store";
 import { generateSessionTitle } from "@/src/server/sessions/title";
-import { fitActivity } from "@/src/shared/user-data-schemas";
+import { fitExchange } from "@/src/shared/user-data-schemas";
 import { json, readJson, requireJson, serverError } from "../http";
 
 const MAX_BODY_BYTES = 256 * 1024; // 256 KB
@@ -24,6 +24,25 @@ const CHAT_TIMEOUT_MS = positiveIntegerEnv("CHAT_TIMEOUT_MS", 180_000, MAX_TIMER
 /** Runs the four-tool harness in src/server/agent2 instead of the original one. */
 const AGENT_V2 = process.env.AGENT_V2 === "true";
 const FAILURE_MESSAGE = "Could not complete the response. Please try again.";
+
+const USAGE_WRITE_ATTEMPTS = 3;
+const USAGE_RETRY_MS = 100;
+
+/** Adds a turn's tokens to the student's total, retrying a failed write with backoff. */
+async function recordTurnUsage(userId: string, totalTokens: number): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await recordTokenUsage(userId, totalTokens);
+      return;
+    } catch (e) {
+      if (attempt >= USAGE_WRITE_ATTEMPTS) {
+        console.error("token usage write failed", e instanceof Error ? e.message : e);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, USAGE_RETRY_MS * 2 ** (attempt - 1)));
+    }
+  }
+}
 
 /** Settles with the promise, or rejects with the abort reason as soon as the signal fires. */
 async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -150,7 +169,16 @@ export async function POST(request: Request): Promise<Response> {
     let persistencePending = false;
     let cleanup: Promise<void> | undefined;
     let finalized = false;
+    // Usage adds up over the turn and is written once when it ends, however it ends.
+    let turnTokens = 0;
+    let usageRecorded = false;
+    const recordUsage = () => {
+      if (usageRecorded) return;
+      usageRecorded = true;
+      if (turnTokens > 0) void recordTurnUsage(user.sub, turnTokens);
+    };
     const finalize = () => {
+      recordUsage();
       if (finalized || persistencePending) return;
       finalized = true;
       clearTimeout(deadline);
@@ -179,16 +207,15 @@ export async function POST(request: Request): Promise<Response> {
             const next = await iterator.next();
             owner.signal.throwIfAborted();
             if (next.done) {
+              recordUsage();
               await cleanupIterator();
               closed = true;
               controller.close();
               return;
             }
             event = next.value;
-            if (event.type === "usage") {
-              recordTokenUsage(user.sub, event.totalTokens).catch((e: unknown) => {
-                console.error("token usage write failed", e instanceof Error ? e.message : e);
-              });
+            if (event.type === "usage" && Number.isSafeInteger(event.totalTokens) && event.totalTokens > 0) {
+              turnTokens += event.totalTokens;
             }
           } while (event.type === "usage");
           if (event.type === "thinking") {
@@ -210,16 +237,16 @@ export async function POST(request: Request): Promise<Response> {
             if (lastUser) {
               persistencePending = true;
               try {
-                // A long turn can record more activity than one stored answer holds; it is
-                // shrunk rather than losing the whole exchange.
-                const stored = activity.length > 0 ? fitActivity(activity, event.citations) : [];
+                // A long turn can record more text, citations or activity than one stored
+                // answer holds; they are shrunk rather than losing the whole exchange.
+                const stored = fitExchange(event.message, activity, event.citations);
                 await appendExchange(
                   user.sub,
                   sessionId,
                   lastUser.content,
-                  event.message,
-                  stored.length > 0 ? stored : undefined,
-                  event.citations,
+                  stored.message,
+                  stored.activity.length > 0 ? stored.activity : undefined,
+                  stored.citations,
                 );
                 saved = true;
               } finally {
