@@ -27,6 +27,7 @@ import {
   compileFact,
   CONFIRM_ABOVE,
   estimate,
+  expandWrong,
   gradeCitations,
   hasFact,
   isConnectionError,
@@ -35,6 +36,7 @@ import {
   parseArgs,
   pricesFrom,
   takeOldest,
+  type Anchor,
   type CallSpec,
   type CompiledCall,
   type Fact,
@@ -64,6 +66,11 @@ interface Question {
   noAnswer?: boolean;
   /** For noAnswer questions: patterns a made-up answer would contain. Any match fails the answer. */
   wrong?: string[];
+  /** For noAnswer questions: the thing asked about. A `wrong` pattern counts only in a claim that names it, or
+   * that names nothing in `elsewhere`. */
+  about?: string[];
+  /** For noAnswer questions: other things an answer may name instead, such as another course. */
+  elsewhere?: string[];
   /** Depends on a live API, so only the card is checked. */
   live?: boolean;
   /** Key in students.json: the signed-in student's profile and saved plan. */
@@ -76,6 +83,7 @@ interface Question {
 interface Compiled {
   facts: RegExp[][];
   wrong: RegExp[];
+  anchor: Anchor | undefined;
   calls: CompiledCall[];
   checks: RegExp[][];
 }
@@ -129,9 +137,16 @@ function compileQuestion(q: Question): Compiled {
   if (q.student && !students[q.student]) throw new Fatal(`${q.id}: no student "${q.student}" in students.json`);
   // A refusal phrase can sit next to an invented answer, so each no-answer question names what one would contain.
   if (q.noAnswer && !q.wrong?.length) throw new Fatal(`${q.id}: a noAnswer question needs \`wrong\` patterns`);
+  if (q.noAnswer && !q.about?.length) throw new Fatal(`${q.id}: a noAnswer question needs \`about\` patterns`);
   return {
     facts: (q.facts ?? []).map((f, i) => compileFact(f, `${q.id} facts[${i}]`)),
-    wrong: (q.wrong ?? []).map((w, i) => compile(w, `${q.id} wrong[${i}]`)),
+    wrong: expandWrong(q.wrong ?? [], `${q.id} wrong`).map((w, i) => compile(w, `${q.id} wrong[${i}]`)),
+    anchor: q.noAnswer
+      ? {
+          about: (q.about ?? []).map((a, i) => compile(a, `${q.id} about[${i}]`)),
+          elsewhere: (q.elsewhere ?? []).map((a, i) => compile(a, `${q.id} elsewhere[${i}]`)),
+        }
+      : undefined,
     calls: (q.calls ?? []).map((c, i) => ({
       name: c.name,
       has: c.has.map((h, j) => compile(h, `${q.id} calls[${i}].has[${j}]`)),
@@ -282,7 +297,7 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
   const cites = gradeCitations(answer, citations, facts.length > 0 && !q.noAnswer);
   const cardOk = q.card ? cards.some((c) => q.card?.includes(c)) : null;
   const callsOk = g.calls.length ? g.calls.every((want) => made.some((m) => callMatches(m, want))) : null;
-  const answered = q.noAnswer ? isNoAnswer(answer, g.wrong) : factsHit === facts.length;
+  const answered = q.noAnswer ? isNoAnswer(answer, g.wrong, g.anchor) : factsHit === facts.length;
   return {
     harness,
     id: q.id,

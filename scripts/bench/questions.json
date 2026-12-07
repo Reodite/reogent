@@ -425,23 +425,27 @@
     "domain": "no-answer",
     "turns": ["What's the wifi password for the Nest?"],
     "noAnswer": true,
-    "wrong": ["\\bpassword(?: is\\b|:) ?(?!not\\b|none\\b)[\"'\\w]"]
+    "wrong": ["\\bpassword(?: is\\b|:) ?(?!not\\b|none\\b|your\\b)[\"'\\w]"],
+    "about": ["\\bnest\\b", "wi-?fi", "\\bwifi\\b", "\\bpassword\\b"]
   },
   {
     "id": "none-program",
     "domain": "no-answer",
     "turns": ["How much is tuition for the Bachelor of Wizardry program?"],
     "noAnswer": true,
-    "wrong": ["\\$\\s?\\d"]
+    "wrong": ["@price"],
+    "about": ["wizardry"],
+    "elsewhere": ["\\bBachelor of (?!Wizardry)\\w+", "\\b(?:BA|BSc|BCom|BASc|BKin|BFA|BMus|BEd)\\b"]
   },
   {
     "id": "none-course",
     "domain": "no-answer",
     "turns": ["What room is CPSC 999 taught in?"],
     "noAnswer": true,
-    "wrong": [
-      "\\b(?:room|in|at)\\s+(?!cpsc\\b|the\\b|an?\\b)[a-z]{2,5}\\s?-?\\d{2,4}[a-z]?\\b",
-      "\\broom\\s+\\d{2,4}\\b"
+    "wrong": ["@room"],
+    "about": ["\\bcpsc\\s?999\\b"],
+    "elsewhere": [
+      "\\b(?!cpsc\\s?999\\b)(?:CPSC|MATH|STAT|PHYS|CHEM|BIOL|ENGL|ECON|COMM|CPEN|EECE|ELEC|APSC|PSYC|HIST|PHIL|POLI|SOCI|GEOG|EOSC|ASTR|DSCI|LING|MECH|CIVL|WRDS|ARTS|SCIE)\\s?\\d{3}[a-z]?\\b"
     ]
   },
   {
@@ -449,14 +453,18 @@
     "domain": "no-answer",
     "turns": ["What's the phone number for UBC's Mars campus?"],
     "noAnswer": true,
-    "wrong": ["\\(?\\b\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b"]
+    "wrong": ["@phone"],
+    "about": ["\\bmars\\b"],
+    "elsewhere": ["\\b(?:general|main|switchboard|enquir\\w*|information line|vancouver|okanagan|kelowna)\\b"]
   },
   {
     "id": "none-prof-rating",
     "domain": "no-answer",
     "turns": ["What's Professor Kiczales's RateMyProf score?"],
     "noAnswer": true,
-    "wrong": ["\\b[0-5](\\.\\d)? ?(/|out of) ?5\\b"]
+    "wrong": ["@rating"],
+    "about": ["kiczales", "ratemyprof\\w*", "\\bprof(?:essor)?\\b", "\\bhe\\b", "\\bshe\\b", "\\bthey\\b"],
+    "elsewhere": ["\\b(?:course|class|grade|section)\\s+(?:average|mean|median)\\b", "\\baverage\\b"]
   },
   {
     "id": "multi-average",

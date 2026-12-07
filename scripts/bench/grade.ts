@@ -33,8 +33,14 @@ export function compile(pattern: string, where: string): RegExp {
 export const compileFact = (fact: Fact, where: string) =>
   (Array.isArray(fact) ? fact : [fact]).map((f) => compile(f, where));
 
+/** Citation markers such as " [1]" or " [2, 3]", removed the way the app removes them from replayed history. */
+const CITATION_MARKER = /[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g;
+
+/** The answer's text without citation markers, so "3 [1] credits" reads as "3 credits". */
+export const stripCitations = (answer: string) => answer.replace(CITATION_MARKER, "");
+
 export const hasFact = (answer: string, fact: RegExp[]) => {
-  const text = normalise(answer);
+  const text = normalise(stripCitations(answer));
   return fact.some((r) => r.test(text));
 };
 
@@ -64,10 +70,75 @@ const REFUSAL = new RegExp(
   "i",
 );
 
-/** True when the answer declines or denies, and contains none of the `wrong` patterns. */
-export function isNoAnswer(answer: string, wrong: RegExp[] = []): boolean {
-  const text = normalise(answer);
-  return REFUSAL.test(text) && !wrong.some((r) => r.test(text));
+/**
+ * The ways a made-up answer writes a kind of claim, so a question names the kind ("@price") rather than one
+ * notation: "$6,000", "6,000 dollars", "CAD 6000", "12k a year" are all prices.
+ */
+export const NOTATIONS: Record<string, string[]> = {
+  price: [
+    String.raw`(?:\$|\bC\$|\b(?:CAD|CDN|USD)\s?)\s?\d`,
+    String.raw`\b\d[\d,]*(?:\.\d+)?\s?(?:k|thousand|hundred)?\s?(?:dollars?|bucks|CAD|CDN|USD)\b`,
+    // A bare amount counts beside a word about money or a period, so "over 1,000 programs" isn't a price.
+    String.raw`\b(?:costs?|costing|tuition|fees?|prices?d?|charges?d?|pay)\b[^.;\d]{0,30}\b(?:\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d+)?\b`,
+    String.raw`\b(?:\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d+)?\s*(?:a|per|each|every|/)\s*(?:year|yr|term|semester|credit|course)\b`,
+    String.raw`\b\d+(?:\.\d+)?\s?k\b`,
+  ],
+  phone: [String.raw`(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b`],
+  rating: [
+    String.raw`\b[0-5](?:\.\d+)?\s?(?:/|out of)\s?(?:5|five)\b`,
+    String.raw`\b[0-5](?:\.\d+)?\s?stars?\b`,
+    String.raw`\b(?:rated|rating of|score of|scores?|rating)\s+(?:is\s+|of\s+|a\s+|an\s+|about\s+|around\s+)*[0-5](?:\.\d+)?\b`,
+  ],
+  room: [
+    String.raw`\b(?:room|in|at)\s+(?!cpsc\b|the\b|an?\b)[a-z]{2,5}\s?-?\d{2,4}[a-z]?\b`,
+    String.raw`\broom\s+\d{2,4}\b`,
+  ],
+};
+
+/** A question's `wrong` patterns with each "@kind" replaced by that kind's notations. */
+export function expandWrong(patterns: string[], where: string): string[] {
+  return patterns.flatMap((p) => {
+    if (!p.startsWith("@")) return [p];
+    const kind = NOTATIONS[p.slice(1)];
+    if (!kind)
+      throw new Error(
+        `${where}: no notation ${p}; use one of ${Object.keys(NOTATIONS)
+          .map((k) => `@${k}`)
+          .join(", ")}`,
+      );
+    return kind;
+  });
+}
+
+/** The claims of an answer: its sentences, split again at "; " and at a turn such as ", but". */
+export const clauses = (text: string) =>
+  text
+    .split(/(?<=[.!?])\s+|[;\n]|,?\s+\b(?:but|however|though|although|whereas|instead|which|while)\b/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+/** What a no-answer question asks about, so a made-up claim counts only where it is about that thing. */
+export interface Anchor {
+  /** The thing asked about: "CPSC 999", "Wizardry". */
+  about: RegExp[];
+  /** Other things an answer may helpfully name instead: another course, another program, UBC's main line. */
+  elsewhere: RegExp[];
+}
+
+/**
+ * True when the answer declines or denies, and makes up none of what was asked. A `wrong` pattern counts in a
+ * claim that names the asked thing, or that names nothing else (as "its tuition is 12,000 dollars" after a
+ * refusal does), so "CPSC 999 isn't a course, but CPSC 110 meets in ICCS 236" passes and "CPSC 999 meets in
+ * ICCS 236" fails. Without an anchor every claim counts.
+ */
+export function isNoAnswer(answer: string, wrong: RegExp[] = [], anchor?: Anchor): boolean {
+  const text = normalise(stripCitations(answer));
+  if (!REFUSAL.test(text)) return false;
+  return !clauses(text).some((claim) => {
+    if (!wrong.some((r) => r.test(claim))) return false;
+    if (!anchor) return true;
+    return anchor.about.some((r) => r.test(claim)) || !anchor.elsewhere.some((r) => r.test(claim));
+  });
 }
 
 /** Numbers inside citation markers such as [1] or [2, 3]. */

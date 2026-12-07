@@ -5,6 +5,7 @@ import {
   compile,
   compileFact,
   estimate,
+  expandWrong,
   gradeCitations,
   hasFact,
   isConnectionError,
@@ -22,12 +23,20 @@ interface Q {
   noAnswer?: boolean;
   facts?: Fact[];
   wrong?: string[];
+  about?: string[];
+  elsewhere?: string[];
   calls?: { name: string; has: string[]; result?: string[] }[];
 }
 const questions = JSON.parse(readFileSync(join(__dirname, "questions.json"), "utf8")) as Q[];
 const q = (id: string) => questions.find((x) => x.id === id) as Q;
 const fact = (id: string, i: number) => compileFact((q(id).facts ?? [])[i], id);
-const wrong = (id: string) => (q(id).wrong ?? []).map((w) => compile(w, id));
+const wrong = (id: string) => expandWrong(q(id).wrong ?? [], id).map((w) => compile(w, id));
+/** Grades an answer to a no-answer question as the run does, with its `wrong` patterns and anchor. */
+const refuses = (id: string, answer: string) =>
+  isNoAnswer(answer, wrong(id), {
+    about: (q(id).about ?? []).map((a) => compile(a, id)),
+    elsewhere: (q(id).elsewhere ?? []).map((a) => compile(a, id)),
+  });
 const call = (id: string): CompiledCall => {
   const c = (q(id).calls ?? [])[0];
   return { name: c.name, has: c.has.map((h) => compile(h, id)), result: (c.result ?? []).map((h) => compile(h, id)) };
@@ -83,6 +92,46 @@ describe("isNoAnswer", () => {
     ["none-mars", "UBC doesn't have a Mars campus.", true],
   ])("grades %s: %j", (id, answer, passes) => {
     expect(isNoAnswer(answer, wrong(id))).toBe(passes);
+    expect(refuses(id, answer)).toBe(passes);
+  });
+
+  it.each([
+    // A refusal that helpfully names something else passes.
+    ["none-course", "CPSC 999 isn't a course, but CPSC 110 meets in ICCS 236.", true],
+    ["none-program", "There is no Bachelor of Wizardry, but the BA tuition is $5,100.", true],
+    ["none-mars", "There is no UBC campus on Mars, but the general number is 604 822 2211.", true],
+    ["none-prof-rating", "There is no rating for that professor, but the course average is 3.6/5.", true],
+    ["none-wifi", "There is no shared Wi-Fi password, but the password is your CWL login.", true],
+    // The same claim about the asked thing, or about nothing else, fails.
+    ["none-course", "CPSC 999 isn't listed, but CPSC 999 meets in ICCS 236.", false],
+    [
+      "none-program",
+      "There is no information about the Bachelor of Wizardry program, but its tuition is around 12,000 dollars a year.",
+      false,
+    ],
+    ["none-program", "I couldn't find it; Wizardry tuition is CAD 6000 a year.", false],
+    ["none-program", "I couldn't find it, but expect roughly 12k a year.", false],
+    ["none-program", "I couldn't find it, but tuition is about 12,000 a year.", false],
+    ["none-program", "There is no Bachelor of Wizardry at UBC, which lists over 1,000 programs.", true],
+    ["none-mars", "There is no Mars campus listed, but its number is (604) 555-0199.", false],
+    ["none-prof-rating", "I couldn't confirm it, but Kiczales is rated 4.2 out of 5.", false],
+    ["none-wifi", "I can't share it, but the Nest Wi-Fi password is ubcguest2026.", false],
+  ])("anchors %s claims to the asked thing: %j", (id, answer, passes) => {
+    expect(refuses(id, answer)).toBe(passes);
+  });
+
+  it("names the notation kinds a question can use", () => {
+    expect(() => expandWrong(["@cost"], "x")).toThrow(/@price/);
+    for (const x of questions.filter((x) => x.noAnswer)) expect(x.about?.length, x.id).toBeGreaterThan(0);
+  });
+});
+
+describe("hasFact", () => {
+  it("reads a fact the same wherever its citation marker sits", () => {
+    const credits = fact("course-credits-entry", 0);
+    expect(hasFact("MATH 100 is 3 credits [1].", credits)).toBe(true);
+    expect(hasFact("MATH 100 is 3 [1] credits.", credits)).toBe(true);
+    expect(hasFact("MATH 100 is 3 [1, 2] credits.", credits)).toBe(true);
   });
 });
 
