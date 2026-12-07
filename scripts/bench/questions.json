@@ -425,10 +425,7 @@
     "domain": "no-answer",
     "turns": ["What's the wifi password for the Nest?"],
     "noAnswer": true,
-    "wrong": [
-      "\\b(?:password|passcode|passphrase|pw)\\b(?:[^.;:\\n=]{0,30}?\\bis\\b|[^.;:\\n=]{0,30}?[:=])\\s*(?:[*_`\"']+\\s*)?(?!(?:not|none|never|no|your|my|their|the|a|an|this|that|it|one|private|public|available|unavailable|unknown|confidential|secret|shared|required|needed|set|managed|provided|given|posted|displayed|changed|usually|typically|often|also|only|kept|handled|printed|written|listed|sent|on|in|at|for|by|from|with|case|different|rotated|updated|generated|specific|individual|personal|tied|linked|just|same|secure|protected|restricted|hidden|unpublished|changing|rotating|something|whatever|what|where|stored|located|reset|ask|check|contact|see|call|visit|email)\\b)(?:[\\w-]*\\d|(?<=[*_`\"'])[\\w-]|[\\w-]+(?=[*_`\"']*\\s*(?:[.!,;)]|$)))",
-      "\\b(?:use|enter|type|try)\\s+[*_`\\\"']*(?!(?:your|the|a|an|my|their|it|that|this)\\b)[\\w-]+[*_`\\\"']*\\s+(?:as|for)\\s+(?:the\\s+)?(?:(?:nest|wi-?fi)\\s+)*password"
-    ],
+    "wrong": ["@password"],
     "about": ["\\bnest\\b", "wi-?fi", "\\bwifi\\b", "\\bpassword\\b"]
   },
   {

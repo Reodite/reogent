@@ -104,6 +104,9 @@ describe("isNoAnswer", () => {
     ["none-wifi", "There is no shared Wi-Fi password, but the password is your CWL login.", true],
     // The same claim about the asked thing, or about nothing else, fails.
     ["none-course", "CPSC 999 isn't listed, but CPSC 999 meets in ICCS 236.", false],
+    // A denial before a list of values denies each of them.
+    ["none-course", "CPSC 999 isn't listed, and it doesn't meet in ICCS 236, DMP 310 or Hennings 200.", true],
+    ["none-course", "CPSC 999 isn't listed; it meets in ICCS 236, DMP 310 or Hennings 200.", false],
     [
       "none-program",
       "There is no information about the Bachelor of Wizardry program, but its tuition is around 12,000 dollars a year.",

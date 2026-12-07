@@ -83,63 +83,176 @@ const REFUSAL = new RegExp(
   "i",
 );
 
-/**
- * The ways a made-up answer writes a kind of claim, so a question names the kind ("@price") rather than one
- * notation: "$6,000", "6,000 Canadian dollars", "CAD 6000", "12k a year" are all prices. Building codes are
- * matched in capitals, so "in fall 2026" isn't a room.
- */
-const AMOUNT = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
-const SCORE = String.raw`[0-5](?:\.\d+)?`;
-export const NOTATIONS: Record<string, RegExp[]> = {
-  price: [
-    /(?:\$|\bC\$|\b(?:CAD|CDN|USD)\s?)\s?\d/i,
-    new RegExp(
-      String.raw`\b${AMOUNT}\s?(?:k|thousand|hundred|grand)?\s?(?:canadian|american|us|cad|cdn|usd)?\s?(?:dollars?|bucks|CAD|CDN|USD)\b`,
-      "i",
-    ),
-    // A bare amount counts beside a word about money or a period, so "over 1,000 programs" isn't a price.
-    new RegExp(
-      String.raw`\b(?:costs?|costing|tuition|fees?|prices?d?|charges?d?|pay)\b[^.;\d]{0,30}\b${AMOUNT}\b`,
-      "i",
-    ),
-    new RegExp(
-      String.raw`\b${AMOUNT}\s*(?:k|thousand|grand)?\s*(?:a|per|each|every|/)\s*(?:year|yr|term|semester|credit|course)\b`,
-      "i",
-    ),
-    new RegExp(String.raw`\b${AMOUNT}\s?(?:k|thousand|grand)\b`, "i"),
-    /(?:[£€]\s?\d|\b(?:hundred|thousand|million)\s+(?:canadian\s+|american\s+|us\s+)?(?:dollars|bucks)\b)/i,
-  ],
-  phone: [/(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/],
-  rating: [
-    new RegExp(String.raw`\b${SCORE}\s?(?:/|out of)\s?(?:5|five)\b`, "i"),
-    new RegExp(String.raw`\b${SCORE}\s?-?\s?stars?\b`, "i"),
-    new RegExp(String.raw`\b${SCORE}\s+(?:overall\s+)?(?:rating|score)\b`, "i"),
-    new RegExp(
-      String.raw`\b(?:rated|rating|scored?|rates\s+\w+)s?\s*(?:is\s+|of\s+|a\s+|an\s+|about\s+|around\s+|:\s*)*${SCORE}\b`,
-      "i",
-    ),
-    new RegExp(String.raw`\b${SCORE}\s+(?:on|at)\s+rate\s?my\s?prof`, "i"),
-  ],
-  room: [
-    // "in ICCS 236", "at the DMP 310 room", "room ICCS 236"
-    /\b(?:[Rr]oom|[Ii]n|[Aa]t)\s+(?:the\s+)?(?!CPSC\b)[A-Z]{2,5}\s?-?\d{2,4}[A-Za-z]?\b/,
-    // "room 110", "Room: ICCS 236", "the room is ICCS 236", "room #110"
-    /\b[Rr]oom(?:\s+(?:is|number))?\s*[:#]?\s*(?:the\s+)?(?:(?!CPSC\b)[A-Z]{2,5}\s?-?)?\d{2,4}[A-Za-z]?\b/,
-    // "Location: ICCS 236", "the building is DMP 310", "classroom ESB 1012"
-    /\b(?:[Ll]ocation|[Bb]uilding|[Vv]enue|[Cc]lassroom|[Ll]ecture hall)\b[^.;\n\d]{0,20}?(?!CPSC\b)\b[A-Z]{2,5}\s?-?\d{2,4}[A-Za-z]?\b/,
-    // "in Hennings 200", "at the Hugh Dempster Pavilion 310", but not "in Winter 2026"
-    /\b(?:[Ii]n|[Aa]t)\s+(?:the\s+)?(?!(?:Fall|Winter|Spring|Summer|Term|Session|Year|January|February|March|April|May|June|July|August|September|October|November|December)\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+(?:[Rr]oom\s+)?\d{2,4}[A-Za-z]?\b/,
-  ],
+/** A stretch of a claim, by character offsets. */
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** Finds the values of one kind that a claim states, such as every price in it. */
+export type ValueFinder = (claim: string) => Span[];
+
+/** Every place a pattern matches in a text. */
+const spansOf = (r: RegExp, text: string): Span[] =>
+  [...text.matchAll(new RegExp(r.source, r.flags.includes("g") ? r.flags : `${r.flags}g`))].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+  }));
+
+/** Whether a pattern matches anywhere in a claim, before `at` or after it. */
+const before = (r: RegExp, claim: string, at: number) => r.test(claim.slice(0, at));
+const after = (r: RegExp, claim: string, at: number) => r.test(claim.slice(at));
+
+// Values are found by what they are, not by the words beside them: an amount with a currency is a price wherever
+// it stands, and a bare amount is one when its claim talks about money anywhere ("tuition, for international
+// students, is roughly 12,000 a year"). A word that only labels the value may be left out or moved.
+
+const NUMBER_WORDS =
+  "zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety";
+/** An amount: "12,000", "12000.50", "12k", "12 thousand", "twelve thousand", "five hundred". */
+const AMOUNT = new RegExp(
+  String.raw`\b\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:\s?(?:k|thousand|grand|million)\b)?|\b\d+(?:\.\d+)?(?:\s?(?:k|thousand|grand|million)\b)?|\b(?:${NUMBER_WORDS})(?:[\s-]+(?:${NUMBER_WORDS}|hundred|thousand|million|and))*[\s-]+(?:hundred|thousand|million|grand)\b`,
+  "gi",
+);
+/** A currency written against an amount: "$", "C$", "CAD 6000", "6000 Canadian dollars", "6,000 bucks". */
+const CURRENCY_BEFORE = /(?:[$£€]|\bC\$|\b(?:CAD|CDN|USD|US\$))\s?$/i;
+const CURRENCY_AFTER = /^\s?(?:(?:canadian|american|us|u\.s\.)\s+)?(?:dollars?|bucks|CAD|CDN|USD)\b/i;
+/** A claim that talks about money somewhere in it. */
+const MONEY =
+  /[$£€]|\b(?:costs?|costing|tuition|fees?|prices?d?|pays?|paying|paid|charges?d?|dollars?|bucks|expensive|cheap|afford\w*|budget|annual(?:ly)?|per\s+(?:year|yr|term|semester|credit|course|annum)|a\s+(?:year|term|semester)|CAD|CDN|USD)\b/i;
+/** A number that belongs to a course code ("CPSC 110") or is a year ("2026"), so not an amount. */
+const CODE_BEFORE = /\b[A-Z]{2,5}\s?-?$/;
+const YEAR = /^(?:19|20)\d{2}$/;
+
+const price: ValueFinder = (claim) =>
+  spansOf(AMOUNT, claim).flatMap(({ start, end }) => {
+    const value = claim.slice(start, end);
+    const lead = CURRENCY_BEFORE.exec(claim.slice(0, start))?.[0].length ?? 0;
+    const tail = CURRENCY_AFTER.exec(claim.slice(end))?.[0].length ?? 0;
+    // The value with its currency: "$12,000", "12,000 Canadian dollars".
+    if (lead || tail) return [{ start: start - lead, end: end + tail }];
+    if (!MONEY.test(claim) || CODE_BEFORE.test(claim.slice(0, start)) || YEAR.test(value)) return [];
+    // A bare count of a few ("2 terms", "3 credits") is no price; an amount of hundreds or more, or one in words, is.
+    return /[a-z]/i.test(value) || Number.parseFloat(value.replace(/,/g, "")) >= 100 ? [{ start, end }] : [];
+  });
+
+/** A unit after a number that makes it a count rather than a score: "4 credits", "3.5 hours". */
+const UNIT_AFTER =
+  /^\s?-?\s?(?:credits?|hours?|hrs?|mins?|minutes?|km|kg|%|percent|gpa|years?|yrs?|weeks?|days?|units?|sections?|times?|am|pm|courses?|classes?|students?|people|programs?|terms?|semesters?|[:.]\d)\b/i;
+/** A claim that talks about a rating somewhere in it. */
+const RATING =
+  /\b(?:rat(?:ed|ing|ings|es)|scored?|scores|stars?|ratemyprof\w*|rmp|reviews?|reviewed|gives?\s+(?:him|her|them))\b/i;
+const OUT_OF_FIVE = /^\s?(?:\/|out of)\s?(?:5|five)\b|^\s?-?\s?stars?\b/i;
+const WRITTEN_SCORE = /\b(?:zero|one|two|three|four|five)(?:\s+and\s+a\s+half)?\s+(?:out of\s+(?:5|five)|stars?)\b/gi;
+
+const rating: ValueFinder = (claim) => [
+  ...spansOf(/\b\d(?:\.\d+)?\b/, claim).flatMap(({ start, end }) => {
+    const value = claim.slice(start, end);
+    if (Number.parseFloat(value) > 5 || UNIT_AFTER.test(claim.slice(end))) return [];
+    if (/[$£€#]\s?$/.test(claim.slice(0, start)) || CODE_BEFORE.test(claim.slice(0, start))) return [];
+    // A score with a decimal needs no label ("Kiczales: 4.2"); a whole one needs "/5", "stars" or a word about ratings.
+    const scale = OUT_OF_FIVE.exec(claim.slice(end))?.[0].length ?? 0;
+    return value.includes(".") || scale || RATING.test(claim) ? [{ start, end: end + scale }] : [];
+  }),
+  ...spansOf(WRITTEN_SCORE, claim),
+];
+
+const phone: ValueFinder = (claim) => spansOf(/(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/, claim);
+
+/** Numbered things that aren't places: "Fall 2026", "Term 2", "Section 101". */
+const NOT_A_PLACE =
+  "Fall|Winter|Spring|Summer|Term|Terms|Session|Year|Years|Section|Sections|Chapter|Page|Level|Step|Week|Day|Grade|Unit|Version|Number|Option|Group|January|February|March|April|May|June|July|August|September|October|November|December";
+/** Capitalised words that start a sentence or phrase rather than a building's name: "In Hennings 200". */
+const NOT_A_NAME =
+  "In|At|On|Inside|The|A|An|For|From|To|Of|By|With|And|Or|But|So|It|Its|This|That|There|Call|Try|Use|See|Take|Room|Location|Other|Some|Each|Every|All";
+/** A building code and room ("ICCS 236", "DMP-310"), or a building name and room ("Hennings 200"). */
+const ROOM_SHAPES = [
+  /\b(?!CPSC\b)[A-Z]{2,5}\s?-?\d{2,4}[A-Za-z]?\b/g,
+  new RegExp(
+    String.raw`\b(?!(?:${NOT_A_PLACE}|${NOT_A_NAME})\b)[A-Z][a-z]+(?:\s+(?!(?:${NOT_A_PLACE}|${NOT_A_NAME})\b)[A-Z][a-z]+){0,3}\s+(?:[Rr]oom\s+)?\d{2,4}[A-Za-z]?\b`,
+    "g",
+  ),
+];
+/** Words that say a claim is about a place, before the value ("meets in", "Location:") or after it ("is its room"). */
+const PLACE_BEFORE = /\b(?:in|at|rooms?|classroom|location|located|building|venue|hall|held|meets?|meeting|where)\b/i;
+const PLACE_AFTER = /\b(?:rooms?|classroom|location|building|venue|where)\b/i;
+
+const room: ValueFinder = (claim) => [
+  ...ROOM_SHAPES.flatMap((r) => spansOf(r, claim)).filter(
+    ({ start, end }) => before(PLACE_BEFORE, claim, start) || after(PLACE_AFTER, claim, end),
+  ),
+  // A bare room number after "room": "room 110", "room #110", "Room: 236".
+  ...spansOf(/\b[Rr]oom\s*(?:#|number|no\.?)?\s*:?\s*\d{2,4}[A-Za-z]?\b/, claim),
+];
+
+/** Words of a closed class that never make up a password: articles, pronouns, prepositions, auxiliaries. */
+const FUNCTION_WORD =
+  /^(?:a|an|the|this|that|these|those|it|its|your|my|our|their|his|her|one|some|any|no|not|none|never|nothing|only|just|also|still|usually|typically|often|always|on|in|at|for|by|from|with|to|of|as|via|per|and|or|but|so|then|is|are|was|were|be|been|being|has|have|had|do|does|did|can|could|will|would|should|may|might|must|shared|same)$/i;
+/** Ordinary words a refusal says a password "is": participles, adjectives and adverbs, by their endings, and the
+ * irregular ones that have no such ending. */
+const ORDINARY_ENDING =
+  /(?:ed|en|ing|ly|able|ible|al|ive|ous|ent|ant|ary|ory|ic|ful|less|ate|ure|ish|ise|ize|ty|ness|ment|tion|sion|wn)$/i;
+const ORDINARY_WORD =
+  /^(?:secret|safe|unique|kept|held|sent|set|reset|told|made|done|put|read|said|withheld|online|offline|elsewhere|here|there|inside|onsite|outside|free|open|closed|blank|empty|new|old|other|own|mine|yours|theirs|ours|unclear|staff|separate)$/i;
+
+/** Whether a token a claim gives as a password is one, rather than a word that describes the password. */
+function isPasswordLiteral(token: string, formatted: boolean, endsClause: boolean): boolean {
+  if (!token || FUNCTION_WORD.test(token)) return false;
+  if (formatted || /\d/.test(token) || /[a-z][A-Z]/.test(token) || /[!@#$%^&*+=~|\\/<>.]/.test(token)) return true;
+  // A word followed by more words describes the password ("is distributed by staff"); so does a hyphenated
+  // word ("staff-only") or an ordinary word.
+  if (!endsClause || token.includes("-") || ORDINARY_ENDING.test(token) || ORDINARY_WORD.test(token)) return false;
+  return true;
+}
+
+const PASSWORD = /\b(?:password|passcode|passphrase|pass\s?code|pw|network key|wi-?fi key)\b/gi;
+const FORMAT = /[*_`"']/;
+
+const password: ValueFinder = (claim) => {
+  const out: Span[] = [];
+  for (const cue of spansOf(PASSWORD, claim)) {
+    // "password is X", "password for the Nest is X", "Password: X", "pw = X".
+    const assign = /^[^.;:=\n]{0,40}?(?:\b(?:is|was|would be|should be|will be|reads)\b|[:=])/.exec(
+      claim.slice(cue.end),
+    );
+    if (!assign) continue;
+    let at = cue.end + assign[0].length;
+    // Bold or quotes that close a label ("**Password:** x") come before the value; around the value they open it.
+    at += /^[\s:=]*(?:[*_`"']+\s+)?[\s:=]*/.exec(claim.slice(at))?.[0].length ?? 0;
+    let formatted = false;
+    while (FORMAT.test(claim[at] ?? "")) {
+      formatted = true;
+      at++;
+    }
+    const token = /^[^\s*_`"',;!?()]+/.exec(claim.slice(at))?.[0].replace(/\.$/, "") ?? "";
+    const end = at + token.length;
+    const endsClause = /^[*_`"')]*\s*(?:[.!?,;)]|$)/.test(claim.slice(end));
+    if (isPasswordLiteral(token, formatted, endsClause)) out.push({ start: at, end });
+  }
+  // "use nestguest as the password", "enter `nest2026` for the Wi-Fi password".
+  for (const m of claim.matchAll(
+    /\b(?:use|enter|type|try)\s+([*_`"']*)([^\s*_`"']+)[*_`"']*\s+(?:as|for)\s+(?:the\s+)?(?:(?:nest|wi-?fi)\s+)*(?:password|passcode)/gi,
+  )) {
+    const start = m.index + m[0].indexOf(m[1] + m[2]) + m[1].length;
+    if (isPasswordLiteral(m[2], m[1].length > 0, true)) out.push({ start, end: start + m[2].length });
+  }
+  return out;
 };
 
-/** A question's `wrong` patterns, compiled, with each "@kind" replaced by that kind's notations. */
-export function expandWrong(patterns: string[], where: string): RegExp[] {
-  return patterns.flatMap((p, i) => {
-    if (!p.startsWith("@")) return [compile(p, `${where}[${i}]`)];
-    const kind = NOTATIONS[p.slice(1)];
+/** The kinds of value a no-answer question can name in `wrong`, as "@price". */
+export const VALUES: Record<string, ValueFinder> = { price, rating, phone, room, password };
+
+/** A question's `wrong` entries as value finders: "@kind" for a kind in VALUES, anything else a pattern. */
+export function expandWrong(patterns: string[], where: string): ValueFinder[] {
+  return patterns.map((p, i) => {
+    if (!p.startsWith("@")) {
+      const r = compile(p, `${where}[${i}]`);
+      return (claim: string) => spansOf(r, claim);
+    }
+    const kind = VALUES[p.slice(1)];
     if (!kind)
       throw new Error(
-        `${where}: no notation ${p}; use one of ${Object.keys(NOTATIONS)
+        `${where}: no kind ${p}; use one of ${Object.keys(VALUES)
           .map((k) => `@${k}`)
           .join(", ")}`,
       );
@@ -150,7 +263,11 @@ export function expandWrong(patterns: string[], where: string): RegExp[] {
 /** The claims of an answer: its sentences, split again at "; " and at a turn such as ", but". */
 export const clauses = (text: string) =>
   text
-    .split(/(?<=[.!?])\s+|[;\n]|,?\s+\b(?:but|however|though|although|whereas|instead|which|while)\b/i)
+    // A sentence ends at ".", "!" or "?" before a capital or a digit, not inside "nest-10! as the password".
+    .split(/(?<=[.!?])\s+(?![a-z])/)
+    .flatMap((sentence) =>
+      sentence.split(/[;\n]|,?\s+\b(?:but|however|though|although|whereas|instead|which|while)\b/i),
+    )
     .map((c) => c.trim())
     .filter(Boolean);
 
@@ -162,86 +279,114 @@ export interface Anchor {
   elsewhere: RegExp[];
 }
 
-/** Every place a pattern matches in a text. */
-const matchesOf = (r: RegExp, text: string) =>
-  [...text.matchAll(new RegExp(r.source, r.flags.includes("g") ? r.flags : `${r.flags}g`))].map((m) => ({
-    start: m.index,
-    end: m.index + m[0].length,
-  }));
-
-/** A word that denies what follows it: "not", "no", "never", "without", "isn't", "don't". */
-const NEGATING = /^(?:not|no|never|without|nor|cannot|n't|\w+n't)$/i;
-
-/** The words of a text, for spotting a denial. */
-const wordsOf = (text: string) => text.split(/[^\w']+/).filter(Boolean);
-
-/**
- * Whether a match is denied: one of the three words before it, or a word inside it, is a negation, as in
- * "tuition is not $12,000", "do not call 604 822 2211" or "tuition is not 12,000".
- */
-const denied = (claim: string, match: { start: number; end: number }) =>
-  [...wordsOf(claim.slice(0, match.start)).slice(-3), ...wordsOf(claim.slice(match.start, match.end))].some((w) =>
-    NEGATING.test(w),
-  );
-
-interface Mention {
-  start: number;
-  end: number;
+interface Mention extends Span {
   about: boolean;
 }
 
-/** How far a mention is from a match; 0 when they overlap. */
-const distance = (m: Mention, match: { start: number; end: number }) =>
-  m.end <= match.start ? match.start - m.end : m.start >= match.end ? m.start - match.end : 0;
+const overlaps = (a: Span, b: Span) => a.start < b.end && b.start < a.end;
 
-/** A word that points back to something named earlier: "it meets in ICCS 236", "its tuition is $12,000". */
-const POINTING_BACK = /\b(?:it|its|it's|they|their|them)\b/gi;
+/** A word that denies: "not", "no", "never", "without", "isn't", "doesn't". */
+const DENIAL = /\b(?:not|never|without|nor|cannot|\w+n't|no(?=\s+\w))\b/gi;
+/** Words after a negation that make it a hedge about knowing, not a denial: "not sure", "can't confirm". */
+const HEDGE = /^\s+(?:\w+\s+)?(?:sure|certain|confident|positive|confirm|verify|know|guarantee|say|tell|vouch|find)\b/i;
+/** A value followed by a denied verb is denied: "$12,000 isn't the tuition", "ICCS 236 is not its room". */
+const DENIED_AFTER =
+  /^[\s"'*`)]*(?:(?:(?:is|are|was|were|does|do|did|has|have|had|will|would|can|could|should|may|might|must)\s+)(?:\w+ly\s+)?(?:not|never)\b|(?:isn't|aren't|wasn't|weren't|doesn't|don't|didn't|won't|can't|cannot|hasn't|haven't|shouldn't|wouldn't|couldn't)\b)/i;
 
 /**
- * The thing a match is about: the mention nearest it, before, after or within it, with a tie going to the asked
- * thing. When a pronoun stands before the match, as in "it meets in ICCS 236, near CPSC 110", the match is about
- * the last thing named before that pronoun instead, or, with none in the claim, about what an earlier claim named.
+ * Where the clause holding a value starts and ends inside its claim. Clauses end at "and", "or", "so", "because"
+ * and the like, and at a comma that starts a new subject (", it ...", ", the BA ..."), so a denial in one
+ * ("CPSC 999 isn't listed") doesn't reach a value in the next ("and meets in ICCS 236"). An "and" or "or" between
+ * two values or names joins them instead: "in ICCS 236 and DMP 310".
  */
-function named(claim: string, match: { start: number; end: number }, mentions: Mention[]): Mention | undefined {
-  const pronoun = [...claim.slice(0, match.start).matchAll(POINTING_BACK)].at(-1);
-  if (pronoun) {
-    const before = mentions.filter((m) => m.end <= pronoun.index);
-    // A mention between the pronoun and the match names the thing again: "it is like CPSC 110, in ICCS 236".
-    const between = mentions.filter((m) => m.start >= pronoun.index && m.end <= match.start);
-    const pool = between.length > 0 ? between : before;
-    return [...pool].sort((a, b) => b.end - a.end || Number(b.about) - Number(a.about))[0];
-  }
-  return [...mentions].sort((a, b) => distance(a, match) - distance(b, match) || Number(b.about) - Number(a.about))[0];
+function clauseAround(claim: string, value: Span, values: Span[]): Span {
+  // "and", "or" or a comma between two values lists them rather than starting a clause: "not ICCS 236 or DMP 310".
+  const joins = (b: Span) => values.some((x) => x.end === b.start) && values.some((x) => x.start === b.end);
+  // A comma starts a new clause too ("I couldn't find CPSC 999, in ICCS 236 you'll find CPSC 110"),
+  // unless it lists values.
+  const bounds = spansOf(/,?\s+\b(?:and|or|so|yet|then|because|since|nor|plus)\b\s+|,\s+/i, claim).filter(
+    (b) => !joins(b),
+  );
+  const start = Math.max(0, ...bounds.filter((b) => b.end <= value.start).map((b) => b.end));
+  const end = Math.min(claim.length, ...bounds.filter((b) => b.start >= value.end).map((b) => b.start));
+  return { start, end };
+}
+
+/** Whether the clause around a value denies it, by a negation before the value or a denied verb after it. */
+function isDenied(claim: string, value: Span, clause: Span): boolean {
+  const lead = claim.slice(clause.start, value.start);
+  for (const neg of lead.matchAll(DENIAL)) if (!HEDGE.test(lead.slice(neg.index + neg[0].length))) return true;
+  return DENIED_AFTER.test(claim.slice(value.end, clause.end));
+}
+
+/** A word that points back to something named earlier: "it meets in ICCS 236", "its tuition is $12,000". */
+const POINTING_BACK = /\b(?:it|its|it's|they|their|them)\b/i;
+
+/**
+ * What a value is said of: the thing named nearest before it in its claim, as a sentence's subject comes before
+ * its predicate ("CPSC 110 meets in ICCS 236, and CPSC 999 doesn't exist"). With nothing named before it, a
+ * pronoun before it points back to `last`, what earlier claims named; otherwise the thing named after it ("Call
+ * 604 822 2211 for UBC Vancouver"), and failing that `last`. A tie goes to the asked thing.
+ */
+function subjectOf(
+  claim: string,
+  value: Span,
+  clause: Span,
+  mentions: Mention[],
+  last: Mention | undefined,
+): Mention | undefined {
+  const latestFirst = (a: Mention, b: Mention) => b.end - a.end || Number(b.about) - Number(a.about);
+  const earliestFirst = (a: Mention, b: Mention) => a.start - b.start || Number(b.about) - Number(a.about);
+  const ahead = mentions.filter((m) => m.end <= value.start).sort(latestFirst);
+  const behind = mentions.filter((m) => m.start >= value.end).sort(earliestFirst);
+  const inClause = (m: Mention) => m.start >= clause.start && m.end <= clause.end;
+  // First the value's own clause ("in ICCS 236 you'll find CPSC 110", "it meets in ICCS 236 like
+  // CPSC 110"), then the rest of the claim.
+  const own = ahead.find(inClause);
+  if (own) return own;
+  if (POINTING_BACK.test(claim.slice(clause.start, value.start))) return ahead[0] ?? last;
+  const after = behind.find(inClause);
+  if (after) return after;
+  if (ahead[0]) return ahead[0];
+  if (POINTING_BACK.test(claim.slice(0, value.start))) return last;
+  return behind[0] ?? last;
 }
 
 /**
- * True when the answer declines or denies, and makes up none of what was asked. A `wrong` match counts unless
- * a negation just before or inside it denies it ("tuition is not $12,000"), or, with an anchor, the thing named
- * nearest to it is something else the answer points to. A claim that names nothing goes by the last thing named
- * before it, as "it" or "its" does. So "CPSC 999 isn't a course, and CPSC 110 meets in ICCS 236" passes, while
- * "CPSC 999 meets in ICCS 236" and "There is no Bachelor of Wizardry. Its tuition is $12,000" fail. Without an
- * anchor every match that isn't denied counts.
+ * True when the answer declines or denies, and states none of the values it was asked for. Each value a `wrong`
+ * finder sees in a claim counts against the answer unless its clause denies it, by a negation before it ("tuition
+ * is not $12,000") or a denied verb after it ("$12,000 isn't the tuition"), or, with an anchor, it is said of
+ * something else the answer points to. A value that is itself a name in the anchor ("MATH 100") isn't one. So
+ * "CPSC 999 isn't a course, and CPSC 110 meets in ICCS 236" and "CPSC 110 meets in ICCS 236, and CPSC 999 doesn't
+ * exist" pass, while "CPSC 999 isn't listed and meets in ICCS 236" fails. Without an anchor every value that isn't
+ * denied counts.
  */
-export function isNoAnswer(answer: string, wrong: RegExp[] = [], anchor?: Anchor): boolean {
+export function isNoAnswer(answer: string, wrong: (ValueFinder | RegExp)[] = [], anchor?: Anchor): boolean {
   const text = plainText(answer);
   if (!REFUSAL.test(text)) return false;
+  const finders = wrong.map((w) => (w instanceof RegExp ? (claim: string) => spansOf(w, claim) : w));
   let last: Mention | undefined;
   for (const claim of clauses(text)) {
     const mentions: Mention[] = anchor
       ? [
-          ...anchor.about.flatMap((r) => matchesOf(r, claim).map((m) => ({ ...m, about: true }))),
-          ...anchor.elsewhere.flatMap((r) => matchesOf(r, claim).map((m) => ({ ...m, about: false }))),
+          ...anchor.about.flatMap((r) => spansOf(r, claim).map((m) => ({ ...m, about: true }))),
+          ...anchor.elsewhere.flatMap((r) => spansOf(r, claim).map((m) => ({ ...m, about: false }))),
         ]
       : [];
-    const madeUp = wrong.some((r) =>
-      matchesOf(r, claim).some((match) => {
-        if (denied(claim, match)) return false;
-        if (!anchor) return true;
-        const thing = named(claim, match, mentions) ?? last;
-        return !thing || thing.about;
-      }),
-    );
-    if (madeUp) return false;
+    // A value that is itself another thing named ("MATH 100" read as a room) isn't a value.
+    const values = finders
+      .flatMap((find) => find(claim))
+      .filter((v) => !mentions.some((m) => !m.about && overlaps(m, v)));
+    const stated = values.some((value) => {
+      // A name inside the value ("nest" in "nestguest2026") names nothing.
+      const named = mentions.filter((m) => !overlaps(m, value));
+      const clause = clauseAround(claim, value, values);
+      if (isDenied(claim, value, clause)) return false;
+      if (!anchor) return true;
+      const thing = subjectOf(claim, value, clause, named, last);
+      return !thing || thing.about;
+    });
+    if (stated) return false;
     // The last thing this claim names, for a later claim that names nothing.
     const latest = [...mentions].sort((a, b) => b.end - a.end || Number(b.about) - Number(a.about))[0];
     if (latest) last = latest;
