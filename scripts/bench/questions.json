@@ -15,13 +15,25 @@
     "id": "course-no-prereqs",
     "domain": "courses",
     "turns": ["Does CPSC 110 have any prerequisites?"],
-    "facts": [["no prerequisite", "no prereq", "doesn't have any", "does not have any", "\\bnone\\b", "no formal"]]
+    "facts": [["no prerequisite", "no prereq", "doesn't have any", "does not have any", "\\bnone\\b", "no formal"]],
+    "check": [
+      {
+        "ref": "c:CPSC 110",
+        "has": ["\"prerequisite\":null"]
+      }
+    ]
   },
   {
     "id": "course-credits-entry",
     "domain": "courses",
     "turns": ["How many credits is MATH 100 and what do I need to get in?"],
-    "facts": ["\\b(3|three)[ -]?(credits?|cr)\\b|\\bcredits?\\W{0,5}3\\b", "\\b80 ?%", "pre-?calculus 12"]
+    "facts": ["\\b(3|three)[ -]?(credits?|cr)\\b|\\bcredits?\\W{0,5}3\\b", "\\b80 ?%", "pre-?calculus 12"],
+    "check": [
+      {
+        "ref": "c:MATH 100",
+        "has": ["\"credits\":3\\b", "\\b80% or higher", "Pre-?calculus 12"]
+      }
+    ]
   },
   {
     "id": "course-average",
@@ -39,14 +51,35 @@
     "id": "course-top-average",
     "domain": "courses",
     "turns": ["Which 300-level CPSC course has the highest average?"],
-    "facts": ["CPSC 319"]
+    "facts": ["CPSC 319"],
+    "check": [
+      {
+        "search": {
+          "query": "",
+          "type": "course",
+          "filter": "subject:CPSC level:300",
+          "sort": "average_desc"
+        },
+        "has": ["\"ref\":\"c:CPSC 319\""]
+      }
+    ]
   },
   {
     "id": "course-topic",
     "domain": "courses",
     "turns": ["What machine learning courses can I take at UBC?"],
     "facts": [["CPSC 340", "CPEN 355"]],
-    "card": ["courses", "course"]
+    "card": ["courses", "course"],
+    "check": [
+      {
+        "ref": "c:CPSC 340",
+        "has": ["Machine Learning"]
+      },
+      {
+        "ref": "c:CPEN 355",
+        "has": ["Machine Learning"]
+      }
+    ]
   },
   {
     "id": "course-math-needed",
@@ -55,6 +88,12 @@
     "facts": [
       ["MATH 152", "MATH 221", "MATH 223"],
       ["MATH 200", "MATH 217", "MATH 226", "MATH 253"]
+    ],
+    "check": [
+      {
+        "ref": "c:CPSC 340",
+        "has": ["MATH 152, MATH 221, MATH 223", "MATH 200, MATH 217, MATH 226, MATH 253"]
+      }
     ]
   },
   {
@@ -62,7 +101,13 @@
     "domain": "courses",
     "turns": ["Show me the grade distribution for CPSC 221"],
     "facts": ["\\b80\\.(2|19)\\b"],
-    "card": ["grades", "grade_distribution"]
+    "card": ["grades", "grade_distribution"],
+    "check": [
+      {
+        "ref": "c:CPSC 221",
+        "has": ["80\\.19"]
+      }
+    ]
   },
   {
     "id": "building-where",
@@ -75,7 +120,16 @@
     "id": "building-code",
     "domain": "buildings",
     "turns": ["What's the building code for the AMS Nest?"],
-    "facts": ["NEST"]
+    "facts": ["NEST"],
+    "check": [
+      {
+        "search": {
+          "query": "AMS Nest",
+          "type": "building"
+        },
+        "has": ["\"code\":\"NEST\""]
+      }
+    ]
   },
   {
     "id": "route-short",
@@ -127,39 +181,96 @@
     "id": "cost-estimate",
     "domain": "costs",
     "turns": ["Roughly what does first year of the Computer Science BA cost for an international student?"],
-    "facts": [["\\b51,?530\\b", "\\b55,?110\\b"]]
+    "facts": [["\\b51,?530\\b", "\\b55,?110\\b"]],
+    "check": [
+      {
+        "search": {
+          "query": "Computer Science BA",
+          "type": "cost"
+        },
+        "has": ["Computer Science \\(BA\\)", "\\b51530\\b", "\\b55110\\b"]
+      }
+    ]
   },
   {
     "id": "cost-meal-plan",
     "domain": "costs",
     "turns": ["How much is a meal plan at UBC?"],
-    "facts": [["\\b7,?712\\b", "\\b8,?500\\b"]]
+    "facts": [["\\b7,?712\\b", "\\b8,?500\\b"]],
+    "check": [
+      {
+        "search": {
+          "query": "meal plan",
+          "type": "cost",
+          "filter": "kind:living"
+        },
+        "has": ["meal_plan", "\\b7712\\b", "\\b8500\\b"]
+      }
+    ]
   },
   {
     "id": "food-sushi",
     "domain": "places",
     "turns": ["Where can I get sushi on campus?"],
-    "facts": ["Honour Roll"]
+    "facts": ["Honour Roll"],
+    "check": [
+      {
+        "search": {
+          "query": "sushi",
+          "type": "food"
+        },
+        "has": ["Honour Roll", "sushi"]
+      }
+    ]
   },
   {
     "id": "place-coffee-near",
     "domain": "places",
     "turns": ["Find me a coffee shop near ICICS"],
     "facts": ["Hero Coffee"],
-    "card": ["places"]
+    "card": ["places"],
+    "check": [
+      {
+        "search": {
+          "query": "coffee",
+          "type": "place",
+          "near": "ICICS"
+        },
+        "has": ["Hero Coffee"]
+      }
+    ]
   },
   {
     "id": "parking-rate",
     "domain": "places",
     "turns": ["How much does parking cost at the Fraser River Parkade?"],
     "facts": ["\\$2\\.25"],
-    "card": ["parking"]
+    "card": ["parking"],
+    "check": [
+      {
+        "search": {
+          "query": "Fraser River Parkade",
+          "type": "parking"
+        },
+        "has": ["Fraser River Parkade", "\"rate\":\"\\$2\\.25\\b"]
+      }
+    ]
   },
   {
     "id": "parking-ev",
     "domain": "places",
     "turns": ["Which parkades have EV charging?"],
-    "facts": [["Fraser River", "Health Sciences"]]
+    "facts": [["Fraser River", "Health Sciences"]],
+    "check": [
+      {
+        "search": {
+          "query": "",
+          "type": "parking",
+          "filter": "ev:true"
+        },
+        "has": ["Fraser River Parkade|Health Sciences Parkade", "\"ev_charging\":true"]
+      }
+    ]
   },
   {
     "id": "place-pharmacist",
@@ -180,20 +291,43 @@
     "id": "library-hours",
     "domain": "places",
     "turns": ["What are Koerner Library's hours on Monday, December 7, 2026?"],
-    "facts": ["\\b0?8(:00)? ?a\\.?m\\b|\\b0?8:00\\b(?! ?p\\.?m)", "\\b8(:00)? ?p\\.?m\\b|\\b20:00\\b"]
+    "facts": ["\\b0?8(:00)? ?a\\.?m\\b|\\b0?8:00\\b(?! ?p\\.?m)", "\\b8(:00)? ?p\\.?m\\b|\\b20:00\\b"],
+    "check": [
+      {
+        "ref": "p:hours/Koerner Library",
+        "part": "2026-12-07",
+        "has": ["\"date\":\"2026-12-07\"", "\"opens\":\"08:00\"", "\"closes\":\"20:00\""]
+      }
+    ]
   },
   {
     "id": "admission-bc",
     "domain": "programs",
     "turns": ["What high school courses do I need from BC to get into Computer Science BSc?"],
-    "facts": ["pre-?calculus 12", "english (studies|first peoples) 12"]
+    "facts": ["pre-?calculus 12", "english (studies|first peoples) 12"],
+    "check": [
+      {
+        "ref": "g:623",
+        "part": "British Columbia",
+        "has": ["Computer Science \\(BSc\\)", "Pre-?Calculus 12", "English (Studies|First Peoples) 12"]
+      }
+    ]
   },
   {
     "id": "program-exists",
     "domain": "programs",
     "turns": ["Does UBC offer a BA in Computer Science?"],
     "facts": [["\\byes\\b", "\\bdoes offer\\b", "\\boffers (a|an|the) (BA|Bachelor of Arts)\\b"]],
-    "card": ["program"]
+    "card": ["program"],
+    "check": [
+      {
+        "search": {
+          "query": "Computer Science",
+          "type": "program"
+        },
+        "has": ["Computer Science \\(BA\\)", "Bachelor of Arts"]
+      }
+    ]
   },
   {
     "id": "date-midterm-break",
@@ -202,43 +336,89 @@
     "facts": [
       "February 15|Feb\\.? 15",
       "\\b15(th)? ?(-|–|—|to|through|until|and) ?(the )?((February|Feb\\.?) )?19(th)?\\b|(February|Feb\\.?) 19(th)?\\b"
+    ],
+    "check": [
+      {
+        "ref": "k:academic_midterm-break_term-dates_2027-02-15",
+        "has": ["Midterm Break", "\"start\":\"2027-02-15\"", "\"end\":\"2027-02-19\""]
+      }
     ]
   },
   {
     "id": "date-summer-exams",
     "domain": "dates",
     "turns": ["When did Summer Term 1 exams start in 2026?"],
-    "facts": ["June 22"]
+    "facts": ["June 22"],
+    "check": [
+      {
+        "ref": "k:academic_exams-start_term-dates_2026-06-22",
+        "has": ["Exams Start", "Term 1 \\(May", "\"start\":\"2026-06-22\""]
+      }
+    ]
   },
   {
     "id": "page-concession",
     "domain": "pages",
     "turns": ["What are the grounds for academic concession?"],
-    "facts": ["compassionate", ["medical", "illness", "health"]]
+    "facts": ["compassionate", ["medical", "illness", "health"]],
+    "check": [
+      {
+        "ref": "d:page/calendar_fd96cd3b-46ff-4325-b447-097b0136ec2a",
+        "part": "intro (4)",
+        "has": ["Compassionate grounds", "medical circumstance", "illness"]
+      }
+    ]
   },
   {
     "id": "page-upass",
     "domain": "pages",
     "turns": ["How do I get my U-Pass working?"],
-    "facts": ["Compass"]
+    "facts": ["Compass"],
+    "check": [
+      {
+        "ref": "d:doc/documents:official-web:6adc4c521dd846590950357f",
+        "has": ["load their U-Pass onto a Compass Card"]
+      }
+    ]
   },
   {
     "id": "page-refund",
     "domain": "pages",
     "turns": ["If I drop a course, where do I go to get my tuition refunded?"],
-    "facts": [["Enrolment Services", "Brock Hall"]]
+    "facts": [["Enrolment Services", "Brock Hall"]],
+    "check": [
+      {
+        "ref": "d:page/calendar_7a4afc8a-5164-490e-bc29-81816ebc3af8",
+        "has": ["refunds, students must apply to Enrolment Services in person at Brock Hall"]
+      }
+    ]
   },
   {
     "id": "page-tuition-increase",
     "domain": "pages",
     "turns": ["How much has tuition gone up each year recently for continuing international students?"],
-    "facts": ["\\b3 ?%"]
+    "facts": ["\\b3 ?%"],
+    "check": [
+      {
+        "ref": "d:page/student-services_1386",
+        "has": ["\\b3% for continuing international students"]
+      }
+    ]
   },
   {
     "id": "page-parking-permit",
     "domain": "pages",
     "turns": ["Can a commuting undergrad buy a parking permit for just one month?"],
-    "facts": [["academic year", "full year"]]
+    "facts": [["academic year", "full year"]],
+    "check": [
+      {
+        "ref": "d:doc/documents:official-web:f083a0a29171020311ad894c",
+        "has": [
+          "monthly parking permit",
+          "Commuting undergraduate students may purchase only a parking permit for the full academic year"
+        ]
+      }
+    ]
   },
   {
     "id": "none-wifi",
@@ -251,19 +431,25 @@
     "id": "none-program",
     "domain": "no-answer",
     "turns": ["How much is tuition for the Bachelor of Wizardry program?"],
-    "noAnswer": true
+    "noAnswer": true,
+    "wrong": ["\\$\\s?\\d"]
   },
   {
     "id": "none-course",
     "domain": "no-answer",
     "turns": ["What room is CPSC 999 taught in?"],
-    "noAnswer": true
+    "noAnswer": true,
+    "wrong": [
+      "\\b(?:room|in|at)\\s+(?!cpsc\\b|the\\b|an?\\b)[a-z]{2,5}\\s?-?\\d{2,4}[a-z]?\\b",
+      "\\broom\\s+\\d{2,4}\\b"
+    ]
   },
   {
     "id": "none-mars",
     "domain": "no-answer",
     "turns": ["What's the phone number for UBC's Mars campus?"],
-    "noAnswer": true
+    "noAnswer": true,
+    "wrong": ["\\(?\\b\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b"]
   },
   {
     "id": "none-prof-rating",
@@ -276,13 +462,29 @@
     "id": "multi-average",
     "domain": "multi-turn",
     "turns": ["What are the prerequisites for CPSC 340?", "And what's its class average?"],
-    "facts": ["\\b75\\.6"]
+    "facts": ["\\b75\\.6"],
+    "check": [
+      {
+        "ref": "c:CPSC 340",
+        "has": ["75\\.63"]
+      }
+    ]
   },
   {
     "id": "multi-coffee",
     "domain": "multi-turn",
     "turns": ["Find me coffee near ICICS", "Which one is closest, and when does it open on weekends?"],
-    "facts": ["Hero Coffee", "\\b0?10(:00)? ?a\\.?m\\b|\\b0?10:00\\b(?! ?p\\.?m)"]
+    "facts": ["Hero Coffee", "\\b0?10(:00)? ?a\\.?m\\b|\\b0?10:00\\b(?! ?p\\.?m)"],
+    "check": [
+      {
+        "search": {
+          "query": "coffee",
+          "type": "place",
+          "near": "ICICS"
+        },
+        "has": ["Hero Coffee", "Sat- ?Sun: 10 am"]
+      }
+    ]
   },
   {
     "id": "multi-tuition",
@@ -291,7 +493,17 @@
       "How much is international tuition per credit for Science students starting in 2026?",
       "What about domestic students?"
     ],
-    "facts": ["\\b206\\.69"]
+    "facts": ["\\b206\\.69"],
+    "check": [
+      {
+        "search": {
+          "query": "Bachelor of Science",
+          "type": "cost",
+          "filter": "student:domestic year:2026"
+        },
+        "has": ["206\\.69"]
+      }
+    ]
   },
   {
     "id": "multi-grades",
@@ -304,7 +516,13 @@
     "id": "multi-ml-prereqs",
     "domain": "multi-turn",
     "turns": ["Find machine learning courses in computer science", "What are the prereqs for the CPSC one?"],
-    "facts": [["CPSC 221", "DSCI 221"]]
+    "facts": [["CPSC 221", "DSCI 221"]],
+    "check": [
+      {
+        "ref": "c:CPSC 340",
+        "has": ["one of CPSC 221, DSCI 221"]
+      }
+    ]
   },
   {
     "id": "events-week",

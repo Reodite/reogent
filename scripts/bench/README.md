@@ -42,7 +42,7 @@ Then check that the questions still match the data. This makes no model calls:
 npm run bench -- --check
 ```
 
-It should print `Gold checks: 15 ok, 0 stale` and exit with 0. A stale question exits with 1. If Meilisearch isn't running or rejects the key, the benchmark says so and stops before any model call.
+It should print `Gold checks: 42 ok, 0 stale` and exit with 0. A stale question exits with 1. It also lists the questions whose facts have no check (the two walking routes and requirement progress, which come from other sources), so you know which answers rest on unchecked gold. If Meilisearch isn't running or rejects the key, the benchmark says so and stops before any model call.
 
 ## 3. Run it
 
@@ -60,16 +60,18 @@ npm run bench
 
 Options:
 
-| Flag                     | What it does                                               | Default                     |
-| ------------------------ | ---------------------------------------------------------- | --------------------------- |
-| `--harness v1\|v2\|both` | Which harness to run                                       | `both`                      |
-| `--runs N`               | Times to run each question. 3 smooths out model randomness | `1`                         |
-| `--only id,id`           | Run only these question ids, from `questions.json`         | all                         |
-| `--concurrency N`        | Questions run at the same time                             | `2`                         |
-| `--now ISO`              | The date the agent thinks it is (see below)                | `2026-12-05T12:00:00-08:00` |
-| `--check`                | Only check the questions against the data                  | off                         |
+| Flag                     | What it does                                                           | Default                     |
+| ------------------------ | ---------------------------------------------------------------------- | --------------------------- |
+| `--harness v1\|v2\|both` | Which harness to run                                                   | `both`                      |
+| `--runs N`               | Times to run each question, at most 10. 3 smooths out model randomness | `1`                         |
+| `--only id,id`           | Run only these question ids, from `questions.json`                     | all                         |
+| `--concurrency N`        | Questions run at the same time, at most 8                              | `2`                         |
+| `--max-tokens N`         | Stop starting conversations once the run has used N tokens             | twice the estimate          |
+| `--yes`                  | Allow a run of more than 120 conversations                             | off                         |
+| `--now ISO`              | The date the agent thinks it is (see below)                            | `2026-12-05T12:00:00-08:00` |
+| `--check`                | Only check the questions against the data                              | off                         |
 
-An unknown option, a missing value, a question id that isn't in `questions.json`, a `--runs` or `--concurrency` that isn't a positive whole number, or a `--now` that isn't a date stops the benchmark with a message before anything runs.
+An unknown option, a missing value, a question id that isn't in `questions.json`, a `--runs` or `--concurrency` that isn't a positive whole number or is over its limit, or a `--now` that isn't a date stops the benchmark with a message before anything runs.
 
 To compare models, run the benchmark again with a different `LLM_MODEL`.
 
@@ -81,35 +83,37 @@ Each turn gets 3 minutes, like the app's chat. A turn that errors or runs out of
 
 Every question is a real conversation with the model: usually 2 to 7 model calls, with 10 multi-turn questions taking more. A full run is 54 questions per harness, so 108 conversations with `--harness both`, and that times `--runs`.
 
+Before the first model call the benchmark prints how many conversations it will run and a rough token estimate, using the per-question averages below. Set `BENCH_PRICE_INPUT` and `BENCH_PRICE_OUTPUT` to your model's dollars per million tokens to also get a dollar estimate. A run of more than 120 conversations stops there unless you add `--yes`. During the run it stops starting new conversations once it has used `--max-tokens` tokens, by default twice the estimate; the results file then says why it stopped.
+
 v1 sends far more context per call than v2, because its prompt and tool list are much bigger. In a small test run it averaged about 75,000 input tokens a question, against about 9,000 for v2. So a full v1 run can be around 4 million input tokens and a v2 run around 0.5 million. Check the `input tok` column after a small `--only` run to estimate the cost for your model.
 
 ## Reading the results
 
 Each finished question prints `PASS` or `FAIL` with its tool turns, tool calls and time, then a summary table with one row per harness:
 
-| Column                    | Meaning                                                                                                                                                                             |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `correct`                 | Share of questions fully right: all facts found, the right card shown, the expected tool calls made, valid citations and no error. Multi-turn questions are scored on the last turn |
-| `facts`                   | Share of expected facts found in the answers                                                                                                                                        |
-| `cards`                   | For questions that expect a card (map, route, schedule), how often the right one was shown in the last turn                                                                         |
-| `cites when answering`    | For questions with expected facts, how often the answer had at least one citation                                                                                                   |
-| `valid citations`         | How often every `[N]` in the answer pointed to a real source                                                                                                                        |
-| `tool turns`              | Average model steps that made lookups per question. Lookups asked for at the same time count as one turn                                                                            |
-| `tool calls`              | Average lookups per question                                                                                                                                                        |
-| `calls per turn`          | Lookups per tool turn. Above 1 means the model runs lookups in parallel                                                                                                             |
-| `input tok`, `output tok` | Average tokens per question                                                                                                                                                         |
-| `first text s`            | Median seconds from the last turn's start until the first word of the final answer. Text the model writes before a lookup and then clears doesn't count                             |
-| `total s`                 | Median seconds per question                                                                                                                                                         |
-| `errors`                  | Questions that ended in an error                                                                                                                                                    |
+| Column                    | Meaning                                                                                                                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `correct`                 | Share of questions fully right: all facts found and cited, the right card shown, the expected tool calls made, valid citations and no error. An answer that states facts without a single citation isn't correct. Multi-turn questions are scored on the last turn |
+| `facts`                   | Share of expected facts found in the answers                                                                                                                                                                                                                       |
+| `cards`                   | For questions that expect a card (map, route, schedule), how often the right one was shown in the last turn                                                                                                                                                        |
+| `cites when answering`    | For questions with expected facts, how often the answer had at least one citation                                                                                                                                                                                  |
+| `valid citations`         | How often every `[N]` in the answer pointed to a real source                                                                                                                                                                                                       |
+| `tool turns`              | Average model steps that made lookups per question. Lookups asked for at the same time count as one turn                                                                                                                                                           |
+| `tool calls`              | Average lookups per question                                                                                                                                                                                                                                       |
+| `calls per turn`          | Lookups per tool turn. Above 1 means the model runs lookups in parallel                                                                                                                                                                                            |
+| `input tok`, `output tok` | Average tokens per question                                                                                                                                                                                                                                        |
+| `first text s`            | Median seconds from the last turn's start until the first word of the final answer. Text the model writes before a lookup and then clears doesn't count                                                                                                            |
+| `total s`                 | Median seconds per question                                                                                                                                                                                                                                        |
+| `errors`                  | Questions that ended in an error                                                                                                                                                                                                                                   |
 
 Below the table, "Questions where v1 and v2 differ" lists each question that passed on one harness and failed on the other.
 
-The full answers, with the model, the date used and the data commit, are saved in `bench-results/<time>.json` after every finished question, so an interrupted run keeps what it did; `complete` is `true` once every question has finished. The data commit is the `ubc-unified-data` commit this checkout pins, not necessarily what's ingested in Meilisearch. That folder isn't committed.
+The full answers, with the model, the date used and the data commit, are saved in `bench-results/<time>.json` after every finished question, so an interrupted run keeps what it did; `complete` is `true` once every question has finished. If a question crashes the benchmark itself, it's recorded as an error with the stack and the run goes on; the crashed questions are listed at the end. Stale questions are left out of the scores, listed at the end and in the file, and make the run exit with 1, as do crashes and a run cut short by the token budget. The data commit is the `ubc-unified-data` commit this checkout pins, not necessarily what's ingested in Meilisearch. That folder isn't committed.
 
 How answers are scored:
 
 - Facts are patterns in `questions.json`, matched case-insensitively, with curly quotes treated as straight ones. A fact that is a list passes if any of its patterns matches.
-- A no-answer question passes when the answer declines or denies, such as "I couldn't find", "doesn't exist", "isn't a UBC program" or "there is no", and matches none of the question's `wrong` patterns, which catch a made-up answer such as a password or a rating.
+- A no-answer question passes when the answer declines or denies, such as "I couldn't find", "doesn't exist", "isn't a UBC program" or "there is no", and matches none of the question's `wrong` patterns, which catch a made-up answer such as a password, a rating, a room, a price or a phone number. Every no-answer question must have `wrong` patterns, because a hedge or a denial can sit next to an invented answer: "I'm not sure, but CPSC 999 meets in ICCS 236" fails. "Not sure" on its own doesn't count as declining.
 - An expected tool call passes when a call in the last turn has the right name, its input matches every `has` pattern, its result matches every `result` pattern and the result isn't an error.
 
 The `events-week` question depends on a live events feed, so only its card is scored. The 7 `profile` questions use the test student in `students.json`: a second-year Computer Science (BSc) student with a saved plan. v1 can't read the plan, so it's expected to do worse on those.

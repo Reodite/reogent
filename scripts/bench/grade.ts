@@ -44,7 +44,9 @@ export const hasFact = (answer: string, fact: RegExp[]) => {
 //    existing ("couldn't find", "doesn't exist", "isn't a UBC program", "there is no"), so an
 //    incidental "cannot be made in cash" in a made-up answer doesn't count as a refusal.
 // 2. The question's `wrong` patterns: what a made-up answer would contain (a password, a
-//    rating). If one matches, the answer fails even when it also hedges.
+//    rating, a room, a price). If one matches, the answer fails even when it also hedges or
+//    denies. Every no-answer question must have them, since a refusal phrase alone can sit
+//    next to an invented claim.
 const NEGATION =
   "(?:couldn't|could not|can't|cannot|wasn't able to|was not able to|am not able to|unable to|don't|do not|doesn't|does not|didn't|did not)";
 const REFUSAL_VERB = String.raw`(?:find|locate|see|access|have(?! to\b)|provide|give|share|confirm|verify|know|exist|appear|offer|list|show|seem to)`;
@@ -56,7 +58,8 @@ const REFUSAL = new RegExp(
     String.raw`\bthere (?:isn't|aren't|wasn't|weren't)\b`,
     String.raw`\bno such\b`,
     String.raw`\bno (?:information|results?|records?|data|details|listing|mention|evidence)\b`,
-    String.raw`\bnot (?:found|available|listed|sure|aware|publicly|offered)\b`,
+    // "not sure" is a hedge, not a refusal: "I'm not sure, but it meets in ICCS 236" must fail.
+    String.raw`\bnot (?:found|available|listed|aware|publicly|offered)\b`,
   ].join("|"),
   "i",
 );
@@ -65,6 +68,21 @@ const REFUSAL = new RegExp(
 export function isNoAnswer(answer: string, wrong: RegExp[] = []): boolean {
   const text = normalise(answer);
   return REFUSAL.test(text) && !wrong.some((r) => r.test(text));
+}
+
+/** Numbers inside citation markers such as [1] or [2, 3]. */
+export const citationMarkers = (answer: string) =>
+  [...answer.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)].flatMap((m) => m[1].split(",").map(Number));
+
+/**
+ * Whether an answer's citations hold up: every marker points at a returned citation, and an
+ * answer that states facts cites at least one. A refusal or a card-only question needn't cite.
+ */
+export function gradeCitations(answer: string, citations: number, needsCitation: boolean) {
+  const markers = citationMarkers(answer);
+  const valid = markers.every((n) => n >= 1 && n <= citations);
+  const cited = markers.length > 0;
+  return { valid, cited, ok: valid && (cited || !needsCitation) };
 }
 
 /** A tool result that reports an error, such as {"error": "..."}. */
@@ -102,19 +120,69 @@ export interface Options {
   only: string[];
   now: Date;
   checkOnly: boolean;
+  /** Stops starting conversations once the run has used this many tokens; null means the default. */
+  maxTokens: number | null;
+  /** Allows a run of more than CONFIRM_ABOVE conversations. */
+  yes: boolean;
+}
+
+export const MAX_RUNS = 10;
+export const MAX_CONCURRENCY = 8;
+/** Runs with more conversations than this need --yes. A full run of both harnesses is 108. */
+export const CONFIRM_ABOVE = 120;
+/** Rough tokens per conversation, from a small test run (see the README's Cost and time). */
+export const TOKENS_PER_CONVERSATION = { v1: { input: 75_000, output: 1_500 }, v2: { input: 9_000, output: 1_000 } };
+
+export interface Estimate {
+  conversations: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** In dollars, when prices per million tokens are given. */
+  dollars: number | null;
+}
+
+/** What a run will cost, roughly, before any model call. */
+export function estimate(
+  harnesses: ("v1" | "v2")[],
+  questions: number,
+  runs: number,
+  prices?: { input: number; output: number } | null,
+): Estimate {
+  const per = questions * runs;
+  const inputTokens = harnesses.reduce((a, h) => a + per * TOKENS_PER_CONVERSATION[h].input, 0);
+  const outputTokens = harnesses.reduce((a, h) => a + per * TOKENS_PER_CONVERSATION[h].output, 0);
+  return {
+    conversations: per * harnesses.length,
+    inputTokens,
+    outputTokens,
+    dollars: prices ? (inputTokens * prices.input + outputTokens * prices.output) / 1_000_000 : null,
+  };
+}
+
+/** Prices per million tokens from BENCH_PRICE_INPUT and BENCH_PRICE_OUTPUT, or null when unset. */
+export function pricesFrom(env: Record<string, string | undefined>): { input: number; output: number } | null {
+  const input = Number(env.BENCH_PRICE_INPUT);
+  const output = Number(env.BENCH_PRICE_OUTPUT);
+  if (!env.BENCH_PRICE_INPUT || !env.BENCH_PRICE_OUTPUT || !(input >= 0) || !(output >= 0)) return null;
+  return { input, output };
 }
 
 export const DEFAULT_NOW = "2026-12-05T12:00:00-08:00";
 
 /** Parses the command line, throwing a readable error for anything unknown or malformed. */
 export function parseArgs(argv: string[], ids: string[]): Options {
-  const valued = new Set(["harness", "runs", "concurrency", "only", "now"]);
+  const valued = new Set(["harness", "runs", "concurrency", "only", "now", "max-tokens"]);
   const values: Record<string, string> = {};
   let checkOnly = false;
+  let yes = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--check") {
       checkOnly = true;
+      continue;
+    }
+    if (arg === "--yes") {
+      yes = true;
       continue;
     }
     const name = arg.startsWith("--") ? arg.slice(2) : "";
@@ -125,10 +193,11 @@ export function parseArgs(argv: string[], ids: string[]): Options {
     i++;
   }
 
-  const positive = (name: string, fallback: number) => {
+  const positive = (name: string, fallback: number, max = Number.MAX_SAFE_INTEGER) => {
     const raw = values[name];
     if (raw === undefined) return fallback;
     if (!/^\d+$/.test(raw) || Number(raw) < 1) throw new Error(`--${name} must be a positive whole number, not ${raw}`);
+    if (Number(raw) > max) throw new Error(`--${name} can be at most ${max}, not ${raw}`);
     return Number(raw);
   };
 
@@ -149,11 +218,13 @@ export function parseArgs(argv: string[], ids: string[]): Options {
 
   return {
     harnesses: harness === "both" ? ["v1", "v2"] : [harness as "v1" | "v2"],
-    runs: positive("runs", 1),
-    concurrency: positive("concurrency", 2),
+    runs: positive("runs", 1, MAX_RUNS),
+    concurrency: positive("concurrency", 2, MAX_CONCURRENCY),
     only,
     now,
     checkOnly,
+    maxTokens: values["max-tokens"] === undefined ? null : positive("max-tokens", 0),
+    yes,
   };
 }
 

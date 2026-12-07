@@ -25,11 +25,15 @@ import {
   callMatches,
   compile,
   compileFact,
+  CONFIRM_ABOVE,
+  estimate,
+  gradeCitations,
   hasFact,
   isConnectionError,
   isNoAnswer,
   median,
   parseArgs,
+  pricesFrom,
   takeOldest,
   type CallSpec,
   type CompiledCall,
@@ -116,13 +120,15 @@ try {
   console.error(e instanceof Error ? e.message : String(e));
   process.exit(2);
 }
-const { harnesses, runs, concurrency, only, now, checkOnly } = options;
+const { harnesses, runs, concurrency, only, now, checkOnly, maxTokens, yes } = options;
 const selected = only.length ? all.filter((q) => only.includes(q.id)) : all;
 let questions = selected;
 
 /** Compiles every pattern and checks every student up front, so a typo fails before any model call. */
 function compileQuestion(q: Question): Compiled {
   if (q.student && !students[q.student]) throw new Fatal(`${q.id}: no student "${q.student}" in students.json`);
+  // A refusal phrase can sit next to an invented answer, so each no-answer question names what one would contain.
+  if (q.noAnswer && !q.wrong?.length) throw new Fatal(`${q.id}: a noAnswer question needs \`wrong\` patterns`);
   return {
     facts: (q.facts ?? []).map((f, i) => compileFact(f, `${q.id} facts[${i}]`)),
     wrong: (q.wrong ?? []).map((w, i) => compile(w, `${q.id} wrong[${i}]`)),
@@ -162,7 +168,7 @@ async function stale(q: Question): Promise<string | null> {
     const where = c.ref ?? c.search?.query;
     try {
       const record = c.search
-        ? ((await search(c.search, getSearch())) as { results?: unknown[] }).results?.[0]
+        ? ((await search(c.search, getSearch(), now)) as { results?: unknown[] }).results?.[0]
         : await get(c.ref ?? "", c.part, getSearch());
       const text = JSON.stringify(record ?? null);
       const missing = c.has.filter((_, j) => !patterns[i][j].test(text));
@@ -272,8 +278,8 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
 
   const facts = q.live ? [] : g.facts;
   const factsHit = facts.filter((f) => hasFact(answer, f)).length;
-  const markers = [...answer.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)].flatMap((m) => m[1].split(",").map(Number));
-  const citationsValid = markers.every((n) => n >= 1 && n <= citations);
+  // An answer with facts must cite where they came from; a refusal or a card-only question needn't.
+  const cites = gradeCitations(answer, citations, facts.length > 0 && !q.noAnswer);
   const cardOk = q.card ? cards.some((c) => q.card?.includes(c)) : null;
   const callsOk = g.calls.length ? g.calls.every((want) => made.some((m) => callMatches(m, want))) : null;
   const answered = q.noAnswer ? isNoAnswer(answer, g.wrong) : factsHit === facts.length;
@@ -283,13 +289,13 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
     domain: q.domain,
     run,
     answer,
-    correct: !error && answered && cardOk !== false && callsOk !== false && citationsValid,
+    correct: !error && answered && cardOk !== false && callsOk !== false && cites.ok,
     factsHit,
     factsTotal: facts.length,
     cardOk,
     callsOk,
-    citationsValid,
-    cited: markers.length > 0,
+    citationsValid: cites.valid,
+    cited: cites.cited,
     ...totals,
     firstTextMs,
     totalMs: Date.now() - started,
@@ -297,19 +303,61 @@ async function runQuestion(harness: "v1" | "v2", q: Question, run: number): Prom
   };
 }
 
-async function pool<T extends Result>(jobs: (() => Promise<T>)[], size: number, onResult: (r: T) => void) {
+/** A result for a question whose run threw, so the run goes on and the file names what broke. */
+function crashed(harness: "v1" | "v2", q: Question, run: number, e: unknown): Result {
+  return {
+    harness,
+    id: q.id,
+    domain: q.domain,
+    run,
+    answer: "",
+    correct: false,
+    factsHit: 0,
+    factsTotal: q.live ? 0 : (q.facts ?? []).length,
+    cardOk: null,
+    callsOk: null,
+    citationsValid: false,
+    cited: false,
+    toolCalls: 0,
+    toolTurns: 0,
+    steps: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    firstTextMs: null,
+    totalMs: 0,
+    error: `crashed: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`,
+  };
+}
+
+interface Job {
+  harness: "v1" | "v2";
+  q: Question;
+  run: number;
+}
+
+/** Runs the jobs `size` at a time, until they're done or `stop` says the budget is spent. */
+async function pool(jobs: Job[], size: number, onResult: (r: Result) => void, stop: () => boolean) {
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(size, jobs.length) }, async () => {
-      while (next < jobs.length) {
-        const r = await jobs[next++]();
+      while (next < jobs.length && !stop()) {
+        const { harness, q, run } = jobs[next++];
+        let r: Result;
+        try {
+          r = await runQuestion(harness, q, run);
+        } catch (e) {
+          if (e instanceof Fatal) throw e;
+          r = crashed(harness, q, run, e);
+        }
         onResult(r);
         console.log(
-          `${r.correct ? "PASS" : "FAIL"} ${r.harness} ${r.id}#${r.run} ${r.toolTurns} turns ${r.toolCalls} calls ${r.totalMs}ms`,
+          `${r.correct ? "PASS" : r.error?.startsWith("crashed") ? "CRASH" : "FAIL"} ${r.harness} ${r.id}#${r.run} ${r.toolTurns} turns ${r.toolCalls} calls ${r.totalMs}ms`,
         );
       }
     }),
   );
+  return next;
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -376,20 +424,36 @@ async function main() {
     const why = await stale(q);
     if (why) staleIds[q.id] = why;
   }
+  // Questions with facts but no check: their gold is never compared with the data.
+  const unchecked = selected.filter((q) => !q.check && !q.noAnswer && !q.live && q.facts?.length).map((q) => q.id);
   for (const [id, why] of Object.entries(staleIds)) console.log(`STALE ${id}: ${why}`);
-  console.log(
-    `Gold checks: ${selected.filter((q) => q.check).length - Object.keys(staleIds).length} ok, ${Object.keys(staleIds).length} stale`,
-  );
+  const staleCount = Object.keys(staleIds).length;
+  console.log(`Gold checks: ${selected.filter((q) => q.check).length - staleCount} ok, ${staleCount} stale`);
+  if (unchecked.length) console.log(`No gold check (facts not verified against the data): ${unchecked.join(", ")}`);
   if (checkOnly) {
-    if (Object.keys(staleIds).length) process.exitCode = 1;
+    if (staleCount) process.exitCode = 1;
     return;
   }
   questions = selected.filter((q) => !staleIds[q.id]);
+
+  const prices = pricesFrom(process.env);
+  const est = estimate(harnesses, questions.length, runs, prices);
+  const budget = maxTokens ?? 2 * (est.inputTokens + est.outputTokens);
   console.log(
     `${questions.length} questions x ${runs} runs x ${harnesses.join("+")} on ${process.env.LLM_API_TYPE ?? "openai"} ${process.env.LLM_MODEL ?? "(default model)"}`,
   );
-  const jobs = harnesses.flatMap((h) =>
-    Array.from({ length: runs }, (_, run) => questions.map((q) => () => runQuestion(h, q, run + 1))).flat(),
+  console.log(
+    `Estimate: ${est.conversations} conversations, about ${(est.inputTokens / 1e6).toFixed(1)}M input and ${(est.outputTokens / 1e6).toFixed(1)}M output tokens` +
+      (est.dollars === null
+        ? " (set BENCH_PRICE_INPUT and BENCH_PRICE_OUTPUT, in dollars per million tokens, for a cost)."
+        : `, about $${est.dollars.toFixed(2)}.`) +
+      ` The run stops starting conversations after ${(budget / 1e6).toFixed(1)}M tokens (--max-tokens).`,
+  );
+  if (est.conversations > CONFIRM_ABOVE && !yes)
+    throw new Fatal(`That's ${est.conversations} conversations, more than ${CONFIRM_ABOVE}. Add --yes to run it.`);
+
+  const jobs: Job[] = harnesses.flatMap((harness) =>
+    Array.from({ length: runs }, (_, run) => questions.map((q) => ({ harness, q, run: run + 1 }))).flat(),
   );
   const dir = join(process.cwd(), "bench-results");
   mkdirSync(dir, { recursive: true });
@@ -400,24 +464,45 @@ async function main() {
     now: now.toISOString(),
     data: dataCommit(),
     stale: staleIds,
-    /** False until every job has finished, so an interrupted run's file says it's partial. */
+    unchecked,
+    /** False until every job has finished, so an interrupted or over-budget run's file says it's partial. */
     complete: false,
+    /** Why the run stopped early, if it did. */
+    stopped: null as string | null,
     results: [] as Result[],
   };
   // Saved after every finished question, so a crash or Ctrl-C keeps what ran.
   const save = () => writeFileSync(file, JSON.stringify(saved, null, 2));
   save();
+  let spent = 0;
   try {
-    await pool(jobs, concurrency, (r) => {
-      saved.results.push(r);
-      save();
-    });
-    saved.complete = true;
+    const started = await pool(
+      jobs,
+      concurrency,
+      (r) => {
+        spent += r.inputTokens + r.outputTokens;
+        saved.results.push(r);
+        save();
+      },
+      () => spent >= budget,
+    );
+    if (started < jobs.length) {
+      saved.stopped = `token budget of ${budget} reached after ${started} of ${jobs.length} conversations`;
+      console.log(`\nStopped: ${saved.stopped}.`);
+    } else saved.complete = true;
   } finally {
     save();
   }
   summary(saved.results);
+  const crashes = saved.results.filter((r) => r.error?.startsWith("crashed"));
+  if (crashes.length) console.log(`Crashed: ${crashes.map((r) => `${r.harness} ${r.id}#${r.run}`).join(", ")}`);
+  if (staleCount)
+    console.log(
+      `Left out ${staleCount} stale question${staleCount === 1 ? "" : "s"}: ${Object.keys(staleIds).join(", ")}. Scores don't include them.`,
+    );
   console.log(`\nFull answers: ${file}`);
+  // A score with questions left out, cut short or crashed isn't a full score.
+  if (staleCount || crashes.length || !saved.complete) process.exitCode = 1;
 }
 
 main().catch((error) => {

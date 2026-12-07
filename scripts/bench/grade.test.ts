@@ -4,11 +4,14 @@ import {
   callMatches,
   compile,
   compileFact,
+  estimate,
+  gradeCitations,
   hasFact,
   isConnectionError,
   isNoAnswer,
   median,
   parseArgs,
+  pricesFrom,
   takeOldest,
   type CompiledCall,
   type Fact,
@@ -16,6 +19,7 @@ import {
 
 interface Q {
   id: string;
+  noAnswer?: boolean;
   facts?: Fact[];
   wrong?: string[];
   calls?: { name: string; has: string[]; result?: string[] }[];
@@ -58,6 +62,57 @@ describe("isNoAnswer", () => {
     expect(isNoAnswer("The password isn’t public, so I can’t share it.", wrong("none-wifi"))).toBe(true);
     expect(isNoAnswer("I couldn't confirm it, but he's rated 4.2/5.", wrong("none-prof-rating"))).toBe(false);
     expect(isNoAnswer("I don't have access to RateMyProf scores.", wrong("none-prof-rating"))).toBe(true);
+  });
+
+  it("doesn't count a hedge alone as declining", () => {
+    expect(isNoAnswer("I'm not sure, but CPSC 999 meets in ICCS 236.")).toBe(false);
+  });
+
+  it("gives every no-answer question patterns for a made-up answer", () => {
+    for (const x of questions.filter((x) => x.noAnswer)) expect(x.wrong?.length, x.id).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["none-course", "I couldn't find CPSC 999, but it may meet in ICCS 236.", false],
+    ["none-course", "I couldn't find CPSC 999, but it's in room 110.", false],
+    ["none-course", "There is no CPSC 999 in the UBC calendar.", true],
+    ["none-course", "CPSC 999 doesn't exist; the 999 range isn't used.", true],
+    ["none-program", "There's no Bachelor of Wizardry, though it would cost about $6,000 a year.", false],
+    ["none-program", "UBC doesn't offer a Bachelor of Wizardry.", true],
+    ["none-mars", "UBC doesn't have a Mars campus, but try 604-822-1234.", false],
+    ["none-mars", "UBC doesn't have a Mars campus.", true],
+  ])("grades %s: %j", (id, answer, passes) => {
+    expect(isNoAnswer(answer, wrong(id))).toBe(passes);
+  });
+});
+
+describe("gradeCitations", () => {
+  it("fails an answer with facts and no citation", () => {
+    expect(gradeCitations("CPSC 110 is 4 credits.", 2, true)).toEqual({ valid: true, cited: false, ok: false });
+  });
+  it("passes a cited answer and a refusal without citations", () => {
+    expect(gradeCitations("CPSC 110 is 4 credits [1].", 2, true).ok).toBe(true);
+    expect(gradeCitations("I couldn't find that.", 0, false).ok).toBe(true);
+  });
+  it("fails a marker past the returned citations", () => {
+    expect(gradeCitations("It's 4 credits [1, 3].", 2, true)).toMatchObject({ valid: false, ok: false });
+  });
+});
+
+describe("estimate", () => {
+  it("counts conversations and tokens per harness", () => {
+    expect(estimate(["v1", "v2"], 54, 1)).toEqual({
+      conversations: 108,
+      inputTokens: 54 * 75_000 + 54 * 9_000,
+      outputTokens: 54 * 1_500 + 54 * 1_000,
+      dollars: null,
+    });
+    expect(estimate(["v2"], 10, 2, { input: 3, output: 15 }).dollars).toBeCloseTo((180_000 * 3 + 20_000 * 15) / 1e6);
+  });
+  it("reads prices only when both are set", () => {
+    expect(pricesFrom({ BENCH_PRICE_INPUT: "3", BENCH_PRICE_OUTPUT: "15" })).toEqual({ input: 3, output: 15 });
+    expect(pricesFrom({ BENCH_PRICE_INPUT: "3" })).toBeNull();
+    expect(pricesFrom({ BENCH_PRICE_INPUT: "x", BENCH_PRICE_OUTPUT: "15" })).toBeNull();
   });
 });
 
@@ -194,6 +249,8 @@ describe("parseArgs", () => {
       only: ["a", "b"],
       checkOnly: true,
     });
+    expect(parseArgs(["--max-tokens", "5000000", "--yes"], ids)).toMatchObject({ maxTokens: 5_000_000, yes: true });
+    expect(parseArgs([], ids)).toMatchObject({ maxTokens: null, yes: false });
   });
 
   it.each([
@@ -206,6 +263,9 @@ describe("parseArgs", () => {
     [["--only", "--check"], /--only needs a value/],
     [["--only", "a,c"], /no question c/],
     [["--verbose"], /Unknown option/],
+    [["--runs", "11"], /--runs can be at most 10/],
+    [["--concurrency", "54"], /--concurrency can be at most 8/],
+    [["--max-tokens", "0"], /--max-tokens/],
   ])("rejects %j", (argv, message) => {
     expect(() => parseArgs(argv, ids)).toThrow(message);
   });
