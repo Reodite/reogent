@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { CitationMap, CitationStream, looksLikeId, parseRef } from "./refs";
+import { CitationMap, CitationStream, looksLikeId, parseRef, work } from "./refs";
 
 const map = () => {
   const m = new CitationMap();
@@ -98,11 +98,11 @@ const streamed = (m: CitationMap, text: string, size: number) => {
   return out + s.flush();
 };
 
-it("keeps the words in a bracket and drops only invented refs", () => {
+it("keeps the words of a bracket that cites something and drops only invented refs", () => {
   const cases: [string, string][] = [
     ["See [c:CPSC 110, x:see the note].", "See [1] (x:see the note)."],
     ["See [c:CPSC 110, see the note; and page 3].", "See [1] (see the note, and page 3)."],
-    ["See [c:CPSC 999, see the note].", "See [see the note]."],
+    ["See [c:CPSC 999, see the note].", "See ."],
     ["See [c:CPSC 999, d:doc/404].", "See ."],
     ["See [d:doc/7, c:CPSC 999, c:CPSC 110#grades].", "See [1, 2]."],
   ];
@@ -244,8 +244,8 @@ it("rewrites refs that follow prose inside a bracket", () => {
     ["Take [see c:CPSC 110] first.", "Take [1] (see) first."],
     ["Take [e.g. d:doc/abc; c:CPSC 110] first.", "Take [1] (e.g.) first."],
     ["Take [see c:CPSC 110 and d:doc/7 for both] first.", "Take [1, 2] (see and for both) first."],
-    ["Take [see c:CPSC 999 here] first.", "Take [see here] first."],
-    ["Take [c:CPSC 999 first].", "Take [first]."],
+    ["Take [see c:CPSC 999 here] first.", "Take  first."],
+    ["Take [c:CPSC 999 first].", "Take ."],
   ];
   for (const [text, want] of cases) expectRawFree(text, want);
   // Brackets with no ref in them stay as written, whole and streamed.
@@ -258,9 +258,9 @@ it("rewrites refs that follow prose in a bracket cut short", () => {
     [`${PROSE} Take [see c:CPSC 110 first`, `${PROSE} Take [1] (see) first`],
     [`${PROSE} Take [e.g. d:doc/abc; c:CPSC 110\nNext`, `${PROSE} Take [1] (e.g.)\nNext`],
     [`${PROSE} Take [see c:CPSC 110 [d:doc/7] then`, `${PROSE} Take [1] (see) [2] then`],
-    // A ref the model stopped writing after prose is dropped too.
-    [`${PROSE} Take [see c:CPSC 1`, `${PROSE} Take [see]`],
-    [`${PROSE} Take [see d:doc/`, `${PROSE} Take [see]`],
+    // A ref the model stopped writing after prose goes too, and with it the words that pointed at it.
+    [`${PROSE} Take [see c:CPSC 1`, `${PROSE} Take `],
+    [`${PROSE} Take [see d:doc/`, `${PROSE} Take `],
   ];
   for (const [text, want] of cases) expectRawFree(text, want);
   expect(map().rewrite("Note [see later")).toBe("Note [see later");
@@ -283,9 +283,9 @@ it("drops refs the model stopped writing in closed brackets too", () => {
   const cases: [string, string][] = [
     ["Take [c:CPSC 1].", "Take ."],
     ["Take [c:CPSC 110, c:CPSC 1].", "Take [1]."],
-    ["Take [see c:CPSC 1].", "Take [see]."],
+    ["Take [see c:CPSC 1].", "Take ."],
     ["Take [d:doc/].", "Take ."],
-    ["Take [c:CPSC 1, see the note].", "Take [see the note]."],
+    ["Take [c:CPSC 1, see the note].", "Take ."],
   ];
   for (const [text, want] of cases) expectRawFree(text, want);
   // Past the stream hold, whole and streamed. (Unclosed, "c:CPSC 1 done." would read as prose, like "c:CPSC 1 echo".)
@@ -296,6 +296,106 @@ it("drops refs the model stopped writing in closed brackets too", () => {
   for (const prose of ["Take [c:CPSC 1 echo].", "It's [c: 3 credits].", "Open [h:mm] or [e:g] or [b:note]."]) {
     expect(map().rewrite(prose)).toBe(prose);
     for (const size of [1, 3, prose.length]) expect(streamed(map(), prose, size)).toBe(prose);
+  }
+});
+
+it("reads a bracket of words and refs by one rule, whatever their order", () => {
+  // The rule (CitationMap.rewriteParts): known refs become numbers, other refs go, and the words are notes that
+  // follow the numbers in parentheses; with no number left the whole bracket goes. A bracket cut short ends at
+  // its last ref, and the words after that ref follow as plain text.
+  const cases: [string, string][] = [
+    // Words before, after and on both sides of a ref that goes, closed and cut short.
+    ["Take [see c:CPSC 1] next.", "Take  next."],
+    ["Take [c:CPSC 1, see] next.", "Take  next."],
+    ["Take [see c:CPSC 999, also] next.", "Take  next."],
+    ["Take [e.g. d:doc/; see p. 3] next.", "Take  next."],
+    ["Take [see c:CPSC 1\nnext.", "Take \nnext."],
+    ["Take [see c:CPSC 999 first\nnext.", "Take  first\nnext."],
+    // The same words beside a ref that is cited.
+    ["Take [see c:CPSC 110] next.", "Take [1] (see) next."],
+    ["Take [c:CPSC 110, see] next.", "Take [1] (see) next."],
+    ["Take [see c:CPSC 110, also] next.", "Take [1] (see, also) next."],
+    ["Take [e.g. d:doc/7; see p. 3] next.", "Take [1] (e.g., see p. 3) next."],
+    ["Take [see c:CPSC 110\nnext.", "Take [1] (see)\nnext."],
+    ["Take [see c:CPSC 110 first\nnext.", "Take [1] (see) first\nnext."],
+    // Several refs, some cited and some not, with words between them.
+    ["Take [see c:CPSC 999 and d:doc/7, or c:CPSC 1] next.", "Take [1] (see and, or) next."],
+    ["Take [c:CPSC 1, d:doc/7 (p. 3); c:CPSC 110 too!] next.", "Take [1, 2] ((p. 3), too!) next."],
+  ];
+  for (const [text, want] of cases) expectRawFree(text, want);
+  // An id the model stopped writing counts as one only at the end of a part or before another ref: followed by a
+  // word, it reads as prose ("c:CPSC 1 echo"), so the bracket holds no ref and stays as written.
+  const prose = "Take [c:CPSC 1 see] next.";
+  expect(map().rewrite(prose)).toBe(prose);
+  for (const size of [1, 3, prose.length]) expect(streamed(map(), prose, size)).toBe(prose);
+});
+
+it("reads generated brackets of words and refs by that rule, whole and streamed", () => {
+  // A small seeded generator, so a failure names a case that can be run again.
+  let seed = 7;
+  /** mulberry32: a whole number below n. */
+  const rand = (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 2 ** 32) * n);
+  };
+  const pick = <T>(xs: T[]) => xs[rand(xs.length)];
+  const WORDS = ["see", "e.g.", "the note", "and", "for both", "(p. 3)", "also:", "pages 3-4", "too!", "i.e."];
+  const CITED = ["c:CPSC 110", "d:doc/7"];
+  const UNREAD = ["c:MATH 999", "d:doc/404", "g:123"];
+  const UNFINISHED = ["c:CPSC 1", "d:doc/"];
+  type Token = { text: string; cited?: string; ref?: boolean };
+  for (let n = 0; n < 400; n++) {
+    const parts: Token[][] = Array.from({ length: 1 + rand(3) }, () => {
+      const tokens: Token[] = [];
+      for (let k = 1 + rand(4); k > 0; k--) {
+        const kind = rand(4);
+        if (kind === 0) tokens.push({ text: pick(WORDS) });
+        else if (kind === 1) {
+          const r = pick(CITED);
+          tokens.push({ text: r, cited: r, ref: true });
+        } else if (kind === 2) tokens.push({ text: pick(UNREAD), ref: true });
+        // A stopped ref only at a part's end or before another ref, where it can be told from prose.
+        else if (k === 1 || rand(2)) tokens.push({ text: pick(UNFINISHED), ref: true });
+        else tokens.push({ text: pick(WORDS) });
+      }
+      // A stopped ref followed by a word reads as prose, so keep that pair out of the generated cases.
+      for (let i = 0; i + 1 < tokens.length; i++)
+        if (UNFINISHED.includes(tokens[i].text) && !tokens[i + 1].ref) tokens[i] = { text: pick(UNREAD), ref: true };
+      return tokens;
+    });
+    const inner = parts.map((p) => p.map((t) => t.text).join(" ")).reduce((a, p) => a + pick([", ", "; ", ","]) + p);
+    const anyRef = parts.some((p) => p.some((t) => t.ref));
+    for (const closed of [true, false]) {
+      const text = closed ? `Take [${inner}] next.` : `Take [${inner}\nnext.`;
+      let want: string;
+      if (!anyRef) want = text;
+      else {
+        const last = parts.length - 1;
+        const lastRef = parts[last].findLastIndex((t) => t.ref);
+        // Cut short, the words after the last ref of the last part follow the bracket.
+        const after = !closed && lastRef !== -1 ? parts[last].slice(lastRef + 1) : [];
+        const noteParts = parts.map((p, i) => (!closed && i === last && lastRef !== -1 ? p.slice(0, lastRef) : p));
+        const cited = [...new Set(parts.flat().flatMap((t) => (t.cited ? [t.cited] : [])))];
+        const nums = cited.map((r) => (r === parts.flat().find((t) => t.cited)?.cited ? 1 : 2));
+        const notes = noteParts
+          .map((p) =>
+            p
+              .filter((t) => !t.ref)
+              .map((t) => t.text)
+              .join(" "),
+          )
+          .filter(Boolean)
+          .join(", ");
+        const group = nums.length ? `[${nums.join(", ")}]${notes ? ` (${notes})` : ""}` : "";
+        const tail = after.length ? ` ${after.map((t) => t.text).join(" ")}` : "";
+        want = `Take ${group}${tail}${closed ? " next." : "\nnext."}`;
+      }
+      const outs = [map().rewrite(text), ...[1, 3, 7].map((size) => streamed(map(), text, size))];
+      for (const out of outs) expect(out, text).toBe(want);
+      if (anyRef) for (const out of outs) expect(out, text).not.toMatch(/\b[cdg]:/);
+    }
   }
 });
 
@@ -316,36 +416,51 @@ it("keeps prose that opens like a ref in a bracket cut short", () => {
   }
 });
 
-it("rewrites long brackets of short refs in time that grows with their length", () => {
+it("reads each character of long brackets a bounded number of times, whole and streamed", () => {
+  // Counted, not timed: `work` sums the characters the rewriter reads, so the bound holds on a busy machine and
+  // fails only when the algorithm reads more. A ref is looked for at most once per character, over a window of
+  // at most LEAD_MAX (512) characters, so a pass reads under 3 × 512 characters per character of input.
   const known = Array.from({ length: 300 }, (_, i) => `t:tuition|Program ${i}|international|2026`);
   const m = () => {
     const out = map();
     out.learn({ results: known.map((ref, i) => ({ ref, title: `Tuition ${i}` })) }, "search");
     return out;
   };
-  const inputs: ((n: number) => string)[] = [
-    ...["t:a ", "p:x ", "r:a ", "r:A>B "].map((word) => (n: number) => `[${word.repeat(n)}`),
-    (n) => Array.from({ length: n / 12 }, (_, i) => `Fees [${known[i % 300]}, c:CPSC 110] and [see note] `).join(""),
+  const repeated = (word: string) => (n: number) => `[${word.repeat(Math.ceil(n / word.length))}`;
+  const inputs: [string, (n: number) => string][] = [
+    // Prefixes that start no id, ids that never finish, refs that run into each other, and plain words.
+    ...["t:a ", "p:x ", "r:a ", "r:A>B ", "c:", "c:CPSC 1 ", "d:doc/ ", "c:CPSC 110 ", "word ", ", ", "["].map(
+      (word): [string, (n: number) => string] => [word, repeated(word)],
+    ),
+    ["closed brackets", (n) => "[see c:CPSC 999, x] [c:CPSC 110] ".repeat(Math.ceil(n / 32))],
+    ["a space run", (n) => `[c:CPSC 110${" ".repeat(n)}x`],
+    [
+      "cited text",
+      (n) => Array.from({ length: n / 60 }, (_, i) => `Fees [${known[i % 300]}, c:CPSC 110] and [see note] `).join(""),
+    ],
   ];
-  /** The fastest of three runs, so a busy machine slows one run rather than the measure. */
-  const fastest = (run: () => string) =>
-    Math.min(
-      ...[0, 1, 2].map(() => {
-        const start = performance.now();
-        run();
-        return performance.now() - start;
-      }),
-    );
-  for (const input of inputs) {
-    const small = input(12_000);
-    const large = input(48_000);
-    expect(large.length).toBeGreaterThan(150_000);
-    for (const run of [(text: string) => m().rewrite(text), (text: string) => streamed(m(), text, 20)]) {
-      // Four times the text takes about four times as long; work that grew with the square would take sixteen.
-      // The added margin keeps timer noise on a short run from failing the check.
-      expect(fastest(() => run(large))).toBeLessThan(8 * fastest(() => run(small)) + 50);
-      // "t:a", "p:x" and "r:a" are no ids, so they stay; "r:A>B" and the cited refs are rewritten.
-      expect(run(large)).not.toMatch(/c:CPSC|t:tuition|r:A>B/);
+  const runs: [string, (text: string) => string][] = [
+    ["whole", (text) => m().rewrite(text)],
+    ...[1, 20, 4096].map((size): [string, (text: string) => string] => [
+      `in ${size}s`,
+      (text) => streamed(m(), text, size),
+    ]),
+  ];
+  const read = (run: (text: string) => string, text: string) => {
+    work.chars = 0;
+    const out = run(text);
+    return { perChar: work.chars / text.length, out };
+  };
+  for (const [name, input] of inputs) {
+    for (const [how, run] of runs) {
+      const small = read(run, input(12_000));
+      const large = read(run, input(48_000));
+      const where = `${JSON.stringify(name)} ${how}`;
+      expect(large.perChar, where).toBeLessThan(3 * 512);
+      // Four times the text reads about four times as much; reading that grew with the square would read sixteen.
+      expect(large.perChar, where).toBeLessThan(1.3 * small.perChar);
+      expect(large.out, where).not.toMatch(/c:CPSC|t:tuition|r:A>B|d:doc/);
     }
   }
-});
+  // A generous timeout: the check above counts work, so a slow machine can only make it slower, never fail it.
+}, 60_000);

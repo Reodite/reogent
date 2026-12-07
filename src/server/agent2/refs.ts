@@ -64,6 +64,12 @@ export function recordsIn(value: unknown, out: Record<string, unknown>[] = []): 
   return out;
 }
 
+/**
+ * Characters the rewriter has read, summed over every scan, slice and copy it makes, so a test can bound its
+ * work by the input's length without timing it. Only counted; nothing reads it to decide anything.
+ */
+export const work = { chars: 0 };
+
 /** The longest unclosed citation bracket a stream holds back before it rewrites what it has. Several cost or
  * hours refs together run to a few hundred characters; a closed bracket is rewritten at any length. */
 const HOLD_MAX = 4000;
@@ -81,7 +87,13 @@ const LEAD_MAX = 512;
 function refStart(text: string, from: number): number {
   const re = /(?<![A-Za-z0-9_])([a-z]):/g;
   re.lastIndex = from;
-  for (let m = re.exec(text); m; m = re.exec(text)) if (m[1] in KINDS) return m.index;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[1] in KINDS) {
+      work.chars += m.index + 2 - from;
+      return m.index;
+    }
+  }
+  work.chars += text.length - from;
   return -1;
 }
 
@@ -105,7 +117,13 @@ interface Scan {
 
 /** Where the next "[", "]" or newline is at or after `from`, or -1. */
 function nextBracketChar(text: string, from: number): number {
-  for (let i = from; i < text.length; i++) if (text[i] === "[" || text[i] === "]" || text[i] === "\n") return i;
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === "[" || text[i] === "]" || text[i] === "\n") {
+      work.chars += i + 1 - from;
+      return i;
+    }
+  }
+  work.chars += text.length - from;
   return -1;
 }
 
@@ -258,6 +276,7 @@ export class CitationMap {
     if (known) return { ...known, known: true };
     const tight = part[0] === "c" || !/\s/.test(part[2] ?? "");
     if (!ids || !tight) return null;
+    work.chars += part.length;
     const starts = ID_STARTS[part[0] as Prefix];
     // An id never runs into the next ref: "r:a r:b" holds two, so the first ends before " r:".
     const next = refStart(part, 1);
@@ -267,6 +286,7 @@ export class CitationMap {
       // A ref ends where its id characters do: "c:CPSC 110." ends before the ".".
       if (end < part.length && /[A-Za-z0-9]/.test(part[end])) continue;
       const raw = part.slice(0, end).replace(/#[a-z]+$/, "");
+      work.chars += end;
       // Past the point where no id of this prefix could start this way, no longer end is one either.
       if (!starts(raw.slice(2))) break;
       const key = canonicalRef(raw);
@@ -278,6 +298,7 @@ export class CitationMap {
   /** The longest known ref a part starts with, however it is spelled ("c: cpsc_v 110#grades"), and where it ends. */
   private knownAt(part: string): { key: string; end: number } | null {
     let found: { key: string; end: number } | null = null;
+    work.chars += Math.min(part.length, 32);
     const take = (key: string, end: number) => {
       // A ref ends where its id characters do, past an anchor such as "#grades".
       if (end < part.length && /[A-Za-z0-9]/.test(part[end])) return;
@@ -294,6 +315,7 @@ export class CitationMap {
     const at = 2 + (/^\s*/.exec(part.slice(2))?.[0].length ?? 0);
     for (let n = 1; n <= 3; n++) {
       for (const id of this.byStart.get(part[0] + part.slice(at, at + n)) ?? []) {
+        work.chars += id.length;
         if ((n < 3 ? id.length === n : id.length >= 3) && part.startsWith(id, at))
           take(ref(part[0] as Prefix, id), at + id.length);
       }
@@ -308,6 +330,7 @@ export class CitationMap {
    */
   private refAt(part: string, at: number): { key: string | null; end: number } | null {
     const seg = part.slice(at, at + LEAD_MAX + 1);
+    work.chars += seg.length;
     // The rest of the part read as one ref, when it is short enough to be one.
     const rest = part.length - at <= LEAD_MAX ? canonicalRef(seg.replace(/#[a-z]+$/, "")) : null;
     if (rest !== null && this.seeds.has(rest)) return { key: rest, end: part.length };
@@ -335,6 +358,7 @@ export class CitationMap {
    */
   private scan(inner: string, cutOff: boolean): Scan {
     const out: Scan = { keys: [], text: [], after: "", refs: false };
+    work.chars += inner.length;
     const parts = inner.split(/[,;]/);
     for (const [i, part] of parts.entries()) {
       const raw = part.trim();
@@ -372,10 +396,17 @@ export class CitationMap {
   }
 
   /**
-   * Rewrites a bracket's inside, or returns null to leave it as written. Known refs become numbers, well-formed
-   * refs to sources never read are dropped, and any other text stays: "see c:CPSC 110, the note" becomes
-   * "[1] (see, the note)". When the bracket never closed (`cutOff`), its last part may end in a ref the model
-   * stopped writing, which is dropped, and the words after its last ref follow the numbers as plain text.
+   * Rewrites a bracket's inside, or returns null to leave it as written. The rule for a bracket that holds a ref,
+   * whatever order its words and refs come in:
+   * - known refs become numbers, in order of first use;
+   * - well-formed refs to sources never read, and refs the model stopped writing ("c:CPSC 1", "d:doc/"), go;
+   * - the other words are notes on the refs: they follow the numbers in parentheses, each part's words joined
+   *   by a space and the parts by ", ": "see c:CPSC 110, the note" becomes "[1] (see, the note)";
+   * - with no number left the notes point at nothing, so the whole bracket goes: "[see c:CPSC 999]",
+   *   "[c:CPSC 1, see the note]" and "[see c:CPSC 1]" all become "".
+   * When the bracket never closed (`cutOff`), the words after the last ref of its last part come after the cut
+   * rather than inside the bracket, so they follow as plain text: "[see c:CPSC 110 first" becomes "[1] (see)
+   * first", and "[see c:CPSC 1" becomes "". A bracket with no ref in it stays as written.
    */
   private rewriteParts(inner: string, cutOff: boolean): string | null {
     const { keys, text, after, refs } = this.scan(inner, cutOff);
@@ -386,7 +417,7 @@ export class CitationMap {
       if (n !== null && !nums.includes(n)) nums.push(n);
     }
     const note = text.join(", ");
-    const group = nums.length ? `[${nums.join(", ")}]${note ? ` (${note})` : ""}` : note ? `[${note}]` : "";
+    const group = nums.length ? `[${nums.join(", ")}]${note ? ` (${note})` : ""}` : "";
     return group + after;
   }
 
@@ -404,7 +435,8 @@ export class CitationMap {
    */
   rewriteUnclosed(inner: string): string | null {
     const replaced = this.rewriteParts(inner, true);
-    return replaced === null ? null : replaced + (/\s*$/.exec(inner)?.[0] ?? "");
+    // The whitespace before the cut, found from the end: /\s*$/ would retry at every space of a long run.
+    return replaced === null ? null : replaced + inner.slice(inner.trimEnd().length);
   }
 
   /**
@@ -417,6 +449,7 @@ export class CitationMap {
     let out = "";
     let i = 0;
     for (let open = text.indexOf("[", i); open !== -1; open = text.indexOf("[", i)) {
+      work.chars += open + 1 - i;
       const found = nextBracketChar(text, open + 1);
       const closed = found !== -1 && text[found] === "]";
       const end = found === -1 ? text.length : found;
@@ -432,6 +465,7 @@ export class CitationMap {
       out += text.slice(i, open) + replaced;
       i = closed ? end + 1 : end;
     }
+    work.chars += text.length - i;
     return out + text.slice(i);
   }
 }
@@ -448,11 +482,13 @@ export class CitationStream {
   push(delta: string): string {
     if (this.carry) return this.continueCarry(delta);
     // More of a held bracket, still open: only the new text needs looking at.
+    work.chars += delta.length;
     if (this.pending && this.pending.length + delta.length <= HOLD_MAX && !/[[\]\n]/.test(delta)) {
       this.pending += delta;
       return "";
     }
     const text = this.pending + delta;
+    work.chars += text.length;
     const open = text.lastIndexOf("[");
     // Hold any bracket with no "]" or newline yet: a ref may still come anywhere in it, as in "[see c:CPSC 110]".
     const tail = open === -1 ? "" : text.slice(open);
@@ -470,16 +506,15 @@ export class CitationStream {
   /** More of a bracket that outgrew the hold: held until it ends or outgrows the hold again. */
   private continueCarry(delta: string): string {
     // The carried text holds no "[", "]" or newline, so only the new text can end the bracket.
-    const text = this.pending + delta;
     const found = nextBracketChar(delta, 0);
-    const end = found === -1 ? -1 : this.pending.length + found;
-    if (end === -1) {
-      if (text.length <= HOLD_MAX) {
-        this.pending = text;
-        return "";
-      }
-      return this.overflow(text, !!this.carry?.opened);
+    if (found === -1) {
+      this.pending += delta;
+      work.chars += delta.length;
+      return this.pending.length <= HOLD_MAX ? "" : this.overflow(this.pending, !!this.carry?.opened);
     }
+    const text = this.pending + delta;
+    work.chars += text.length;
+    const end = this.pending.length + found;
     const closed = text[end] === "]";
     return this.endCarry(text.slice(0, end), closed) + this.push(text.slice(closed ? end + 1 : end));
   }
@@ -504,6 +539,7 @@ export class CitationStream {
   private sendParts(inner: string, opened: boolean, rewrite: (inner: string) => string | null): string | null {
     if (!opened) return rewrite(inner);
     let start = 0;
+    work.chars += inner.length;
     for (const sep of inner.matchAll(/[,;]/g)) {
       if (this.map.hasRef(inner.slice(start, sep.index))) break;
       start = sep.index + 1;
@@ -527,6 +563,7 @@ export class CitationStream {
 
   private overflowOnce(content: string, opened: boolean): string {
     const open = opened ? "" : "[";
+    work.chars += content.length;
     const cut = Math.max(content.lastIndexOf(","), content.lastIndexOf(";"));
     if (cut > 0) {
       const replaced = this.sendParts(content.slice(0, cut), opened, (s) => this.map.rewriteBracket(s));
