@@ -646,6 +646,14 @@ describe("documentDigest", () => {
   it("changes when a compared field changes", () => {
     expect(documentDigest({ id: "one", title: "A" })).not.toBe(documentDigest({ id: "one", title: "B" }));
   });
+
+  it("ignores the float round-trip noise Meilisearch adds", () => {
+    expect(documentDigest({ lon: -123.25029136823763 })).toBe(documentDigest({ lon: -123.25029136823764 }));
+  });
+
+  it("still sees a real change to a float field", () => {
+    expect(documentDigest({ lon: -123.2502913 })).not.toBe(documentDigest({ lon: -123.2502914 }));
+  });
 });
 
 describe("incremental ingest", () => {

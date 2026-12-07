@@ -72,6 +72,16 @@ export function sanitizeMeiliId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
+/**
+ * Renders a number at a precision Meilisearch preserves. It stores and returns floats with a
+ * last-digit wobble (e.g. a coordinate comes back as `-123.25029136823764` instead of
+ * `-123.25029136823763`), which would otherwise mark every float-bearing document as changed.
+ */
+function canonicalNumber(value: number): string {
+  if (!Number.isFinite(value)) return "null";
+  return String(Number(value.toPrecision(12)));
+}
+
 /** Serializes a value with sorted keys, so equal documents hash equally regardless of field order. */
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -81,6 +91,7 @@ function canonicalJson(value: unknown): string {
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
     return `{${entries.map(([key, field]) => `${JSON.stringify(key)}:${canonicalJson(field)}`).join(",")}}`;
   }
+  if (typeof value === "number") return canonicalNumber(value);
   return JSON.stringify(value) ?? "null";
 }
 
