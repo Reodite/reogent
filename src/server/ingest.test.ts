@@ -340,7 +340,9 @@ describe("runIngest", () => {
     await expect(runIngest(f.modules, f.search, f.store, { onLog, onError })).rejects.toThrow("Ingest failed");
 
     expect(onLog).toHaveBeenCalledWith("first: created index");
-    expect(onLog).toHaveBeenCalledWith("second: indexed 1 docs");
+    expect(onLog).toHaveBeenCalledWith(
+      expect.stringMatching(/^second: indexed 1 docs in \d+\.\ds \(reading \d+\.\ds, diff \d+\.\ds, waiting \d+\.\ds\)$/),
+    );
     expect(onError).toHaveBeenCalledWith("first: failed: derive failed");
     expect(console.log).not.toHaveBeenCalled();
     expect(console.error).not.toHaveBeenCalled();

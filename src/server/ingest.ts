@@ -17,6 +17,20 @@ export interface IngestOptions {
   onProgress?: (progress: IngestProgress) => void;
   onLog?: (message: string) => void;
   onError?: (message: string) => void;
+  /** Compares the source with the live indexes and reports the work a run would do, without writing. */
+  diffOnly?: boolean;
+}
+
+/** Wall-clock milliseconds spent in each named phase of one index. */
+interface IndexTiming {
+  reading: number;
+  diff: number;
+  waiting: number;
+}
+
+/** Seconds at one decimal place for the per-index timing line. */
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1)}s`;
 }
 
 /** Meilisearch IDs must be alphanumeric, hyphens, or underscores only. */
@@ -44,6 +58,7 @@ export async function runIngest(
   const failures: Error[] = [];
   const indices = modules.flatMap((module) => module.indices);
   let position = 0;
+  let timing: IndexTiming | undefined;
   const log = (message: string) => {
     try {
       if (options.onLog) options.onLog(message);
@@ -68,11 +83,16 @@ export async function runIngest(
     }
   };
   const waitForTask = async (task: EnqueuedTask | Promise<EnqueuedTask>) => {
-    const result = await search.tasks.waitForTask((await task).taskUid, { timeout: 300_000, interval: 100 });
-    if (result.status !== "succeeded") {
-      throw new Error(`Task ${result.uid} ${result.status}: ${result.error?.message ?? "No error details"}`, {
-        cause: result.error,
-      });
+    const started = performance.now();
+    try {
+      const result = await search.tasks.waitForTask((await task).taskUid, { timeout: 300_000, interval: 100 });
+      if (result.status !== "succeeded") {
+        throw new Error(`Task ${result.uid} ${result.status}: ${result.error?.message ?? "No error details"}`, {
+          cause: result.error,
+        });
+      }
+    } finally {
+      if (timing) timing.waiting += performance.now() - started;
     }
   };
 
@@ -108,6 +128,8 @@ export async function runIngest(
     for (const idx of module.indices) {
       position++;
       reportProgress({ type: "index-start", index: idx.index, position, total: indices.length });
+      timing = { reading: 0, diff: 0, waiting: 0 };
+      const indexStarted = performance.now();
       const target = idx.replace ? `${idx.index}__${randomUUID()}` : idx.index;
       let temporaryCreated = false;
       try {
@@ -159,8 +181,16 @@ export async function runIngest(
           if (inFlightBytes >= inFlightLimitBytes) await settleOldest();
         };
 
-        for await (const raw of idx.read(store)) {
-          const t = idx.transform(raw);
+        const source = idx.read(store);
+        for (;;) {
+          const readStarted = performance.now();
+          const next = await source.next();
+          if (next.done) {
+            timing.reading += performance.now() - readStarted;
+            break;
+          }
+          const t = idx.transform(next.value);
+          timing.reading += performance.now() - readStarted;
           if (!t) continue;
           // The sanitized id must win the spread: several docs carry their own
           // `id` field (events use "events.ubc.ca?id=N") which would otherwise
@@ -194,7 +224,9 @@ export async function runIngest(
         // Freshness describes the completed snapshot; cleanup errors do not roll it back.
         await recordIndexFreshness(idx.index);
         reportProgress({ type: "index-complete", index: idx.index, count });
-        log(`${idx.index}: indexed ${count} docs`);
+        log(
+          `${idx.index}: indexed ${count} docs in ${seconds(performance.now() - indexStarted)} (reading ${seconds(timing.reading)}, diff ${seconds(timing.diff)}, waiting ${seconds(timing.waiting)})`,
+        );
       } catch (e) {
         reportProgress({ type: "index-failed", index: idx.index });
         const error = new Error(`${idx.index}: failed: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
