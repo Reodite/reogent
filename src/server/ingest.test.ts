@@ -63,8 +63,9 @@ function replacementFixture(rowCount = 1) {
   }));
   const swapIndexes = vi.fn().mockResolvedValue({ taskUid: 6 });
   const deleteIndex = vi.fn().mockResolvedValue({ taskUid: 7 });
-  Object.assign(f.search, { swapIndexes, deleteIndex });
-  return { ...f, swapIndexes, deleteIndex };
+  const getRawIndexes = vi.fn(async () => ({ results: [] as { uid: string }[], offset: 0, limit: 1000, total: 0 }));
+  Object.assign(f.search, { swapIndexes, deleteIndex, getRawIndexes });
+  return { ...f, swapIndexes, deleteIndex, getRawIndexes };
 }
 
 beforeEach(() => {
@@ -461,6 +462,24 @@ describe("runIngest", () => {
       vi.mocked(recordIndexFreshness).mock.invocationCallOrder[0],
     );
     expect(vi.mocked(recordIndexFreshness).mock.calls).toEqual([["first"], ["second"]]);
+  });
+
+  it("removes stale staging indexes of a replacement index before staging its own", async () => {
+    const f = replacementFixture();
+    f.getRawIndexes
+      .mockResolvedValueOnce({
+        results: [{ uid: "first__stale-a" }, { uid: "first" }, { uid: "second__stale" }],
+        offset: 0,
+        limit: 3,
+        total: 4,
+      })
+      .mockResolvedValueOnce({ results: [{ uid: "first__stale-b" }], offset: 3, limit: 3, total: 4 });
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    const staging = f.createIndex.mock.calls[0][0];
+    expect(f.deleteIndex.mock.calls.map(([uid]) => uid)).toEqual(["first__stale-a", "first__stale-b", staging]);
+    expect(f.deleteIndex.mock.invocationCallOrder[0]).toBeLessThan(f.createIndex.mock.invocationCallOrder[0]);
   });
 
   it.each(["read", "transform", "documents", "derive", "swap"])(

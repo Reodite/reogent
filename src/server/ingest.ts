@@ -4,10 +4,7 @@ import type { DatasetModule, DataWriter } from "./core/types";
 import { recordIndexFreshness } from "./freshness";
 import { positiveIntegerEnv } from "./resource-limits";
 
-const TASK_TIMEOUT_MS = 300_000;
-const TASK_POLL_MS = 100;
-
-/** Result of enqueueing one batch, kept as a value so a later failure cannot surface as an unhandled rejection. */
+/** A batch result held as a value, so a failure surfaces when its turn comes and is not an unhandled rejection. */
 type EnqueueResult = { ok: true; task: EnqueuedTask } | { ok: false; error: unknown };
 
 export type IngestProgress =
@@ -30,8 +27,7 @@ export function sanitizeMeiliId(id: string): string {
 /**
  * Indexes datasets sequentially and atomically swaps complete replacement snapshots.
  * Checks Meilisearch tasks, removes temporary indexes, and aggregates failures after attempting other indexes.
- * Keeps several document batches in flight per index so Meilisearch batches consecutive additions
- * instead of committing once per batch.
+ * Keeps several document batches queued per index so Meilisearch indexes them in fewer operations.
  */
 export async function runIngest(
   modules: DatasetModule[],
@@ -72,14 +68,27 @@ export async function runIngest(
     }
   };
   const waitForTask = async (task: EnqueuedTask | Promise<EnqueuedTask>) => {
-    const result = await search.tasks.waitForTask((await task).taskUid, {
-      timeout: TASK_TIMEOUT_MS,
-      interval: TASK_POLL_MS,
-    });
+    const result = await search.tasks.waitForTask((await task).taskUid, { timeout: 300_000, interval: 100 });
     if (result.status !== "succeeded") {
       throw new Error(`Task ${result.uid} ${result.status}: ${result.error?.message ?? "No error details"}`, {
         cause: result.error,
       });
+    }
+  };
+
+  /** Deletes staging indexes that an interrupted run left behind for a replacement index. */
+  const removeStaleStaging = async (name: string) => {
+    const prefix = `${name}__`;
+    const stale: string[] = [];
+    for (let offset = 0; ;) {
+      const page = await search.getRawIndexes({ limit: 1000, offset });
+      for (const { uid } of page.results) if (uid.startsWith(prefix)) stale.push(uid);
+      offset += page.results.length;
+      if (page.results.length === 0 || offset >= page.total) break;
+    }
+    for (const uid of stale) {
+      await waitForTask(search.deleteIndex(uid));
+      log(`${name}: removed stale staging index ${uid}`);
     }
   };
 
@@ -103,6 +112,7 @@ export async function runIngest(
       let temporaryCreated = false;
       try {
         if (idx.replace) {
+          await removeStaleStaging(idx.index);
           await waitForTask(search.createIndex(target, { primaryKey: "id" }));
           temporaryCreated = true;
         } else {
@@ -133,10 +143,6 @@ export async function runIngest(
           if (!result.ok) throw result.error;
           await waitForTask(result.task);
           reportProgress({ type: "documents", index: idx.index, count: oldest.count });
-        };
-
-        const drain = async () => {
-          while (inFlight.length > 0) await settleOldest();
         };
 
         const flush = async () => {
@@ -174,7 +180,7 @@ export async function runIngest(
           count++;
         }
         await flush();
-        await drain();
+        while (inFlight.length > 0) await settleOldest();
 
         if (idx.derive) {
           await idx.derive(store);
