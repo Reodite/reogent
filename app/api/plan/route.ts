@@ -22,7 +22,8 @@ export async function GET(request: Request): Promise<Response> {
 
 /** PUT /api/plan — replaces the caller's saved degree plan. The major and minor must be
  * programs in the planner's registry (or null). Ticked requirements that aren't checklist items of
- * the major or minor are dropped, since progress reads every saved tick as the student's word. */
+ * the major or minor are dropped, since progress reads every saved tick as the student's word; when
+ * a program's checklist can't be parsed, no tick can be checked, so all are kept as sent. */
 export async function PUT(request: Request): Promise<Response> {
   try {
     const user = await requireUser(request);

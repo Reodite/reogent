@@ -5,18 +5,42 @@ import type { SearchClient, ToolDef } from "@/src/server/core/types";
 import { modules } from "@/src/server/modules";
 import type { DocumentDoc } from "@/src/server/modules/documents";
 import { stripCampusSuffix } from "@/src/shared/course-code";
+import { Meilisearch } from "meilisearch";
 import { parseRef, ref, type Prefix } from "./refs";
 
 type Rec = Record<string, unknown>;
 
 const TOOLS = new Map<string, ToolDef>(modules.flatMap((m) => m.tools).map((t) => [t.spec.name, t]));
 
-/** Runs an existing dataset tool by name. Dataset tools take no signal, so an aborted call stops before it starts. */
+/**
+ * A client that sends `signal` with every request, so an abort cancels requests in flight and
+ * fails any later one before it reaches the network, however deep in a tool's helpers it is.
+ * meilisearch-js lays the client's requestInit over each request's own options; its type
+ * leaves out signal because one client usually serves many callers, and this one serves one
+ * call. A stand-in that is not a Meilisearch client, as in tests, comes back as it is.
+ */
+export function withSignal(s: SearchClient, signal?: AbortSignal): SearchClient {
+  if (!signal || !(s instanceof Meilisearch)) return s;
+  const requestInit: RequestInit = { ...s.config.requestInit, signal };
+  return new Meilisearch({ ...s.config, requestInit });
+}
+
+/**
+ * Runs an existing dataset tool by name. The tool gets `signal` and a client that sends it,
+ * so an abort cancels its Meilisearch requests. Shared upstream reads (src/server/live.ts)
+ * are not cancelled, since other callers may wait on them; tools check the signal around them.
+ */
 export async function run(name: string, input: Rec, search: SearchClient, signal?: AbortSignal): Promise<Rec> {
   signal?.throwIfAborted();
   const tool = TOOLS.get(name);
   if (!tool) throw new Error(`Unknown tool ${name}`);
-  return (await tool.execute(input, search)) as Rec;
+  // A tool may skip or reword a lookup that failed; after an abort, report the abort instead.
+  const result = await tool.execute(input, withSignal(search, signal), signal).catch((error: unknown) => {
+    signal?.throwIfAborted();
+    throw error;
+  });
+  signal?.throwIfAborted();
+  return result as Rec;
 }
 
 const DROP =
@@ -570,7 +594,9 @@ async function getPage(id: string, part: string | undefined, s: SearchClient, si
     updated = doc.source_modified_at;
   } else {
     signal?.throwIfAborted();
-    const doc = (await s.index("pages").getDocument(documentId(key, ref("d", id)))) as unknown as Rec;
+    const doc = (await withSignal(s, signal)
+      .index("pages")
+      .getDocument(documentId(key, ref("d", id)))) as unknown as Rec;
     title = String(doc.title);
     url = String(doc.url);
     markdown = String(doc.text ?? "");
@@ -621,7 +647,9 @@ async function getCourse(code: string, part: string | undefined, s: SearchClient
 
 async function getProgram(id: string, part: string | undefined, s: SearchClient, signal?: AbortSignal): Promise<Rec> {
   signal?.throwIfAborted();
-  const doc = (await s.index("admission_programs").getDocument(documentId(id, ref("g", id)))) as unknown as Rec;
+  const doc = (await withSignal(s, signal)
+    .index("admission_programs")
+    .getDocument(documentId(id, ref("g", id)))) as unknown as Rec;
   const base = { ref: ref("g", id), title: doc.name, url: doc.url };
   if (!part) {
     return {
@@ -685,7 +713,7 @@ export async function get(
   const index = DIRECT_INDEX[prefix];
   if (!index) throw new Error(`Records of type ${prefix} have nothing more to read; the search result is complete.`);
   signal?.throwIfAborted();
-  const doc = (await s
+  const doc = (await withSignal(s, signal)
     .index(index)
     .getDocument(documentId(id, r))
     .catch(() => null)) as unknown as Rec | null;

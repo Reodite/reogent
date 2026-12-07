@@ -102,25 +102,32 @@ async function checklistFor(entry: RegistryEntry): Promise<{ url: string; parsed
   return record && url ? { url, parsed: parseProgramYears(record.text) } : null;
 }
 
+/** Whether a checklist parsed to any item. One that didn't can't say which ticks are its own. */
+const readable = (parsed: ParsedProgramYears) => parsed.years.some((year) => year.items.length > 0);
+
 /** The most ticks a saved plan keeps; a checklist has a few dozen items. */
 export const MAX_CHECKED_REQUIREMENTS = 500;
 
 /**
  * The ticked checklist items worth saving: keys of the major's or minor's checklist, as the planner
  * builds them, each once and at most MAX_CHECKED_REQUIREMENTS. Ticks left from another program or
- * made up by a client are dropped rather than refused, so an older client can still save.
+ * made up by a client are dropped rather than refused, so an older client can still save. When the
+ * major's or minor's calendar page has a checklist that parses to no items, nothing can be checked,
+ * so every tick is kept as sent: a parse that fails must not delete the student's ticks.
  */
 export async function knownCheckedRequirements(checked: string[], major: unknown, minor: unknown): Promise<string[]> {
-  if (!checked.length) return [];
+  const unique = [...new Set(checked)];
+  if (!unique.length) return [];
   const keys = new Set<string>();
   for (const id of [major, minor]) {
     const entry = typeof id === "string" ? await programById(id) : null;
     const checklist = entry ? await checklistFor(entry) : null;
     if (!checklist) continue;
+    if (!readable(checklist.parsed)) return unique.slice(0, MAX_CHECKED_REQUIREMENTS);
     for (const year of checklist.parsed.years)
       for (const item of year.items) keys.add(requirementKey(checklist.url, year.label, item));
   }
-  return [...new Set(checked.filter((k) => keys.has(k)))].slice(0, MAX_CHECKED_REQUIREMENTS);
+  return unique.filter((k) => keys.has(k)).slice(0, MAX_CHECKED_REQUIREMENTS);
 }
 
 const norm = (s: string) =>
@@ -294,6 +301,11 @@ export async function planProgress(plan: Rec, s: SearchClient, studyYear: number
     }
     const checklist = await checklistFor(entry);
     if (!checklist) return { program: `${entry.title} (${entry.degree})`, note: "No requirements on file." };
+    if (!readable(checklist.parsed))
+      return {
+        program: `${entry.title} (${entry.degree})`,
+        note: "Its calendar page lists requirements that couldn't be read, so they can't be checked here.",
+      };
     const { url, parsed } = checklist;
     const checked = new Set(Array.isArray(plan.checkedRequirements) ? (plan.checkedRequirements as string[]) : []);
     const set = (list: PlannedCourse[]) => new Set(list.map((c) => c.code));
