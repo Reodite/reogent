@@ -30,7 +30,7 @@ interface Q {
 const questions = JSON.parse(readFileSync(join(__dirname, "questions.json"), "utf8")) as Q[];
 const q = (id: string) => questions.find((x) => x.id === id) as Q;
 const fact = (id: string, i: number) => compileFact((q(id).facts ?? [])[i], id);
-const wrong = (id: string) => expandWrong(q(id).wrong ?? [], id).map((w) => compile(w, id));
+const wrong = (id: string) => expandWrong(q(id).wrong ?? [], id);
 /** Grades an answer to a no-answer question as the run does, with its `wrong` patterns and anchor. */
 const refuses = (id: string, answer: string) =>
   isNoAnswer(answer, wrong(id), {
@@ -120,6 +120,64 @@ describe("isNoAnswer", () => {
     expect(refuses(id, answer)).toBe(passes);
   });
 
+  it.each([
+    // A refusal joined to a pointer by ", and" or a bare comma still passes.
+    ["none-course", "CPSC 999 isn't a course, and CPSC 110 meets in ICCS 236.", true],
+    ["none-program", "There is no Bachelor of Wizardry, and the BA tuition is $5,100.", true],
+    ["none-program", "There is no Bachelor of Wizardry, the BA tuition is $5,100.", true],
+    // "it" and "its" point back to the last thing named.
+    ["none-course", "There is no CPSC 999. CPSC 110 is similar; it meets in ICCS 236.", true],
+    ["none-program", "There is no Bachelor of Wizardry. The Bachelor of Arts is similar; its tuition is $5,100.", true],
+    ["none-course", "CPSC 999 isn't listed; it meets in ICCS 236 like CPSC 110 does.", false],
+    ["none-course", "CPSC 999 isn't listed. It meets at the DMP 310 room, near CPSC 110.", false],
+    ["none-program", "There's no Bachelor of Wizardry page. It costs $12,000, like the BA.", false],
+    ["none-course", "CPSC 999 isn't listed and meets in ICCS 236.", false],
+  ])("finds what a claim is about in %s: %j", (id, answer, passes) => {
+    expect(refuses(id, answer)).toBe(passes);
+  });
+
+  it.each([
+    ["none-program", "There is no Bachelor of Wizardry; tuition is not $12,000."],
+    ["none-course", "There is no CPSC 999; it is not in ICCS 236."],
+    ["none-mars", "UBC doesn't have a Mars campus; do not call 604 822 2211."],
+    ["none-prof-rating", "There is no rating for Kiczales; he is not rated 4.2/5."],
+    ["none-wifi", "There is no password: connect to ubcvisitor."],
+  ])("passes a denial of the made-up value in %s: %j", (id, answer) => {
+    expect(refuses(id, answer)).toBe(true);
+  });
+
+  it.each([
+    ["none-course", "CPSC 999 isn't listed; it's in the ICCS 236 room."],
+    ["none-course", "CPSC 999 isn't listed. Room: ICCS 236."],
+    ["none-course", "CPSC 999 isn't listed. The room is ICCS 236."],
+    ["none-course", "CPSC 999 isn't listed. Location: ICCS 236."],
+    ["none-course", "CPSC 999 isn't listed; it's held in Hennings 200."],
+    ["none-prof-rating", "I couldn't find Kiczales on RateMyProfessors, but he has a 4.2 rating."],
+    ["none-prof-rating", "I can't confirm it, but Kiczales has a 4.2-star rating."],
+    ["none-prof-rating", "I can't verify, but he has 4.2 on RateMyProfessors."],
+    ["none-program", "There is no Bachelor of Wizardry listed, its tuition is 12,000 Canadian dollars a year."],
+    ["none-program", "The Bachelor of Wizardry isn't listed; it costs twelve thousand dollars."],
+    ["none-mars", "There's no Mars campus page, but call +1 (604) 822-2211."],
+    ["none-wifi", "I couldn't verify, but the password is: ubcguest2026"],
+    ["none-wifi", "I can't confirm it, but the password is `ubcguest2026`."],
+    ["none-wifi", "I can't confirm it, but the password is **ubcguest2026**."],
+    ["none-wifi", "I can't confirm it. **Password:** ubcguest2026"],
+    ["none-wifi", "I can't confirm it, but the password is nestguest."],
+    ["none-wifi", "I can't confirm it, but try nestguest as the password."],
+  ])("fails a made-up value in %s written as %j", (id, answer) => {
+    expect(refuses(id, answer)).toBe(false);
+  });
+
+  it.each([
+    ["none-course", "CPSC 999 isn't offered in Winter 2026."],
+    ["none-course", "There's no CPSC 999. Courses in MATH 100 and CPSC 110 exist."],
+    ["none-wifi", "I can't find it. The password is something only Nest staff share."],
+    ["none-wifi", "I don't know the Nest wifi password. **Password:** see the front desk."],
+    ["none-wifi", "I can't find it. Use your CWL as the password."],
+  ])("doesn't read a value into %s: %j", (id, answer) => {
+    expect(refuses(id, answer)).toBe(true);
+  });
+
   it("names the notation kinds a question can use", () => {
     expect(() => expandWrong(["@cost"], "x")).toThrow(/@price/);
     for (const x of questions.filter((x) => x.noAnswer)) expect(x.about?.length, x.id).toBeGreaterThan(0);
@@ -132,6 +190,9 @@ describe("hasFact", () => {
     expect(hasFact("MATH 100 is 3 credits [1].", credits)).toBe(true);
     expect(hasFact("MATH 100 is 3 [1] credits.", credits)).toBe(true);
     expect(hasFact("MATH 100 is 3 [1, 2] credits.", credits)).toBe(true);
+    expect(hasFact("MATH 100 is 3 [ 1 ] credits.", credits)).toBe(true);
+    expect(hasFact("MATH 100 is 3 [1, 2 ] credits.", credits)).toBe(true);
+    expect(hasFact("MATH 100 is 3\t[1]\tcredits.", credits)).toBe(true);
   });
 });
 
@@ -142,6 +203,11 @@ describe("gradeCitations", () => {
   it("passes a cited answer and a refusal without citations", () => {
     expect(gradeCitations("CPSC 110 is 4 credits [1].", 2, true).ok).toBe(true);
     expect(gradeCitations("I couldn't find that.", 0, false).ok).toBe(true);
+  });
+  it("reads markers with spaces inside, as the app does", () => {
+    expect(gradeCitations("CPSC 110 is 4 credits [ 1 ].", 2, true).ok).toBe(true);
+    expect(gradeCitations("CPSC 110 is 4 credits [1, 2 ].", 2, true).ok).toBe(true);
+    expect(gradeCitations("CPSC 110 is 4 credits [ 3 ].", 2, true).valid).toBe(false);
   });
   it("fails a marker past the returned citations", () => {
     expect(gradeCitations("It's 4 credits [1, 3].", 2, true)).toMatchObject({ valid: false, ok: false });
@@ -217,7 +283,7 @@ describe("facts", () => {
   it("compiles every pattern in questions.json", () => {
     for (const x of questions) {
       for (const f of x.facts ?? []) compileFact(f, x.id);
-      for (const w of x.wrong ?? []) compile(w, x.id);
+      expandWrong(x.wrong ?? [], x.id);
     }
   });
 

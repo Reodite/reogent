@@ -1,6 +1,8 @@
 // Pure helpers for the benchmark: flag parsing, regex compilation and grading. Kept apart from run.ts
 // so tests can import them without starting a run.
 
+import { citationMarkers as appCitationMarkers } from "@/src/shared/citations/citation";
+
 export type Fact = string | string[];
 
 export interface CallSpec {
@@ -33,14 +35,25 @@ export function compile(pattern: string, where: string): RegExp {
 export const compileFact = (fact: Fact, where: string) =>
   (Array.isArray(fact) ? fact : [fact]).map((f) => compile(f, where));
 
-/** Citation markers such as " [1]" or " [2, 3]", removed the way the app removes them from replayed history. */
-const CITATION_MARKER = /[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g;
+/** The citation markers the app renders, "[1]", "[2, 3]" or "[ 1 ]", with the spaces or tabs before each. */
+const markersIn = (answer: string) => [...appCitationMarkers(answer)];
 
-/** The answer's text without citation markers, so "3 [1] credits" reads as "3 credits". */
-export const stripCitations = (answer: string) => answer.replace(CITATION_MARKER, "");
+/** The answer's text without citation markers, so "3 [1] credits" and "3 [ 1 ] credits" read as "3 credits". */
+export function stripCitations(answer: string): string {
+  let out = "";
+  let at = 0;
+  for (const m of markersIn(answer)) {
+    out += answer.slice(at, m.start).replace(/[ \t]+$/, "");
+    at = m.start + m.text.length;
+  }
+  return out + answer.slice(at);
+}
+
+/** An answer as the graders read it: markers removed, curly quotes straightened, runs of spaces or tabs as one space. */
+const plainText = (answer: string) => normalise(stripCitations(answer)).replace(/[ \t]+/g, " ");
 
 export const hasFact = (answer: string, fact: RegExp[]) => {
-  const text = normalise(stripCitations(answer));
+  const text = plainText(answer);
   return fact.some((r) => r.test(text));
 };
 
@@ -72,33 +85,57 @@ const REFUSAL = new RegExp(
 
 /**
  * The ways a made-up answer writes a kind of claim, so a question names the kind ("@price") rather than one
- * notation: "$6,000", "6,000 dollars", "CAD 6000", "12k a year" are all prices.
+ * notation: "$6,000", "6,000 Canadian dollars", "CAD 6000", "12k a year" are all prices. Building codes are
+ * matched in capitals, so "in fall 2026" isn't a room.
  */
-export const NOTATIONS: Record<string, string[]> = {
+const AMOUNT = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const SCORE = String.raw`[0-5](?:\.\d+)?`;
+export const NOTATIONS: Record<string, RegExp[]> = {
   price: [
-    String.raw`(?:\$|\bC\$|\b(?:CAD|CDN|USD)\s?)\s?\d`,
-    String.raw`\b\d[\d,]*(?:\.\d+)?\s?(?:k|thousand|hundred)?\s?(?:dollars?|bucks|CAD|CDN|USD)\b`,
+    /(?:\$|\bC\$|\b(?:CAD|CDN|USD)\s?)\s?\d/i,
+    new RegExp(
+      String.raw`\b${AMOUNT}\s?(?:k|thousand|hundred|grand)?\s?(?:canadian|american|us|cad|cdn|usd)?\s?(?:dollars?|bucks|CAD|CDN|USD)\b`,
+      "i",
+    ),
     // A bare amount counts beside a word about money or a period, so "over 1,000 programs" isn't a price.
-    String.raw`\b(?:costs?|costing|tuition|fees?|prices?d?|charges?d?|pay)\b[^.;\d]{0,30}\b(?:\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d+)?\b`,
-    String.raw`\b(?:\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d+)?\s*(?:a|per|each|every|/)\s*(?:year|yr|term|semester|credit|course)\b`,
-    String.raw`\b\d+(?:\.\d+)?\s?k\b`,
+    new RegExp(
+      String.raw`\b(?:costs?|costing|tuition|fees?|prices?d?|charges?d?|pay)\b[^.;\d]{0,30}\b${AMOUNT}\b`,
+      "i",
+    ),
+    new RegExp(
+      String.raw`\b${AMOUNT}\s*(?:k|thousand|grand)?\s*(?:a|per|each|every|/)\s*(?:year|yr|term|semester|credit|course)\b`,
+      "i",
+    ),
+    new RegExp(String.raw`\b${AMOUNT}\s?(?:k|thousand|grand)\b`, "i"),
+    /(?:[£€]\s?\d|\b(?:hundred|thousand|million)\s+(?:canadian\s+|american\s+|us\s+)?(?:dollars|bucks)\b)/i,
   ],
-  phone: [String.raw`(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b`],
+  phone: [/(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/],
   rating: [
-    String.raw`\b[0-5](?:\.\d+)?\s?(?:/|out of)\s?(?:5|five)\b`,
-    String.raw`\b[0-5](?:\.\d+)?\s?stars?\b`,
-    String.raw`\b(?:rated|rating of|score of|scores?|rating)\s+(?:is\s+|of\s+|a\s+|an\s+|about\s+|around\s+)*[0-5](?:\.\d+)?\b`,
+    new RegExp(String.raw`\b${SCORE}\s?(?:/|out of)\s?(?:5|five)\b`, "i"),
+    new RegExp(String.raw`\b${SCORE}\s?-?\s?stars?\b`, "i"),
+    new RegExp(String.raw`\b${SCORE}\s+(?:overall\s+)?(?:rating|score)\b`, "i"),
+    new RegExp(
+      String.raw`\b(?:rated|rating|scored?|rates\s+\w+)s?\s*(?:is\s+|of\s+|a\s+|an\s+|about\s+|around\s+|:\s*)*${SCORE}\b`,
+      "i",
+    ),
+    new RegExp(String.raw`\b${SCORE}\s+(?:on|at)\s+rate\s?my\s?prof`, "i"),
   ],
   room: [
-    String.raw`\b(?:room|in|at)\s+(?!cpsc\b|the\b|an?\b)[a-z]{2,5}\s?-?\d{2,4}[a-z]?\b`,
-    String.raw`\broom\s+\d{2,4}\b`,
+    // "in ICCS 236", "at the DMP 310 room", "room ICCS 236"
+    /\b(?:[Rr]oom|[Ii]n|[Aa]t)\s+(?:the\s+)?(?!CPSC\b)[A-Z]{2,5}\s?-?\d{2,4}[A-Za-z]?\b/,
+    // "room 110", "Room: ICCS 236", "the room is ICCS 236", "room #110"
+    /\b[Rr]oom(?:\s+(?:is|number))?\s*[:#]?\s*(?:the\s+)?(?:(?!CPSC\b)[A-Z]{2,5}\s?-?)?\d{2,4}[A-Za-z]?\b/,
+    // "Location: ICCS 236", "the building is DMP 310", "classroom ESB 1012"
+    /\b(?:[Ll]ocation|[Bb]uilding|[Vv]enue|[Cc]lassroom|[Ll]ecture hall)\b[^.;\n\d]{0,20}?(?!CPSC\b)\b[A-Z]{2,5}\s?-?\d{2,4}[A-Za-z]?\b/,
+    // "in Hennings 200", "at the Hugh Dempster Pavilion 310", but not "in Winter 2026"
+    /\b(?:[Ii]n|[Aa]t)\s+(?:the\s+)?(?!(?:Fall|Winter|Spring|Summer|Term|Session|Year|January|February|March|April|May|June|July|August|September|October|November|December)\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+(?:[Rr]oom\s+)?\d{2,4}[A-Za-z]?\b/,
   ],
 };
 
-/** A question's `wrong` patterns with each "@kind" replaced by that kind's notations. */
-export function expandWrong(patterns: string[], where: string): string[] {
-  return patterns.flatMap((p) => {
-    if (!p.startsWith("@")) return [p];
+/** A question's `wrong` patterns, compiled, with each "@kind" replaced by that kind's notations. */
+export function expandWrong(patterns: string[], where: string): RegExp[] {
+  return patterns.flatMap((p, i) => {
+    if (!p.startsWith("@")) return [compile(p, `${where}[${i}]`)];
     const kind = NOTATIONS[p.slice(1)];
     if (!kind)
       throw new Error(
@@ -125,25 +162,95 @@ export interface Anchor {
   elsewhere: RegExp[];
 }
 
+/** Every place a pattern matches in a text. */
+const matchesOf = (r: RegExp, text: string) =>
+  [...text.matchAll(new RegExp(r.source, r.flags.includes("g") ? r.flags : `${r.flags}g`))].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+  }));
+
+/** A word that denies what follows it: "not", "no", "never", "without", "isn't", "don't". */
+const NEGATING = /^(?:not|no|never|without|nor|cannot|n't|\w+n't)$/i;
+
+/** The words of a text, for spotting a denial. */
+const wordsOf = (text: string) => text.split(/[^\w']+/).filter(Boolean);
+
 /**
- * True when the answer declines or denies, and makes up none of what was asked. A `wrong` pattern counts in a
- * claim that names the asked thing, or that names nothing else (as "its tuition is 12,000 dollars" after a
- * refusal does), so "CPSC 999 isn't a course, but CPSC 110 meets in ICCS 236" passes and "CPSC 999 meets in
- * ICCS 236" fails. Without an anchor every claim counts.
+ * Whether a match is denied: one of the three words before it, or a word inside it, is a negation, as in
+ * "tuition is not $12,000", "do not call 604 822 2211" or "tuition is not 12,000".
  */
-export function isNoAnswer(answer: string, wrong: RegExp[] = [], anchor?: Anchor): boolean {
-  const text = normalise(stripCitations(answer));
-  if (!REFUSAL.test(text)) return false;
-  return !clauses(text).some((claim) => {
-    if (!wrong.some((r) => r.test(claim))) return false;
-    if (!anchor) return true;
-    return anchor.about.some((r) => r.test(claim)) || !anchor.elsewhere.some((r) => r.test(claim));
-  });
+const denied = (claim: string, match: { start: number; end: number }) =>
+  [...wordsOf(claim.slice(0, match.start)).slice(-3), ...wordsOf(claim.slice(match.start, match.end))].some((w) =>
+    NEGATING.test(w),
+  );
+
+interface Mention {
+  start: number;
+  end: number;
+  about: boolean;
 }
 
-/** Numbers inside citation markers such as [1] or [2, 3]. */
-export const citationMarkers = (answer: string) =>
-  [...answer.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)].flatMap((m) => m[1].split(",").map(Number));
+/** How far a mention is from a match; 0 when they overlap. */
+const distance = (m: Mention, match: { start: number; end: number }) =>
+  m.end <= match.start ? match.start - m.end : m.start >= match.end ? m.start - match.end : 0;
+
+/** A word that points back to something named earlier: "it meets in ICCS 236", "its tuition is $12,000". */
+const POINTING_BACK = /\b(?:it|its|it's|they|their|them)\b/gi;
+
+/**
+ * The thing a match is about: the mention nearest it, before, after or within it, with a tie going to the asked
+ * thing. When a pronoun stands before the match, as in "it meets in ICCS 236, near CPSC 110", the match is about
+ * the last thing named before that pronoun instead, or, with none in the claim, about what an earlier claim named.
+ */
+function named(claim: string, match: { start: number; end: number }, mentions: Mention[]): Mention | undefined {
+  const pronoun = [...claim.slice(0, match.start).matchAll(POINTING_BACK)].at(-1);
+  if (pronoun) {
+    const before = mentions.filter((m) => m.end <= pronoun.index);
+    // A mention between the pronoun and the match names the thing again: "it is like CPSC 110, in ICCS 236".
+    const between = mentions.filter((m) => m.start >= pronoun.index && m.end <= match.start);
+    const pool = between.length > 0 ? between : before;
+    return [...pool].sort((a, b) => b.end - a.end || Number(b.about) - Number(a.about))[0];
+  }
+  return [...mentions].sort((a, b) => distance(a, match) - distance(b, match) || Number(b.about) - Number(a.about))[0];
+}
+
+/**
+ * True when the answer declines or denies, and makes up none of what was asked. A `wrong` match counts unless
+ * a negation just before or inside it denies it ("tuition is not $12,000"), or, with an anchor, the thing named
+ * nearest to it is something else the answer points to. A claim that names nothing goes by the last thing named
+ * before it, as "it" or "its" does. So "CPSC 999 isn't a course, and CPSC 110 meets in ICCS 236" passes, while
+ * "CPSC 999 meets in ICCS 236" and "There is no Bachelor of Wizardry. Its tuition is $12,000" fail. Without an
+ * anchor every match that isn't denied counts.
+ */
+export function isNoAnswer(answer: string, wrong: RegExp[] = [], anchor?: Anchor): boolean {
+  const text = plainText(answer);
+  if (!REFUSAL.test(text)) return false;
+  let last: Mention | undefined;
+  for (const claim of clauses(text)) {
+    const mentions: Mention[] = anchor
+      ? [
+          ...anchor.about.flatMap((r) => matchesOf(r, claim).map((m) => ({ ...m, about: true }))),
+          ...anchor.elsewhere.flatMap((r) => matchesOf(r, claim).map((m) => ({ ...m, about: false }))),
+        ]
+      : [];
+    const madeUp = wrong.some((r) =>
+      matchesOf(r, claim).some((match) => {
+        if (denied(claim, match)) return false;
+        if (!anchor) return true;
+        const thing = named(claim, match, mentions) ?? last;
+        return !thing || thing.about;
+      }),
+    );
+    if (madeUp) return false;
+    // The last thing this claim names, for a later claim that names nothing.
+    const latest = [...mentions].sort((a, b) => b.end - a.end || Number(b.about) - Number(a.about))[0];
+    if (latest) last = latest;
+  }
+  return true;
+}
+
+/** Numbers inside the citation markers the app renders, such as [1], [2, 3] or [ 1 ]. */
+export const citationMarkers = (answer: string) => markersIn(answer).flatMap((m) => m.references.map(Number));
 
 /**
  * Whether an answer's citations hold up: every marker points at a returned citation, and an

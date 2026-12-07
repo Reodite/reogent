@@ -140,7 +140,7 @@ function compileQuestion(q: Question): Compiled {
   if (q.noAnswer && !q.about?.length) throw new Fatal(`${q.id}: a noAnswer question needs \`about\` patterns`);
   return {
     facts: (q.facts ?? []).map((f, i) => compileFact(f, `${q.id} facts[${i}]`)),
-    wrong: expandWrong(q.wrong ?? [], `${q.id} wrong`).map((w, i) => compile(w, `${q.id} wrong[${i}]`)),
+    wrong: expandWrong(q.wrong ?? [], `${q.id} wrong`),
     anchor: q.noAnswer
       ? {
           about: (q.about ?? []).map((a, i) => compile(a, `${q.id} about[${i}]`)),
