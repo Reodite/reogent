@@ -284,7 +284,12 @@ export async function runIngest(
       }
     }
     if (!live)
-      return { diff: { added, changed, unchanged, deleted: 0, rebuild: true }, pending, deleted: [], sourceCount: 0 };
+      return {
+        diff: { added, changed, unchanged, deleted: 0, rebuild: true },
+        pending,
+        deleted: [],
+        sourceCount: sourceIds.size,
+      };
     const deleted = [...live.keys()].filter((id) => !sourceIds.has(id));
     const changedShare = (added + changed + deleted.length) / Math.max(live.size, 1);
     return {

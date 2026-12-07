@@ -534,6 +534,19 @@ describe("runIngest", () => {
     expect(vi.mocked(recordIndexFreshness).mock.calls).toEqual([["first"], ["second"]]);
   });
 
+  it("verifies a first build against the source count when the index does not exist", async () => {
+    const f = replacementFixture(3);
+    f.first.api.getDocuments.mockRejectedValueOnce(
+      Object.assign(new Error("Index `first` not found."), { cause: { code: "index_not_found" } }),
+    );
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    const staging = f.createIndex.mock.calls[0][0];
+    expect(f.first.apiFor(staging).addDocuments).toHaveBeenCalledOnce();
+    expect(f.swapIndexes).toHaveBeenCalledOnce();
+  });
+
   it("removes stale staging indexes of a replacement index before staging its own", async () => {
     const f = replacementFixture();
     f.getRawIndexes
