@@ -484,20 +484,20 @@ describe("planner account privacy with real auth and storage", () => {
     await act(async () => {});
     act(() => store.usePlanner.getState().setLookupQuery("before allow"));
 
-    let finish!: (saved: boolean) => void;
-    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    let finish!: (wrote: string | null) => void;
+    const held = holdPlanSync(() => new Promise<string | null>((resolve) => (finish = resolve)));
     act(() => store.usePlanner.getState().setLookupQuery("during save"));
     await act(async () => vi.advanceTimersByTimeAsync(2000));
     expect(writes).toHaveLength(0);
     act(() => store.usePlanner.setState({ lookupQuery: "assistant plan" }));
     await act(async () => {
-      finish(true);
+      finish("hold-A");
       await held;
     });
     await act(async () => vi.advanceTimersByTimeAsync(2000));
     expect(writes).toHaveLength(0);
 
-    const unsaved = holdPlanSync(async () => false);
+    const unsaved = holdPlanSync(async () => null);
     act(() => store.usePlanner.getState().setLookupQuery("kept edit"));
     await act(async () => {
       await unsaved;
@@ -519,13 +519,13 @@ describe("planner account privacy with real auth and storage", () => {
     storedLogin("hydrate-hold-A");
     render(<App />);
     await act(async () => {});
-    let finish!: (saved: boolean) => void;
-    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    let finish!: (wrote: string | null) => void;
+    const held = holdPlanSync(() => new Promise<string | null>((resolve) => (finish = resolve)));
     await act(async () => first.resolve(Response.json({ plan: { years: [], lookupQuery: "old plan" } })));
     expect(store.usePlanner.getState().lookupQuery).not.toBe("old plan");
     act(() => store.usePlanner.setState({ lookupQuery: "assistant plan" }));
     await act(async () => {
-      finish(true);
+      finish("hydrate-hold-A");
       await held;
     });
     await act(async () => {});
@@ -539,13 +539,13 @@ describe("planner account privacy with real auth and storage", () => {
     storedLogin("hold-unmount-A");
     const view = render(<App />);
     await act(async () => {});
-    let finish!: (saved: boolean) => void;
-    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    let finish!: (wrote: string | null) => void;
+    const held = holdPlanSync(() => new Promise<string | null>((resolve) => (finish = resolve)));
     act(() => store.usePlanner.getState().setLookupQuery("edit during hold"));
     view.rerender(<App showPlan={false} />);
     await act(async () => {});
     await act(async () => {
-      finish(false);
+      finish(null);
       await held;
     });
     view.rerender(<App />);
@@ -564,10 +564,10 @@ describe("planner account privacy with real auth and storage", () => {
       await new Promise<void>((resolve) => (finishOther = resolve));
       // Another account's plan lands in the planner: only that account's held edits go.
       store.usePlanner.setState({ ownerId: "held-B" });
-      return true;
+      return "held-B";
     });
-    let finishLast!: (saved: boolean) => void;
-    const last = holdPlanSync(() => new Promise<boolean>((resolve) => (finishLast = resolve)));
+    let finishLast!: (wrote: string | null) => void;
+    const last = holdPlanSync(() => new Promise<string | null>((resolve) => (finishLast = resolve)));
     act(() => store.usePlanner.getState().setLookupQuery("A during hold"));
     await act(async () => {});
     await act(async () => {
@@ -576,11 +576,55 @@ describe("planner account privacy with real auth and storage", () => {
     });
     act(() => store.usePlanner.setState({ ownerId: "held-A" }));
     await act(async () => {
-      finishLast(false);
+      finishLast(null);
       await last;
     });
     await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(writes.at(-1)).toMatchObject({ token: "held-A", plan: { lookupQuery: "A during hold" } });
+  });
+
+  it("clears the held edits of the account a hold wrote for, even when the owner changed right after", async () => {
+    vi.useFakeTimers();
+    getPlan = async () => Response.json({ plan: { years: [] } });
+    // B's planner edit is held back by a hold, then A signs in before it ends.
+    storedLogin("cleanup-B");
+    render(<App />);
+    await act(async () => vi.advanceTimersByTimeAsync(10));
+    let finishFirst!: (wrote: string | null) => void;
+    const first = holdPlanSync(() => new Promise<string | null>((resolve) => (finishFirst = resolve)));
+    act(() => store.usePlanner.getState().setLookupQuery("B during hold"));
+    await login("cleanup-A");
+    await act(async () => {
+      finishFirst(null);
+      await first;
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(10));
+    expect(auth.user?.userId).toBe("cleanup-A");
+    // A allows a plan change and edits the planner while it saves. The allowed plan lands in
+    // A's planner, and B signs in before the hold's cleanup runs.
+    let land!: () => void;
+    const second = holdPlanSync(async () => {
+      await new Promise<void>((resolve) => (land = resolve));
+      store.usePlanner.setState({ lookupQuery: "assistant plan" });
+      store.claimPlannerOwner("cleanup-B");
+      return "cleanup-A";
+    });
+    act(() => store.usePlanner.getState().setLookupQuery("A during hold"));
+    await act(async () => {});
+    await act(async () => {
+      land();
+      await second;
+    });
+    const before = writes.length;
+    // B's held edits survive: B's sync saves its planner when it runs again.
+    await login("cleanup-B");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(writes.slice(before).filter((write) => write.token === "cleanup-B")).toHaveLength(1);
+    // A's held edits were replaced by the allowed plan: A's sync has nothing held to save.
+    const afterB = writes.length;
+    await login("cleanup-A");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(writes.slice(afterB).filter((write) => write.token === "cleanup-A")).toHaveLength(0);
   });
 
   it("never saves one account's held edits into another account", async () => {
@@ -589,12 +633,12 @@ describe("planner account privacy with real auth and storage", () => {
     storedLogin("switch-A");
     render(<App />);
     await act(async () => {});
-    let finish!: (saved: boolean) => void;
-    const held = holdPlanSync(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    let finish!: (wrote: string | null) => void;
+    const held = holdPlanSync(() => new Promise<string | null>((resolve) => (finish = resolve)));
     act(() => store.usePlanner.getState().setLookupQuery("A during hold"));
     await login("switch-B");
     await act(async () => {
-      finish(false);
+      finish(null);
       await held;
     });
     await act(async () => vi.advanceTimersByTimeAsync(2000));

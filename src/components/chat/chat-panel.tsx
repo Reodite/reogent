@@ -5,7 +5,12 @@
 // and highlight publication for the map via the walking_distance renderer.
 import { ChatComposerFrame, ChatFrame } from "@/src/components/chat/chat-frame";
 import { ChatInput, type ChatInputHandle } from "@/src/components/chat/chat-input";
-import { ChatAnswerContext, ChatPlanCardsContext, ChatReplyContext } from "@/src/components/chat/chat-reply-context";
+import {
+  ChatAnswerContext,
+  ChatPlanCardIdsContext,
+  ChatPlanCardsContext,
+  ChatReplyContext,
+} from "@/src/components/chat/chat-reply-context";
 import { useChatShell } from "@/src/components/chat/chat-shell-context";
 import {
   AssistantMessage,
@@ -172,6 +177,53 @@ function planCardCount(activity: ActivityBlock[] | undefined): number {
     const edits = (block.result as { edits?: unknown } | undefined)?.edits;
     return Array.isArray(edits) && edits.length > 0;
   }).length;
+}
+
+/** A short, stable digest of a string (53-bit cyrb53), for naming a card by its changes. */
+function digest(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+type PlanCardIds = Map<string, ReadonlyMap<string, string>>;
+
+/**
+ * Names each plan-change card by message id and call key (as message.tsx keys it), so a card
+ * can remember its press across reloads, where message ids change. A name is the session, a
+ * digest of the card's changes, and how many earlier cards in the conversation proposed the
+ * same changes. Without a saved session there are no names. A message whose names didn't
+ * change keeps the same map, so its cards don't re-render while another message streams.
+ */
+function planCardIds(messages: DisplayMessage[], sessionId: string, previous: PlanCardIds): PlanCardIds {
+  const out: PlanCardIds = new Map();
+  if (!sessionId) return out;
+  const seen = new Map<string, number>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || !message.activity?.length) continue;
+    const ids = new Map<string, string>();
+    condenseActivity(message.activity).forEach((block, idx) => {
+      if (block.type !== "tool_call" || block.content !== "edit_plan" || isToolError(block.result)) return;
+      const edits = (block.result as { edits?: unknown } | undefined)?.edits;
+      if (!Array.isArray(edits) || !edits.length) return;
+      const changes = digest(JSON.stringify(edits));
+      const count = seen.get(changes) ?? 0;
+      seen.set(changes, count + 1);
+      ids.set(`${message.id}:tc-${idx}`, `${sessionId}:${changes}:${count}`);
+    });
+    if (!ids.size) continue;
+    const before = previous.get(message.id);
+    const same = before?.size === ids.size && [...ids].every(([key, id]) => before.get(key) === id);
+    out.set(message.id, same && before ? before : ids);
+  }
+  return out;
 }
 
 function toConversation(messages: DisplayMessage[]): ChatMessage[] {
@@ -661,6 +713,12 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
     return out;
   }, [messages]);
 
+  const cardIdsRef = useRef<PlanCardIds>(new Map());
+  const cardIds = useMemo(() => {
+    cardIdsRef.current = planCardIds(messages, sessionId, cardIdsRef.current);
+    return cardIdsRef.current;
+  }, [messages, sessionId]);
+
   const retry = useCallback(() => {
     const pending = pendingRetry.current;
     if (!pending) return;
@@ -777,10 +835,12 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
               ) : message.content || (message.activity && message.activity.length > 0) ? (
                 <ChatAnswerContext.Provider key={message.id} value={answers.get(message.id) ?? null}>
                   <ChatPlanCardsContext.Provider value={planCardCount(message.activity)}>
-                    <AssistantMessage
-                      message={message}
-                      showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
-                    />
+                    <ChatPlanCardIdsContext.Provider value={cardIds.get(message.id) ?? null}>
+                      <AssistantMessage
+                        message={message}
+                        showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
+                      />
+                    </ChatPlanCardIdsContext.Provider>
                   </ChatPlanCardsContext.Provider>
                 </ChatAnswerContext.Provider>
               ) : null,

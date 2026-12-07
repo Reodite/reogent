@@ -21,9 +21,16 @@ import { lookupTuition } from "./tuition";
  * { events }, { dates }, ...), so existing stored-history cards keep rendering.
  */
 
-async function getDocs(search: SearchClient, index: string, ids: string[]): Promise<Record<string, unknown>[]> {
+async function getDocs(
+  search: SearchClient,
+  index: string,
+  ids: string[],
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>[]> {
   const out: Record<string, unknown>[] = [];
   for (const id of ids) {
+    // Lookups that fail are skipped, so stop here once the caller has given up.
+    signal?.throwIfAborted();
     try {
       out.push((await search.index(index).getDocument(sanitizeMeiliId(id))) as Record<string, unknown>);
     } catch {
@@ -50,9 +57,10 @@ async function richBuildingDetails(search: SearchClient, input: Record<string, u
   return loadBuildingDetails(search, code);
 }
 
-async function getCoursesByCodes(search: SearchClient, codes: string[]): Promise<CourseDoc[]> {
+async function getCoursesByCodes(search: SearchClient, codes: string[], signal?: AbortSignal): Promise<CourseDoc[]> {
   const out: CourseDoc[] = [];
   for (const code of codes) {
+    signal?.throwIfAborted();
     const doc = await findByCode(search, code);
     if (doc) out.push(doc);
   }
@@ -189,7 +197,7 @@ export function createWidgetsModule(): DatasetModule {
             },
           },
         },
-        async execute(input, search) {
+        async execute(input, search, signal) {
           let type = String(input.type ?? "").trim();
           // Models sometimes emit an empty type for the final card. Infer it
           // from whichever entity param is present, before falling through.
@@ -211,7 +219,7 @@ export function createWidgetsModule(): DatasetModule {
             case "courses": {
               const codes = asStringArray(input.course_codes);
               if (codes.length === 0) throw new Error("show_widget type 'courses' requires course_codes");
-              const docs = await getCoursesByCodes(search, codes);
+              const docs = await getCoursesByCodes(search, codes, signal);
               if (docs.length === 0) throw new Error("None of the given course codes resolved");
               return { type, result: { courses: docs.map((c) => presentCourse(c, 10)) } };
             }
@@ -329,6 +337,7 @@ export function createWidgetsModule(): DatasetModule {
               if (names.length === 0) throw new Error("show_widget type 'building' requires buildings");
               const docs = [];
               for (const n of names) {
+                signal?.throwIfAborted();
                 try {
                   const doc = await resolveBuilding(search, n);
                   if (doc) docs.push(doc);
@@ -371,7 +380,7 @@ export function createWidgetsModule(): DatasetModule {
             case "places": {
               const ids = asStringArray(input.place_ids);
               if (ids.length === 0) throw new Error("show_widget type 'places' requires place_ids");
-              const places = await getDocs(search, "poi", ids);
+              const places = await getDocs(search, "poi", ids, signal);
               if (places.length === 0) throw new Error("None of the given place ids resolved");
               return {
                 type,
@@ -385,7 +394,7 @@ export function createWidgetsModule(): DatasetModule {
             case "parking": {
               const ids = asStringArray(input.parking_ids);
               if (ids.length === 0) throw new Error("show_widget type 'parking' requires parking_ids");
-              const parking = await getDocs(search, "parking", ids);
+              const parking = await getDocs(search, "parking", ids, signal);
               if (parking.length === 0) throw new Error("None of the given parking ids resolved");
               return {
                 type,
@@ -401,6 +410,8 @@ export function createWidgetsModule(): DatasetModule {
               if (ids.length === 0) throw new Error("show_widget type 'event' requires event_ids");
               // Accepts the numeric id find_events returns or any id ending in it,
               // such as "events.ubc.ca?id=38483".
+              // Live reads are shared and memoized, so an abort can't cancel them; it stops before them.
+              signal?.throwIfAborted();
               const events = (await Promise.all(ids.map(getEvent))).filter((e) => e !== null);
               if (events.length === 0) throw new Error("None of the given event ids resolved");
               return {
@@ -416,13 +427,14 @@ export function createWidgetsModule(): DatasetModule {
               if (spaceIds.length === 0) {
                 throw new Error("show_widget type 'study_spaces' requires study_space_ids");
               }
-              const spaces = await getDocs(search, "study_spaces", spaceIds);
+              const spaces = await getDocs(search, "study_spaces", spaceIds, signal);
               let informal = spaces;
               if (informal.length === 0) {
                 // The model sometimes passes room titles instead of ids —
                 // fall back to a search on those strings.
                 const found = new Map<string, unknown>();
                 for (const s of spaceIds) {
+                  signal?.throwIfAborted();
                   const res = await search.index("study_spaces").search(s, { limit: 3 });
                   for (const hit of res.hits as unknown as Record<string, unknown>[]) {
                     const id = String(hit.id);
@@ -438,7 +450,7 @@ export function createWidgetsModule(): DatasetModule {
             case "program": {
               const ids = (Array.isArray(input.program_ids) ? input.program_ids : []).map((p) => String(p));
               if (ids.length === 0) throw new Error("show_widget type 'program' requires program_ids");
-              const programs = await getDocs(search, "admission_programs", ids);
+              const programs = await getDocs(search, "admission_programs", ids, signal);
               if (programs.length === 0) throw new Error("None of the given program ids resolved");
               return {
                 type,
@@ -454,7 +466,7 @@ export function createWidgetsModule(): DatasetModule {
             case "key_dates": {
               const ids = asStringArray(input.key_date_ids);
               if (ids.length === 0) throw new Error("show_widget type 'key_dates' requires key_date_ids");
-              const dates = await getDocs(search, "key_dates", ids);
+              const dates = await getDocs(search, "key_dates", ids, signal);
               if (dates.length === 0) throw new Error("None of the given key-date ids resolved");
               return { type, result: { dates } };
             }

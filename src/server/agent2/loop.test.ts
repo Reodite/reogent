@@ -523,3 +523,42 @@ it("sends earlier turns the same way every turn so the prompt cache carries acro
   expect(note(third)).not.toBe(note(second));
   expect(third.at(-1)?.content[0].text).toBe("three");
 });
+
+it("never shows a ref the model left unclosed, in the stream or the final message", async () => {
+  const answers: [string[], string][] = [
+    [["See [see note] and array[0]. Take it [c:CP", "SC 110"], "See [see note] and array[0]. Take it [1]"],
+    [["Take it [c:CPSC 110\nThen [d:do", "c/7 later"], "Take it [1]\nThen [2] later"],
+    [["Take it [c:CPSC 110 [d:doc/7] or [c:CPSC 1"], "Take it [1] [2] or"],
+  ];
+  for (const [deltas, message] of answers) {
+    tools.executeTool.mockReset();
+    llm.converseStream.mockReset();
+    tools.executeTool.mockResolvedValue({
+      result: {
+        results: [
+          { ref: "c:CPSC 110", title: "Course" },
+          { ref: "d:doc/7", title: "Page" },
+        ],
+      },
+    });
+    llm.converseStream
+      .mockImplementationOnce(async function* () {
+        yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "CPSC 110" } };
+      })
+      .mockImplementationOnce(async function* () {
+        for (const delta of deltas) yield { type: "text", delta };
+        yield { type: "stop", reason: "end_turn" };
+      });
+
+    const events = await run("q");
+    const done = events.at(-1);
+    expect(done).toMatchObject({ type: "done", message });
+    const streamed = events.map((e) => (e.type === "text" ? e.delta : "")).join("");
+    expect(streamed.trim()).toBe(message);
+    expect(streamed).not.toMatch(/\b[cd]:/);
+    if (done?.type === "done") {
+      expect(done.message).not.toMatch(/\b[cd]:/);
+      expect(done.citations.map((c) => c.index)).toEqual(message.includes("[2]") ? [1, 2] : [1]);
+    }
+  }
+});

@@ -77,7 +77,12 @@ export interface IndexDef<TRaw = any> {
 
 export interface ToolDef {
   spec: ToolSpec;
-  execute(input: Record<string, unknown>, search: SearchClient): Promise<unknown>;
+  /**
+   * `signal` is the caller's abort signal, e.g. on a tool timeout. The agent passes a `search`
+   * whose requests already carry it; a tool uses `signal` itself only to stop before work
+   * that is not a Meilisearch request, such as a shared upstream read.
+   */
+  execute(input: Record<string, unknown>, search: SearchClient, signal?: AbortSignal): Promise<unknown>;
 }
 
 export interface GeoArtifact {

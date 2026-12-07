@@ -32,3 +32,15 @@ export const ChatPlanCardsContext = createContext(1);
 export function useChatPlanCards(): number {
   return useContext(ChatPlanCardsContext);
 }
+
+/**
+ * The names of the plan-change cards in the assistant message holding a card, by the card's
+ * call key. A name stays the same when the conversation loads again, so the card's press can
+ * be remembered across reloads. Empty until the conversation has a saved session.
+ */
+export const ChatPlanCardIdsContext = createContext<ReadonlyMap<string, string> | null>(null);
+
+export function useChatPlanCardId(callKey: string | undefined): string | null {
+  const ids = useContext(ChatPlanCardIdsContext);
+  return (callKey && ids?.get(callKey)) || null;
+}

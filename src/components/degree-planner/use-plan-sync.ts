@@ -50,20 +50,21 @@ const heldChangeOwners = new Set<string>();
 const holdListeners = new Set<(event: "start" | "release") => void>();
 
 /**
- * Runs `save` with plan sync held, after any earlier hold has finished. `save` resolves true
- * once it has saved a plan and put it in the planner; the planner owner's edits made before
- * that are dropped. Edits that the planner still holds unsaved are saved once the last hold ends.
+ * Runs `save` with plan sync held, after any earlier hold has finished. `save` resolves to the
+ * account whose plan it saved and put in the planner, or null when it put none there; that
+ * account's planner edits made before then are dropped. Edits that the planner still holds
+ * unsaved are saved once the last hold ends. Resolves to what `save` resolved to.
  */
-export async function holdPlanSync(save: () => Promise<boolean>): Promise<boolean> {
+export async function holdPlanSync(save: () => Promise<string | null>): Promise<string | null> {
   holds++;
   holdGeneration++;
   for (const listener of holdListeners) listener("start");
   const run = holdChain.then(async () => {
-    const saved = await save();
-    // The plan just put in the planner replaced its owner's held edits; nobody else's.
-    const owner = usePlanner.getState().ownerId;
-    if (saved && owner) heldChangeOwners.delete(owner);
-    return saved;
+    const wrote = await save();
+    // The plan just put in the planner replaced the held edits of the account it was written
+    // for, and nobody else's: the planner may belong to another account by now.
+    if (wrote) heldChangeOwners.delete(wrote);
+    return wrote;
   });
   holdChain = run.catch(() => {});
   try {

@@ -1,5 +1,6 @@
 // The v2 harness runs its tools in parallel, so one step can carry two calls with the
 // same name. The route records those calls and their results for session history.
+import { citationMarkers } from "@/src/shared/citations/citation";
 import {
   activityBlockListSchema,
   ANSWER_CUT_MARKER,
@@ -7,6 +8,7 @@ import {
   CLEARED_TOOL_RESULT,
   MAX_MESSAGE_METADATA_BYTES,
   MAX_STORED_MESSAGE,
+  SOURCES_LEFT_OUT_NOTE,
 } from "@/src/shared/user-data-schemas";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -153,7 +155,9 @@ it("saves an answer too long and too well cited to store whole, keeping the cita
     used: true,
     tool: "search",
   }));
-  const message = `Start [250] and [3].${" word".repeat(10_000)} End [260].`;
+  // It references 230 citations, more than can be stored.
+  const referenced = Array.from({ length: 230 }, (_, i) => i + 1);
+  const message = `Start [250] and [3, 230].${referenced.map((n) => ` [${n}]`).join("")}${" word".repeat(10_000)} End [260].`;
   mocks.streamAgentV2.mockImplementation(async function* () {
     yield { type: "done", message, tool_calls: [], citations };
   });
@@ -163,15 +167,18 @@ it("saves an answer too long and too well cited to store whole, keeping the cita
   expect(text).toContain("End [260].");
   const [, , , stored, , storedCitations] = mocks.appendExchange.mock.calls[0];
   expect(stored.length).toBeLessThanOrEqual(MAX_STORED_MESSAGE);
-  expect(stored.startsWith("Start [250] and [3].")).toBe(true);
-  expect(stored.endsWith(ANSWER_CUT_MARKER)).toBe(true);
+  expect(stored.endsWith(`${ANSWER_CUT_MARKER}${SOURCES_LEFT_OUT_NOTE}`)).toBe(true);
   expect(() => citationListSchema.parse(storedCitations)).not.toThrow();
-  const kept = storedCitations.map((c: { index: number }) => c.index);
-  expect(kept).toHaveLength(200);
-  expect(kept).toContain(250);
-  expect(kept).toContain(3);
-  // The cut answer no longer references [260], so it goes with the unreferenced ones.
-  expect(kept).not.toContain(260);
+  const kept: number[] = storedCitations.map((c: { index: number }) => c.index);
+  // The cut answer no longer references [260], so it goes first with the unreferenced
+  // ones; of the 231 it references, the highest numbers go next.
+  expect(kept).toEqual(referenced.slice(0, 200));
+  // Every marker of the stored answer still has its citation: the numbers left out are
+  // taken out of it.
+  const storedReferences = [...citationMarkers(stored)].flatMap((m) => m.references.map(Number));
+  expect(storedReferences.filter((n) => !kept.includes(n))).toEqual([]);
+  expect(stored.startsWith("Start and [3]. [1] [2]")).toBe(true);
+  expect(stored).toContain("[199] [200] word");
 });
 
 it("sends the answer when the deadline passes while the exchange is being saved", async () => {

@@ -155,6 +155,26 @@ describe("PUT /api/plan", () => {
     expect(savePlan).toHaveBeenLastCalledWith("u1", PLAN);
   });
 
+  // This certificate's calendar page has a checklist that parses to no years, so no tick can be
+  // checked against it; saving must not delete the student's ticks.
+  it("keeps every tick as sent when the major's checklist can't be parsed", async () => {
+    const major = "educ-teacher-librarianship-certificate";
+    const entry = await programById(major);
+    const records = await (await plannerData()).records();
+    const url = [entry?.url ?? "", ...(entry?.source_urls ?? [])].find((u) => records.has(u)) ?? "";
+    expect(url).not.toBe("");
+    expect(parseProgramYears(records.get(url)?.text ?? "").years).toEqual([]);
+    const ticks = [`${url}::First Year::EDUC 500`, "older-client-key"];
+    const plan = { ...PLAN, major, checkedRequirements: [...ticks, ticks[0]] };
+    expect((await PUT(req({ method: "PUT", body: JSON.stringify(plan) }))).status).toBe(204);
+    expect(savePlan).toHaveBeenCalledWith("u1", { ...plan, checkedRequirements: ticks });
+
+    // A minor alongside it doesn't make the major's ticks checkable.
+    const minor = "arts-african-studies-minor";
+    await PUT(req({ method: "PUT", body: JSON.stringify({ ...plan, minor }) }));
+    expect(savePlan).toHaveBeenLastCalledWith("u1", { ...plan, minor, checkedRequirements: ticks });
+  });
+
   it("400 when a plan sends more ticked requirements than the schema allows", async () => {
     const plan = { ...PLAN, checkedRequirements: Array.from({ length: 3001 }, (_, i) => `k${i}`) };
     expect((await PUT(req({ method: "PUT", body: JSON.stringify(plan) }))).status).toBe(400);

@@ -72,10 +72,14 @@ it("rewrites a bracket of several long refs instead of leaking them", () => {
   expect(chunks.map((c) => s.push(c)).join("") + s.flush()).toBe("Fees [1, 2, 3, 4].");
 });
 
-it("streams a stray [ straight through once it can't be a marker", () => {
+it("holds a stray [ only until a newline or the end, then sends it as written", () => {
   const s = new CitationStream(map());
+  // A ref may still come anywhere in an open bracket, so it is held, but never past its line.
   expect(s.push("Array [")).toBe("Array ");
-  expect(s.push("0 and more")).toBe("[0 and more");
+  expect(s.push("0 and more")).toBe("");
+  expect(s.push("\nnext")).toBe("[0 and more\nnext");
+  const t = new CitationStream(map());
+  expect(t.push("Array [0 and more") + t.flush()).toBe("Array [0 and more");
 });
 
 it("reads course refs however the model spells them", () => {
@@ -151,4 +155,165 @@ it("keeps text in a long streamed bracket and lets a long bracket without refs t
 
   const prose = `Notes [k: ${"word ".repeat(1200)}] end.`;
   expect(streamed(map(), prose, 64)).toBe(prose);
+});
+
+/** A ref these tests cite, shown raw. */
+const RAW_REF = /\b[cd]:|CPSC|doc\//;
+/** Brackets that hold no ref, which every path keeps as written. */
+const PROSE = "See [see note], array[0] and [1, 2].";
+
+/** Checks a text's rewrite and its stream in chunks of 1, 3 and the whole text: `want` when given, raw-free always. */
+const expectRawFree = (text: string, want?: string) => {
+  const outs = [map().rewrite(text), ...[1, 3, text.length].map((size) => streamed(map(), text, size))];
+  for (const out of outs) {
+    expect(out).not.toMatch(RAW_REF);
+    if (want !== undefined) expect(out).toBe(want);
+  }
+  return outs;
+};
+
+it("rewrites a bracket the answer ends without closing", () => {
+  const cases: [string, string][] = [
+    [`${PROSE} Take [c:CPSC 110`, `${PROSE} Take [1]`],
+    [`${PROSE} Take [c:CPSC 110.`, `${PROSE} Take [1].`],
+    [`${PROSE} Take [c:CPSC 110 first`, `${PROSE} Take [1] first`],
+    [`${PROSE} Take [c:CPSC 110, d:doc/7, see the note`, `${PROSE} Take [1, 2] (see the note)`],
+    // Refs the model stopped writing, or never read, are dropped.
+    [`${PROSE} Take [c:CPSC 1`, `${PROSE} Take `],
+    [`${PROSE} Take [d:doc/`, `${PROSE} Take `],
+    [`${PROSE} Take [c:MATH 999 first`, `${PROSE} Take  first`],
+    [`${PROSE} Take [c:`, `${PROSE} Take `],
+  ];
+  for (const [text, want] of cases) expectRawFree(text, want);
+  // An unclosed bracket that doesn't open with a ref prefix is prose.
+  expect(streamed(map(), "Note [x:later", 3)).toBe("Note [x:later");
+  expect(map().rewrite("Note [see later")).toBe("Note [see later");
+});
+
+it("rewrites a bracket a newline cuts short", () => {
+  expectRawFree(`Take [c:CPSC 110\n${PROSE}`, `Take [1]\n${PROSE}`);
+  expectRawFree(`Take [c:CPSC 110, see the note\nNext [d:doc/7].`, `Take [1] (see the note)\nNext [2].`);
+  expectRawFree(`Take [d:doc/\n${PROSE}`, `Take \n${PROSE}`);
+  expect(map().rewrite("A [k: deadline]\n[x:later\nB")).toBe("A [k: deadline]\n[x:later\nB");
+});
+
+it("rewrites a bracket a second [ cuts short", () => {
+  expectRawFree(`Take [c:CPSC 110 [d:doc/7] and ${PROSE}`, `Take [1] [2] and ${PROSE}`);
+  expectRawFree(`Take [c:CPSC 1 [see note] then`, `Take  [see note] then`);
+  expectRawFree(`Take [c:CPSC 110, [d:doc/7 array[0]`, `Take [1] [2] array[0]`);
+});
+
+it("rewrites a bracket past the stream hold with no separator to cut at", () => {
+  const words = "word ".repeat(1000).trim();
+  for (const end of ["]", "\n", ""]) {
+    const [rewritten, ...streams] = expectRawFree(`${PROSE} Take [c:CPSC 110 ${words}${end} done.`);
+    expect(rewritten).toBe(
+      end === "]" ? `${PROSE} Take [1] (${words}) done.` : `${PROSE} Take [1] ${words}${end} done.`,
+    );
+    for (const out of streams) {
+      expect(out.startsWith(`${PROSE} Take [1]`)).toBe(true);
+      expect(out.match(/word/g)).toHaveLength(1000);
+      // A chunked stream sends the words as a bracket of their own once they outgrow the hold.
+      expect(out).toMatch(new RegExp(`word${end === "]" ? "[)\\]]" : end} done\\.$`));
+    }
+  }
+});
+
+it("rewrites a bracket past the stream hold whose text before the cut holds no ref", () => {
+  const words = "word ".repeat(1000).trim();
+  for (const end of ["]", "\n", ""]) {
+    const text = `${PROSE} Notes [k: note, ${words}, d:doc/7, c:CPSC 999${end} done.`;
+    const [rewritten, ...streams] = expectRawFree(text);
+    expect(rewritten).toBe(`${PROSE} Notes [1] (k: note, ${words})${end === "]" ? "" : end} done.`);
+    for (const out of streams) {
+      expect(out).toContain("k: note,");
+      expect(out.match(/word/g)).toHaveLength(1000);
+      // Whole, the bracket reads as the rewrite does; in chunks the words go out as written and the refs after.
+      expect(out).toMatch(new RegExp(`(?:word\\)|word\\]\\[1\\])${end === "]" ? "" : end} done\\.$`));
+    }
+  }
+  // Long text in a bracket with no ref still goes out as written.
+  const prose = `Notes [k: note, ${words}; more] end.`;
+  expect(map().rewrite(prose)).toBe(prose);
+  for (const size of [1, 3, prose.length]) expect(streamed(map(), prose, size)).toBe(prose);
+});
+
+it("rewrites refs that follow prose inside a bracket", () => {
+  const cases: [string, string][] = [
+    ["Take [note, c:CPSC 110] first.", "Take [1] (note) first."],
+    ["Take [see c:CPSC 110] first.", "Take [1] (see) first."],
+    ["Take [e.g. d:doc/abc; c:CPSC 110] first.", "Take [1] (e.g.) first."],
+    ["Take [see c:CPSC 110 and d:doc/7 for both] first.", "Take [1, 2] (see and for both) first."],
+    ["Take [see c:CPSC 999 here] first.", "Take [see here] first."],
+    ["Take [c:CPSC 999 first].", "Take [first]."],
+  ];
+  for (const [text, want] of cases) expectRawFree(text, want);
+  // Brackets with no ref in them stay as written, whole and streamed.
+  for (const prose of [PROSE, "Open [see h:mm, e:g] or [k: deadline] or [s: 24 seats]."]) expectRawFree(prose, prose);
+});
+
+it("rewrites refs that follow prose in a bracket cut short", () => {
+  const cases: [string, string][] = [
+    [`${PROSE} Take [note, c:CPSC 110`, `${PROSE} Take [1] (note)`],
+    [`${PROSE} Take [see c:CPSC 110 first`, `${PROSE} Take [1] (see) first`],
+    [`${PROSE} Take [e.g. d:doc/abc; c:CPSC 110\nNext`, `${PROSE} Take [1] (e.g.)\nNext`],
+    [`${PROSE} Take [see c:CPSC 110 [d:doc/7] then`, `${PROSE} Take [1] (see) [2] then`],
+    // A ref the model stopped writing after prose is dropped too.
+    [`${PROSE} Take [see c:CPSC 1`, `${PROSE} Take [see]`],
+    [`${PROSE} Take [see d:doc/`, `${PROSE} Take [see]`],
+  ];
+  for (const [text, want] of cases) expectRawFree(text, want);
+  expect(map().rewrite("Note [see later")).toBe("Note [see later");
+});
+
+it("rewrites a ref after long prose in a bracket past the stream hold", () => {
+  const words = "word ".repeat(1000).trim();
+  for (const end of ["]", "\n", ""]) {
+    const text = `${PROSE} Notes [see ${words} c:CPSC 110 and d:doc/abc${end} done.`;
+    const [rewritten, ...streams] = expectRawFree(text);
+    expect(rewritten).toContain("[1]");
+    for (const out of streams) {
+      expect(out).toContain("[1]");
+      expect(out.match(/word/g)).toHaveLength(1000);
+    }
+  }
+});
+
+it("keeps prose that opens like a ref in a bracket cut short", () => {
+  // Only a well-formed ref, or one the model stopped writing ("c:CPSC 1"), is dropped from a cut-off bracket.
+  // Words after a prefix that no id could start with stay, so "[c:CPSC 1 echo" also stays as written.
+  for (const text of [
+    "Times are [h:mm format\nNext",
+    "A [k: deadline",
+    "Answer [c: 3 credits\nok",
+    "See [b:note",
+    "[e:g later",
+    "Use [s: 24 seats] or [s: 24 seats",
+    "Take [c:CPSC 1 echo",
+  ]) {
+    expect(map().rewrite(text)).toBe(text);
+    for (const size of [1, 3, text.length]) expect(streamed(map(), text, size)).toBe(text);
+  }
+});
+
+it("rewrites long brackets of short refs quickly", () => {
+  const known = Array.from({ length: 300 }, (_, i) => `t:tuition|Program ${i}|international|2026`);
+  const m = () => {
+    const out = map();
+    out.learn({ results: known.map((ref, i) => ({ ref, title: `Tuition ${i}` })) }, "search");
+    return out;
+  };
+  const texts = ["t:a ", "p:x ", "r:a ", "r:A>B "].map((word) => `[${word.repeat(50_000)}`);
+  texts.push(Array.from({ length: 4000 }, (_, i) => `Fees [${known[i % 300]}, c:CPSC 110] and [see note] `).join(""));
+  for (const text of texts) {
+    expect(text.length).toBeGreaterThan(150_000);
+    let start = performance.now();
+    const whole = m().rewrite(text);
+    expect(performance.now() - start).toBeLessThan(300);
+    start = performance.now();
+    const out = streamed(m(), text, 20);
+    expect(performance.now() - start).toBeLessThan(300);
+    // "t:a", "p:x" and "r:a" are no ids, so they stay; "r:A>B" and the cited refs are rewritten.
+    for (const result of [whole, out]) expect(result).not.toMatch(/c:CPSC|t:tuition|r:A>B/);
+  }
 });

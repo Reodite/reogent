@@ -3,7 +3,7 @@
 
 import type { SearchClient, ToolSpec } from "@/src/server/core/types";
 import { KINDS, parseRef, ref } from "./refs";
-import { get, HOURS_ID, parseCostId, run, search, TYPES, type SearchInput } from "./sources";
+import { get, HOURS_ID, parseCostId, run, search, TYPES, withSignal, type SearchInput } from "./sources";
 import { getUserRecord, proposePlanEdits, type StudentRecords } from "./user";
 
 type Rec = Record<string, unknown>;
@@ -235,15 +235,20 @@ export interface Student {
   now?: Date;
 }
 
-/** Runs one tool call. `signal` stops its lookups once the caller gives up, e.g. on a tool timeout. */
+/**
+ * Runs one tool call. `signal` cancels its Meilisearch requests once the caller gives up, e.g.
+ * on a tool timeout, and fails each later lookup before it is sent.
+ */
 export async function executeTool(
   name: string,
   input: Rec,
-  s: SearchClient,
+  client: SearchClient,
   student: Student = {},
   signal?: AbortSignal,
 ): Promise<ToolOutcome> {
   const records = student.records ?? {};
+  // Every request this call makes, plan progress and plan edits included, carries the signal.
+  const s = withSignal(client, signal);
   try {
     signal?.throwIfAborted();
     switch (name) {
@@ -308,7 +313,9 @@ export async function executeTool(
           error: true,
         };
     }
-  } catch (error) {
+  } catch (thrown) {
+    // After an abort a lookup fails as a network error; report why the call stopped instead.
+    const error = signal?.aborted ? signal.reason : thrown;
     return { result: { error: error instanceof Error ? error.message : String(error) }, error: true };
   }
 }

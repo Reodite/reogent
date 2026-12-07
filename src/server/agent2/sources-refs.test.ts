@@ -105,6 +105,7 @@ it("builds cost refs that survive a missing student type and a query with separa
   expect(stubs.widget).toHaveBeenCalledWith(
     { type: "tuition", program_slug: "Science | Arts", student_type: "international", cohort_year: 2026 },
     client,
+    undefined,
   );
 });
 
@@ -113,7 +114,7 @@ it("takes the tuition year in Vancouver time", async () => {
   await executeTool("search", { query: "Bachelor of Arts", type: "cost", filter: "student:domestic" }, client, {
     now: new Date("2027-01-01T03:00:00Z"),
   });
-  expect(stubs.costs).toHaveBeenCalledWith(expect.objectContaining({ cohort_year: 2026 }), client);
+  expect(stubs.costs).toHaveBeenCalledWith(expect.objectContaining({ cohort_year: 2026 }), client, undefined);
 });
 
 it("refuses ref ids that aren't document ids before they reach Meilisearch", async () => {
@@ -133,13 +134,13 @@ it("refuses ref ids that aren't document ids before they reach Meilisearch", asy
 it("reads a part named after # in the ref, as show does", async () => {
   const out = await executeTool("get", { ref: "c:CPSC 110#grades" }, client);
   expect(out.error).toBeUndefined();
-  expect(stubs.course).toHaveBeenCalledWith({ course_code: "CPSC 110", include_grades: true }, client);
+  expect(stubs.course).toHaveBeenCalledWith({ course_code: "CPSC 110", include_grades: true }, client, undefined);
   expect(out.result).toMatchObject({ ref: "c:CPSC 110", part: "grades", grade_avg: 75 });
 });
 
 it("pages through course search and says where the 50-course cap stops it", async () => {
   const first = await executeTool("search", { query: "cpsc", type: "course" }, client);
-  expect(stubs.courses).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 6 }), client);
+  expect(stubs.courses).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 6 }), client, undefined);
   expect(first.result).toMatchObject({ more: "offset 5" });
 
   const last = await executeTool("search", { query: "cpsc", type: "course", offset: 45 }, client);
@@ -172,7 +173,7 @@ it("answers search arguments of the wrong type with a clear error", async () => 
 it("shows refs passed as one string and says why records without cards aren't shown", async () => {
   const one = await executeTool("show", { refs: "c:CPSC 110" }, client);
   expect(one.result.shown).toBe(1);
-  expect(stubs.widget).toHaveBeenCalledWith({ type: "course", course: "CPSC 110" }, client);
+  expect(stubs.widget).toHaveBeenCalledWith({ type: "course", course: "CPSC 110" }, client, undefined);
 
   const none = await executeTool("show", { refs: ["f:12", "h:abc", "d:doc/7"] }, client);
   expect(none.result.not_shown).toEqual([

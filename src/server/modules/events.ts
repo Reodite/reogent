@@ -143,7 +143,7 @@ export const events: DatasetModule = {
           },
         },
       },
-      async execute(input) {
+      async execute(input, _search, signal) {
         const params: Record<string, string> = {
           per_page: String(Math.min(Math.max(Number(input.limit) || 10, 1), 30)),
         };
@@ -158,6 +158,8 @@ export const events: DatasetModule = {
         }
         if (input.query) params.search = String(input.query);
         if (input.category) params.categories = await categorySlug(String(input.category));
+        // Live reads are shared and memoized, so an abort can't cancel one; it stops the next.
+        signal?.throwIfAborted();
         const { events: hits } = await eventPage(params);
         if (hits.length === 0) throw new Error(`No events matched "${input.query ?? ""}"`);
         return { events: hits.map((e) => ({ ...e, text: e.text.slice(0, 400) })) };

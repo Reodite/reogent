@@ -247,12 +247,20 @@ export function fitActivity(activity: ActivityBlock[], citations?: Citation[] | 
 }
 
 /** Cuts an answer longer than one stored message holds, ending it with a marker instead of
- * losing it. A citation marker or a character cut in half is left out. */
-export function fitAnswer(message: string): string {
-  if (message.length <= MAX_STORED_MESSAGE) return message;
-  let cut = message.slice(0, MAX_STORED_MESSAGE - ANSWER_CUT_MARKER.length);
+ * losing it. A citation marker or a character cut in half is left out. `reserve` keeps that
+ * many more characters free, for a note added after it. */
+export function fitAnswer(message: string, reserve = 0): string {
+  if (message.length + reserve <= MAX_STORED_MESSAGE) return message;
+  let cut = message.slice(0, MAX_STORED_MESSAGE - ANSWER_CUT_MARKER.length - reserve);
   if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   return cut.replace(/\[[\d,\s]*$/, "").trimEnd() + ANSWER_CUT_MARKER;
+}
+
+/** Cuts text to at most `max` UTF-16 code units without splitting a character. */
+function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 /** Makes one citation storable: a long label is cut, then a detail or source link the
@@ -262,7 +270,7 @@ function fitCitation(citation: Citation): Citation | undefined {
   if (fits(citation)) return citation;
   const fitted =
     typeof citation.label === "string" && citation.label.length > 1024
-      ? { ...citation, label: citation.label.slice(0, 1024) }
+      ? { ...citation, label: cutText(citation.label, 1024) }
       : citation;
   if (fits(fitted)) return fitted;
   const { detail: _detail, ...withoutDetail } = fitted;
@@ -271,43 +279,140 @@ function fitCitation(citation: Citation): Citation | undefined {
   return fits(bare) ? bare : undefined;
 }
 
-/** Shrinks an answer's citations to what one stored answer can hold, so a turn that cited a
- * lot is saved rather than lost. Citations the answer doesn't reference go first, then the
- * highest numbers; the rest keep their numbers, so the answer's markers still match. */
-export function fitCitations(citations: Citation[] | null | undefined, message: string): Citation[] | null {
-  if (!citations) return null;
+/** The longest label a referenced citation keeps when citations are shrunk to fit. */
+const SHRUNK_LABEL = 160;
+
+/** Ways to make a referenced citation smaller, least lost first: its provenance tooltip,
+ * then most of a long label, then its link. */
+const shrinkSteps: ((citation: Citation) => Citation)[] = [
+  ({ detail: _detail, ...rest }) => rest,
+  (citation) => ({ ...citation, label: cutText(citation.label, SHRUNK_LABEL) }),
+  ({ source_url: _url, ...rest }) => rest,
+];
+
+/** Ends a stored answer that lost some of its sources to fit storage. */
+export const SOURCES_LEFT_OUT_NOTE = "\n\n(Some sources were left out when this answer was saved.)";
+
+function fitCitationList(citations: Citation[], message: string): { citations: Citation[]; dropped: Set<number> } {
   const referenced = new Set<number>();
   for (const marker of citationMarkers(message)) for (const n of marker.references) referenced.add(Number(n));
-  const fitted = citations.flatMap((citation) => fitCitation(citation) ?? []);
+  const kept: (Citation | undefined)[] = citations.map((citation) => fitCitation(citation));
   // Each citation also costs the comma that separates it from the next.
-  const size = (citation: Citation) => jsonBytes(citation) + 1;
-  let total = jsonBytes({ activity: null, citations: [] }) + fitted.reduce((n, c) => n + size(c), 0);
-  const kept = new Set(fitted);
-  const dropOrder = [
-    ...fitted.filter((c) => !referenced.has(c.index)).reverse(),
-    ...fitted.filter((c) => referenced.has(c.index)).reverse(),
-  ];
-  for (const citation of dropOrder) {
-    if (kept.size <= MAX_CITATIONS && total <= MAX_MESSAGE_METADATA_BYTES) break;
-    kept.delete(citation);
-    total -= size(citation);
+  const size = (citation: Citation | undefined) => (citation ? jsonBytes(citation) + 1 : 0);
+  let total = jsonBytes({ activity: null, citations: [] }) + kept.reduce((n, c) => n + size(c), 0);
+  let count = kept.filter(Boolean).length;
+  const fits = () => count <= MAX_CITATIONS && total <= MAX_MESSAGE_METADATA_BYTES;
+  const drop = (i: number) => {
+    total -= size(kept[i]);
+    count--;
+    kept[i] = undefined;
+  };
+  // Positions from the highest number down: unreferenced ones, then referenced ones.
+  const order = kept.map((_, i) => i).reverse();
+  const unreferenced = order.filter((i) => kept[i] && !referenced.has(kept[i].index));
+  const referencedOrder = order.filter((i) => kept[i] && referenced.has(kept[i].index));
+
+  for (const i of unreferenced) {
+    if (fits()) break;
+    drop(i);
   }
-  return fitted.filter((citation) => kept.has(citation));
+  // Only so many can be stored, however small.
+  for (const i of referencedOrder) {
+    if (count <= MAX_CITATIONS) break;
+    drop(i);
+  }
+  // Referenced citations lose details before any more of them is dropped, so the answer's
+  // markers keep their sources.
+  for (const step of shrinkSteps) {
+    for (const i of referencedOrder) {
+      if (total <= MAX_MESSAGE_METADATA_BYTES) break;
+      const before = kept[i];
+      if (!before) continue;
+      const after = step(before);
+      total += size(after) - size(before);
+      kept[i] = after;
+    }
+  }
+  for (const i of referencedOrder) {
+    if (fits()) break;
+    if (kept[i]) drop(i);
+  }
+  const fitted = kept.filter((citation): citation is Citation => citation !== undefined);
+  const keptIndexes = new Set(fitted.map((citation) => citation.index));
+  const dropped = new Set(citations.map((citation) => citation.index).filter((n) => !keptIndexes.has(n)));
+  return { citations: fitted, dropped };
+}
+
+/** Shrinks an answer's citations to what one stored answer can hold, so a turn that cited a
+ * lot is saved rather than lost. Citations the answer doesn't reference go first, from the
+ * highest number; then referenced ones lose their details, labels and links; only then are
+ * referenced ones dropped, from the highest number. The rest keep their numbers, so the
+ * answer's markers still match; `fitExchange` takes dropped ones out of the answer. */
+export function fitCitations(citations: Citation[] | null | undefined, message: string): Citation[] | null {
+  return citations ? fitCitationList(citations, message).citations : null;
+}
+
+const isBlank = (char: string | undefined) => char === " " || char === "\t";
+const endsClause = (char: string | undefined) => char === undefined || /[\r\n.,;:!?)\]}"'”’]/.test(char);
+
+/** Takes the numbers in `dropped` out of an answer's citation markers. A marker left with
+ * none is removed with the space before it, so the prose reads as if it was never there;
+ * other text and the numbers kept are left as they were. */
+export function dropCitationMarkers(message: string, dropped: ReadonlySet<number>): string {
+  if (dropped.size === 0) return message;
+  let text = message;
+  // From the end, so the offsets of earlier markers stay where they were.
+  for (const marker of [...citationMarkers(message)].reverse()) {
+    const keep = marker.references.filter((n) => !dropped.has(Number(n)));
+    const start = marker.start;
+    const end = start + marker.text.length;
+    if (keep.length === marker.references.length) continue;
+    if (keep.length > 0) {
+      // Spaced like the original, and never longer than it.
+      const separator = /,[ \t]*\d/.test(marker.text) && !/,\d/.test(marker.text) ? ", " : ",";
+      text = `${text.slice(0, start)}[${keep.join(separator)}]${text.slice(end)}`;
+      continue;
+    }
+    let before = start;
+    while (isBlank(text[before - 1])) before--;
+    let after = end;
+    while (isBlank(text[after])) after++;
+    const next = text[after];
+    let cut: [number, number];
+    if (before === 0 || text[before - 1] === "\n")
+      cut = [start, after]; // keep indentation
+    else if (next === undefined || next === "\n" || next === "\r")
+      cut = [before, end]; // keep a line break's spaces
+    else if (endsClause(next)) cut = [before, after];
+    else if (before < start && after > end) cut = [before, end];
+    else cut = [start, end];
+    text = text.slice(0, cut[0]) + text.slice(cut[1]);
+  }
+  return text;
 }
 
 /** Fits a whole answer to what storage holds: the text, its citations, then its activity in
- * the room the citations leave. The input is left as it was. */
+ * the room the citations leave. Markers of citations left out are taken out of the text, and
+ * a note says some sources were left out. The input is left as it was. */
 export function fitExchange(
   message: string,
   activity: ActivityBlock[],
   citations: Citation[] | null | undefined,
 ): { message: string; activity: ActivityBlock[]; citations: Citation[] | null } {
-  const answer = fitAnswer(message);
-  const fittedCitations = fitCitations(citations, answer);
+  let answer = fitAnswer(message);
+  const fitted = citations ? fitCitationList(citations, answer) : { citations: null, dropped: new Set<number>() };
+  if (fitted.dropped.size > 0) {
+    answer = dropCitationMarkers(answer, fitted.dropped);
+    if (answer.length + SOURCES_LEFT_OUT_NOTE.length > MAX_STORED_MESSAGE) {
+      // A shorter cut only references fewer of the citations kept.
+      answer = dropCitationMarkers(fitAnswer(message, SOURCES_LEFT_OUT_NOTE.length), fitted.dropped);
+    }
+    answer += SOURCES_LEFT_OUT_NOTE;
+  }
   return {
     message: answer,
-    activity: activity.length > 0 ? fitActivity(activity, fittedCitations) : [],
-    citations: fittedCitations,
+    activity: activity.length > 0 ? fitActivity(activity, fitted.citations) : [],
+    citations: fitted.citations,
   };
 }
 

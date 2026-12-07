@@ -59,3 +59,34 @@ it("reports a ticked requirement apart from one a completed course meets", async
   expect(status(open)).toBe("missing");
   expect(String((out.major as { ticked?: string }).ticked)).toContain("student's own word");
 });
+
+// This certificate's calendar page has a checklist, but it parses to no years.
+const UNPARSED = "educ-teacher-librarianship-certificate";
+
+it("keeps every tick as sent when a plan program's checklist parses to nothing", async () => {
+  const entry = await programById(UNPARSED);
+  const records = await (await plannerData()).records();
+  const url = [entry?.url ?? "", ...(entry?.source_urls ?? [])].find((u) => records.has(u)) ?? "";
+  expect(url).not.toBe("");
+  expect(parseProgramYears(records.get(url)?.text ?? "").years).toEqual([]);
+  const ticks = [`${url}::First Year::LIBE 465`, "made-up"];
+  // Deduped and capped, but nothing is judged against a checklist that couldn't be read.
+  expect(await knownCheckedRequirements([...ticks, ticks[0]], UNPARSED, null)).toEqual(ticks);
+  const many = Array.from({ length: MAX_CHECKED_REQUIREMENTS + 5 }, (_, i) => `k${i}`);
+  expect(await knownCheckedRequirements(many, UNPARSED, null)).toHaveLength(MAX_CHECKED_REQUIREMENTS);
+
+  // A readable checklist alongside it can't vouch for the unreadable one's ticks either.
+  const { url: readableUrl, year, items } = await checklist();
+  const real = requirementKey(readableUrl, year, items[0]);
+  expect(await knownCheckedRequirements([real, ...ticks], MAJOR, null)).toEqual([real]);
+  expect(await knownCheckedRequirements([real, ...ticks], MAJOR, UNPARSED)).toEqual([real, ...ticks]);
+});
+
+it("says an unreadable checklist can't be checked rather than listing no requirements", async () => {
+  const plan = { major: UNPARSED, minor: null, years: [], checkedRequirements: [] };
+  const out = await planProgress(plan, noCredits, 2, new Date("2026-12-05T20:00:00Z"));
+  expect(out.major).toEqual({
+    program: expect.stringContaining("Teacher Librarianship"),
+    note: expect.stringContaining("couldn't be read"),
+  });
+});
