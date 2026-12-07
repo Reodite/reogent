@@ -5,6 +5,12 @@
 // and highlight publication for the map via the walking_distance renderer.
 import { ChatComposerFrame, ChatFrame } from "@/src/components/chat/chat-frame";
 import { ChatInput, type ChatInputHandle } from "@/src/components/chat/chat-input";
+import {
+  ChatAnswerContext,
+  ChatPlanCardIdsContext,
+  ChatPlanCardsContext,
+  ChatReplyContext,
+} from "@/src/components/chat/chat-reply-context";
 import { useChatShell } from "@/src/components/chat/chat-shell-context";
 import {
   AssistantMessage,
@@ -157,6 +163,69 @@ function FollowUpChips({ onSend, followUps }: { onSend: (text: string) => void; 
   );
 }
 
+interface QueuedReply {
+  text: string;
+  /** The conversationKey and session id that showed when the card was pressed. */
+  conversation: number;
+  session: string;
+}
+
+/** How many plan-change cards an assistant message shows: its edit_plan calls that proposed edits. */
+function planCardCount(activity: ActivityBlock[] | undefined): number {
+  return (activity ?? []).filter((block) => {
+    if (block.type !== "tool_call" || block.content !== "edit_plan" || isToolError(block.result)) return false;
+    const edits = (block.result as { edits?: unknown } | undefined)?.edits;
+    return Array.isArray(edits) && edits.length > 0;
+  }).length;
+}
+
+/** A short, stable digest of a string (53-bit cyrb53), for naming a card by its changes. */
+function digest(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+type PlanCardIds = Map<string, ReadonlyMap<string, string>>;
+
+/**
+ * Names each plan-change card by message id and call key (as message.tsx keys it), so a card
+ * can remember its press across reloads, where message ids change. A name is the session, a
+ * digest of the card's changes, and how many earlier cards in the conversation proposed the
+ * same changes. Without a saved session there are no names. A message whose names didn't
+ * change keeps the same map, so its cards don't re-render while another message streams.
+ */
+function planCardIds(messages: DisplayMessage[], sessionId: string, previous: PlanCardIds): PlanCardIds {
+  const out: PlanCardIds = new Map();
+  if (!sessionId) return out;
+  const seen = new Map<string, number>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || !message.activity?.length) continue;
+    const ids = new Map<string, string>();
+    condenseActivity(message.activity).forEach((block, idx) => {
+      if (block.type !== "tool_call" || block.content !== "edit_plan" || isToolError(block.result)) return;
+      const edits = (block.result as { edits?: unknown } | undefined)?.edits;
+      if (!Array.isArray(edits) || !edits.length) return;
+      const changes = digest(JSON.stringify(edits));
+      const count = seen.get(changes) ?? 0;
+      seen.set(changes, count + 1);
+      ids.set(`${message.id}:tc-${idx}`, `${sessionId}:${changes}:${count}`);
+    });
+    if (!ids.size) continue;
+    const before = previous.get(message.id);
+    const same = before?.size === ids.size && [...ids].every(([key, id]) => before.get(key) === id);
+    out.set(message.id, same && before ? before : ids);
+  }
+  return out;
+}
+
 function toConversation(messages: DisplayMessage[]): ChatMessage[] {
   return messages.map(({ role, content }) => ({ role, content }));
 }
@@ -182,6 +251,10 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
     consumeAskAi,
   } = useChatShell();
   const lastNewChatNonce = useRef(newChatNonce);
+  // Counts new-chat resets, so a card's reply can tell its conversation has gone.
+  const [conversationKey, setConversationKey] = useState(0);
+  const conversationKeyRef = useRef(0);
+  const [queuedReplies, setQueuedReplies] = useState<QueuedReply[]>([]);
 
   const [historyState, setHistoryState] = useState<HistoryState>("loading");
   const [historyNonce, setHistoryNonce] = useState(0);
@@ -264,6 +337,9 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
   useEffect(() => {
     if (newChatNonce === lastNewChatNonce.current) return;
     lastNewChatNonce.current = newChatNonce;
+    conversationKeyRef.current += 1;
+    setConversationKey(conversationKeyRef.current);
+    setQueuedReplies([]);
     serverSessionReceived.current = false;
     pendingRetry.current = null;
     setSendError(null);
@@ -454,16 +530,12 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
             onToolEnd(name, result) {
               if (!alive.current) return;
               agentAudio(isToolError(result) ? "toolFailure" : "toolComplete");
-              for (let i = activity.length - 1; i >= 0; i--) {
-                if (
-                  activity[i].type === "tool_call" &&
-                  activity[i].content === name &&
-                  activity[i].result === undefined
-                ) {
-                  activity[i] = { ...activity[i], result };
-                  break;
-                }
-              }
+              // Calls of a step start together and finish in the same order, so a result
+              // belongs to the oldest unfinished call with its name.
+              const i = activity.findIndex(
+                (a) => a.type === "tool_call" && a.content === name && a.result === undefined,
+              );
+              if (i !== -1) activity[i] = { ...activity[i], result };
               updateMessage({ activity: [...activity] });
             },
             onTextClear() {
@@ -602,6 +674,51 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
     consumeAskAi();
   }, [askAiRequest, historyState, sending, send, consumeAskAi]);
 
+  // Replies a card sends for the student (e.g. Allow on a plan change) wait for the answer
+  // in progress to finish, then go out in order. Each belongs to the conversation that showed
+  // when its card was pressed: a card may finish after a new chat started, and its reply
+  // must not land there.
+  const isCurrentReply = useCallback(
+    (entry: QueuedReply) =>
+      entry.conversation === conversationKeyRef.current && (!entry.session || entry.session === sessionIdRef.current),
+    [],
+  );
+  const reply = useCallback(
+    (text: string) => {
+      const entry = { text, conversation: conversationKey, session: sessionId };
+      if (isCurrentReply(entry)) setQueuedReplies((queue) => [...queue, entry]);
+    },
+    [conversationKey, sessionId, isCurrentReply],
+  );
+  useEffect(() => {
+    if (!queuedReplies.length || historyState !== "ready" || sending || abortRef.current) return;
+    const [next, ...rest] = queuedReplies;
+    setQueuedReplies(rest);
+    if (isCurrentReply(next)) send(next.text);
+  }, [queuedReplies, historyState, sending, send, isCurrentReply]);
+
+  // For each assistant message, what the student wrote next (see ChatAnswerContext), so a
+  // card the conversation has moved past can't be pressed again.
+  const answers = useMemo(() => {
+    const out = new Map<string, string | null>();
+    let after: string | null = null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role === "user") after = message.content;
+      else {
+        out.set(message.id, after);
+        after = "";
+      }
+    }
+    return out;
+  }, [messages]);
+
+  const cardIdsRef = useRef<PlanCardIds>(new Map());
+  const cardIds = useMemo(() => {
+    cardIdsRef.current = planCardIds(messages, sessionId, cardIdsRef.current);
+    return cardIdsRef.current;
+  }, [messages, sessionId]);
+
   const retry = useCallback(() => {
     const pending = pendingRetry.current;
     if (!pending) return;
@@ -619,151 +736,158 @@ export function ChatPanel({ sessionId: initialSessionId }: { sessionId: string |
   }, []);
 
   return (
-    <ChatFrame
-      aria-label="Conversation"
-      header={
-        <Heading as="h1" className="min-w-0 truncate">
-          {sessionTitle}
-        </Heading>
-      }
-      scrollRef={scrollRef}
-      messagesBusy={historyState === "loading" || sending}
-      footer={
-        <>
-          <output className="sr-only" aria-live="polite">
-            {announcement}
-          </output>
-          <ErrorBoundary key={newChatNonce} fallback={<ComposerFallback />}>
-            <ChatInput
-              ref={inputRef}
-              disabled={sending || historyState !== "ready"}
-              thinking={sending}
-              showDisclaimer={messages.length > 0}
-              tip={tip}
-              onSend={send}
-              onStop={sending ? stopGenerating : undefined}
-            />
-          </ErrorBoundary>
-        </>
-      }
-    >
-      {historyState === "loading" && (
-        <SkeletonGroup label="Loading conversation" className="h-full">
-          <ChatMessagesSkeleton />
-        </SkeletonGroup>
-      )}
-
-      {historyState === "failed" ? (
-        <RetryState
-          title="Couldn't load this conversation"
-          message="Try again, or start with a fresh chat."
-          onRetry={() => setHistoryNonce((nonce) => nonce + 1)}
-          secondaryAction={
-            <Button variant="primary" data-sound="navigation" onClick={() => navigation.push("/app")}>
-              Start new chat
-            </Button>
-          }
-          className="h-full justify-center px-4"
-        />
-      ) : null}
-
-      <AnimatePresence>
-        {historyState === "ready" && messages.length === 0 && !sending && (
-          <motion.div
-            key="empty-state"
-            initial={prefersReducedMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: prefersReducedMotion ? 0 : 0.15 }}
-            className="flex min-h-full flex-col px-3 text-center sm:px-6"
-          >
-            <div className="m-auto flex w-full max-w-xl flex-col items-center">
-              <span className="bg-surface text-primary flex size-12 items-center justify-center rounded-2xl">
-                <Icon name="school" size={24} />
-              </span>
-              <Heading size="title" className="mt-4">
-                {greeting}
-              </Heading>
-              <p className="text-on-surface-variant mt-2 max-w-80 text-sm leading-relaxed">
-                Courses, tuition, walking routes, study spaces, grades, events, parking — all from real UBC data.
-              </p>
-              <nav aria-label="Suggested questions" className="mt-5 flex w-full flex-wrap justify-center gap-2">
-                {randomSuggestions.map((suggestion, index) => (
-                  <Button
-                    key={suggestion}
-                    variant="outline"
-                    size="pill"
-                    wrap
-                    onClick={() => send(suggestion)}
-                    data-sound="off"
-                    disabled={sending}
-                    style={{ animationDelay: `${index * 60}ms` }}
-                    className="animate-message-in max-w-full min-w-0 text-center"
-                  >
-                    {suggestion}
-                  </Button>
-                ))}
-              </nav>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {historyState === "ready" && messages.length > 0 && (
-        <div role="log" aria-label="Conversation" className="flex min-w-0 flex-col gap-6">
-          {messages.map((message, idx) =>
-            message.role === "user" ? (
-              <UserMessage key={message.id} message={message} />
-            ) : message.content || (message.activity && message.activity.length > 0) ? (
-              <AssistantMessage
-                key={message.id}
-                message={message}
-                showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
+    <ChatReplyContext.Provider value={reply}>
+      <ChatFrame
+        aria-label="Conversation"
+        header={
+          <Heading as="h1" className="min-w-0 truncate">
+            {sessionTitle}
+          </Heading>
+        }
+        scrollRef={scrollRef}
+        messagesBusy={historyState === "loading" || sending}
+        footer={
+          <>
+            <output className="sr-only" aria-live="polite">
+              {announcement}
+            </output>
+            <ErrorBoundary key={newChatNonce} fallback={<ComposerFallback />}>
+              <ChatInput
+                ref={inputRef}
+                disabled={sending || historyState !== "ready"}
+                thinking={sending}
+                showDisclaimer={messages.length > 0}
+                tip={tip}
+                onSend={send}
+                onStop={sending ? stopGenerating : undefined}
               />
-            ) : null,
-          )}
-          <AnimatePresence>
-            {sending &&
-              (!messages.length ||
-                messages[messages.length - 1]?.role !== "assistant" ||
-                (!messages[messages.length - 1]?.content && !messages[messages.length - 1]?.activity?.length)) && (
-                <motion.div
-                  key="typing-indicator"
-                  initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0, transition: { duration: prefersReducedMotion ? 0 : 0.15 } }}
-                  exit={{
-                    opacity: 0,
-                    y: prefersReducedMotion ? 0 : -4,
-                    transition: { duration: prefersReducedMotion ? 0 : 0.12 },
-                  }}
-                >
-                  <TypingIndicator slow={slowResponse} isFirstMessage={messages.length <= 1} />
-                </motion.div>
-              )}
-          </AnimatePresence>
-          {!sending && !sendError && messages.length > 0 && messages[messages.length - 1].role === "assistant" && (
-            <FollowUpChips onSend={send} followUps={messages[messages.length - 1].followUps} />
-          )}
-          {sendError && (
-            <div
-              role="alert"
-              className="animate-message-in border-error/30 bg-error-container/40 flex flex-col items-start justify-between gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-center"
+            </ErrorBoundary>
+          </>
+        }
+      >
+        {historyState === "loading" && (
+          <SkeletonGroup label="Loading conversation" className="h-full">
+            <ChatMessagesSkeleton />
+          </SkeletonGroup>
+        )}
+
+        {historyState === "failed" ? (
+          <RetryState
+            title="Couldn't load this conversation"
+            message="Try again, or start with a fresh chat."
+            onRetry={() => setHistoryNonce((nonce) => nonce + 1)}
+            secondaryAction={
+              <Button variant="primary" data-sound="navigation" onClick={() => navigation.push("/app")}>
+                Start new chat
+              </Button>
+            }
+            className="h-full justify-center px-4"
+          />
+        ) : null}
+
+        <AnimatePresence>
+          {historyState === "ready" && messages.length === 0 && !sending && (
+            <motion.div
+              key="empty-state"
+              initial={prefersReducedMotion ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.15 }}
+              className="flex min-h-full flex-col px-3 text-center sm:px-6"
             >
-              <p id="send-error-msg" className="text-on-surface flex min-w-0 items-center gap-2 text-sm break-words">
-                <Icon name="alert" size={16} className="text-error shrink-0" />
-                {sendError}
-              </p>
-              <div className="flex shrink-0 gap-2">
-                <Button onClick={retry} data-sound="off" disabled={sending} aria-describedby="send-error-msg">
-                  <Icon name="refresh2" size={14} />
-                  Retry
-                </Button>
-                <CloseButton label="Dismiss error" onClick={() => setSendError(null)} />
+              <div className="m-auto flex w-full max-w-xl flex-col items-center">
+                <span className="bg-surface text-primary flex size-12 items-center justify-center rounded-2xl">
+                  <Icon name="school" size={24} />
+                </span>
+                <Heading size="title" className="mt-4">
+                  {greeting}
+                </Heading>
+                <p className="text-on-surface-variant mt-2 max-w-80 text-sm leading-relaxed">
+                  Courses, tuition, walking routes, study spaces, grades, events, parking — all from real UBC data.
+                </p>
+                <nav aria-label="Suggested questions" className="mt-5 flex w-full flex-wrap justify-center gap-2">
+                  {randomSuggestions.map((suggestion, index) => (
+                    <Button
+                      key={suggestion}
+                      variant="outline"
+                      size="pill"
+                      wrap
+                      onClick={() => send(suggestion)}
+                      data-sound="off"
+                      disabled={sending}
+                      style={{ animationDelay: `${index * 60}ms` }}
+                      className="animate-message-in max-w-full min-w-0 text-center"
+                    >
+                      {suggestion}
+                    </Button>
+                  ))}
+                </nav>
               </div>
-            </div>
+            </motion.div>
           )}
-        </div>
-      )}
-    </ChatFrame>
+        </AnimatePresence>
+
+        {historyState === "ready" && messages.length > 0 && (
+          <div role="log" aria-label="Conversation" className="flex min-w-0 flex-col gap-6">
+            {messages.map((message, idx) =>
+              message.role === "user" ? (
+                <UserMessage key={message.id} message={message} />
+              ) : message.content || (message.activity && message.activity.length > 0) ? (
+                <ChatAnswerContext.Provider key={message.id} value={answers.get(message.id) ?? null}>
+                  <ChatPlanCardsContext.Provider value={planCardCount(message.activity)}>
+                    <ChatPlanCardIdsContext.Provider value={cardIds.get(message.id) ?? null}>
+                      <AssistantMessage
+                        message={message}
+                        showAvatar={idx === 0 || messages[idx - 1].role !== "assistant"}
+                      />
+                    </ChatPlanCardIdsContext.Provider>
+                  </ChatPlanCardsContext.Provider>
+                </ChatAnswerContext.Provider>
+              ) : null,
+            )}
+            <AnimatePresence>
+              {sending &&
+                (!messages.length ||
+                  messages[messages.length - 1]?.role !== "assistant" ||
+                  (!messages[messages.length - 1]?.content && !messages[messages.length - 1]?.activity?.length)) && (
+                  <motion.div
+                    key="typing-indicator"
+                    initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0, transition: { duration: prefersReducedMotion ? 0 : 0.15 } }}
+                    exit={{
+                      opacity: 0,
+                      y: prefersReducedMotion ? 0 : -4,
+                      transition: { duration: prefersReducedMotion ? 0 : 0.12 },
+                    }}
+                  >
+                    <TypingIndicator slow={slowResponse} isFirstMessage={messages.length <= 1} />
+                  </motion.div>
+                )}
+            </AnimatePresence>
+            {!sending && !sendError && messages.length > 0 && messages[messages.length - 1].role === "assistant" && (
+              <FollowUpChips onSend={send} followUps={messages[messages.length - 1].followUps} />
+            )}
+            {sendError && (
+              <div
+                role="alert"
+                className="animate-message-in border-error/30 bg-error-container/40 flex flex-col items-start justify-between gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-center"
+              >
+                <p id="send-error-msg" className="text-on-surface flex min-w-0 items-center gap-2 text-sm break-words">
+                  <Icon name="alert" size={16} className="text-error shrink-0" />
+                  {sendError}
+                </p>
+                <div className="flex shrink-0 gap-2">
+                  <Button onClick={retry} data-sound="off" disabled={sending} aria-describedby="send-error-msg">
+                    <Icon name="refresh2" size={14} />
+                    Retry
+                  </Button>
+                  <CloseButton label="Dismiss error" onClick={() => setSendError(null)} />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </ChatFrame>
+    </ChatReplyContext.Provider>
   );
 }

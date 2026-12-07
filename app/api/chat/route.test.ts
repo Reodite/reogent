@@ -102,7 +102,7 @@ describe("chat session ownership", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", session_id: sessionId });
   });
 
-  it.each([false, true])("records each turn's usage even if a later turn fails: %s", async (fail) => {
+  it.each([false, true])("records the turn's usage once, even if the turn fails: %s", async (fail) => {
     mocks.streamAgent.mockImplementation(async function* () {
       yield { type: "usage", totalTokens: 100 };
       yield { type: "usage", totalTokens: 250 };
@@ -111,10 +111,8 @@ describe("chat session ownership", () => {
     });
     const response = await POST(request());
     const body = await response.text();
-    expect(mocks.recordTokenUsage.mock.calls).toEqual([
-      ["u1", 100],
-      ["u1", 250],
-    ]);
+    await vi.waitFor(() => expect(mocks.recordTokenUsage).toHaveBeenCalled());
+    expect(mocks.recordTokenUsage.mock.calls).toEqual([["u1", 350]]);
     expect(body).not.toContain('"type":"usage"');
     expect(mocks.appendExchange).toHaveBeenCalledTimes(fail ? 0 : 1);
   });
@@ -129,10 +127,37 @@ describe("chat session ownership", () => {
 
     const body = await (await POST(request())).text();
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith("token usage write failed", "database unavailable"));
+    expect(mocks.recordTokenUsage).toHaveBeenCalledTimes(3);
 
     expect(body).toContain('"type":"done"');
     expect(body).not.toContain('"type":"error"');
     expect(mocks.appendExchange).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+  });
+
+  it("retries a failed usage write without holding back the answer", async () => {
+    mocks.recordTokenUsage
+      .mockRejectedValueOnce(new Error("primary stepped down"))
+      .mockRejectedValueOnce(new Error("primary stepped down"))
+      .mockResolvedValueOnce(undefined);
+    mocks.streamAgent.mockImplementation(async function* () {
+      yield { type: "usage", totalTokens: 40 };
+      yield { type: "usage", totalTokens: 2 };
+      yield { type: "done", message: "answer", tool_calls: [], citations };
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const body = await (await POST(request())).text();
+    expect(body).toContain('"type":"done"');
+    // The answer arrived before the retries finished.
+    expect(mocks.recordTokenUsage).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.recordTokenUsage).toHaveBeenCalledTimes(3));
+    expect(mocks.recordTokenUsage.mock.calls).toEqual([
+      ["u1", 42],
+      ["u1", 42],
+      ["u1", 42],
+    ]);
+    expect(error).not.toHaveBeenCalledWith("token usage write failed", expect.anything());
     error.mockRestore();
   });
 

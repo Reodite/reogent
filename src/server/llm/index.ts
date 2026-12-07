@@ -34,6 +34,7 @@ export const converse: ConverseFn = (req) => getAdapter().converse(req);
 export function converseStream(req: {
   messages: ConverseMessage[];
   system: string;
+  cacheSystem?: boolean;
   toolSpecs: ToolSpec[];
   forceToolUse?: boolean;
   signal?: AbortSignal;

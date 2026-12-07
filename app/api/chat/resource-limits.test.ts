@@ -137,7 +137,9 @@ describe("chat resource limits", () => {
       resolveAppend();
     }
     const body = await read;
-    expect(body).not.toContain('"type":"done"');
+    // The exchange was saved, so the student still connected gets the answer, not a Retry.
+    expect(body).toContain('"type":"done"');
+    expect(body).not.toContain('"type":"error"');
     const retry = await POST(request());
     expect(retry.status).toBe(200);
     await retry.text();

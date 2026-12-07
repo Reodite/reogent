@@ -202,4 +202,17 @@ describe("readJson", () => {
     expect(input.body?.locked).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("still reports 408 when releasing the reader throws over a read still waiting", async () => {
+    vi.useFakeTimers();
+    const release = vi.spyOn(ReadableStreamDefaultReader.prototype, "releaseLock").mockImplementation(() => {
+      throw new TypeError("Releasing reader with pending read requests");
+    });
+    const input = request(new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => {}) }));
+    const pending = readJson(input);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(((await pending) as Response).status).toBe(408);
+    expect(release).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

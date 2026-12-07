@@ -1,22 +1,65 @@
 import { consumeDailyChatMessage, DAILY_CHAT_LIMIT, recordTokenUsage } from "@/src/server/account";
-import { streamAgent } from "@/src/server/agent/stream";
+import { streamAgent, type StreamEvent } from "@/src/server/agent/stream";
+import { withStoredActivity } from "@/src/server/agent2/history";
+import { streamAgent as streamAgentV2 } from "@/src/server/agent2/loop";
 import { requireUser } from "@/src/server/auth";
-import type { ActivityBlock } from "@/src/server/core/types";
+import type { ActivityBlock, ChatMessage } from "@/src/server/core/types";
 import { validateChatRequest } from "@/src/server/core/validate";
 import { modules } from "@/src/server/modules";
+import { getPlan } from "@/src/server/plans";
 import { getProfile } from "@/src/server/profile";
 import { rateLimitResponse } from "@/src/server/rate-limit";
 import { createCapacityLimit, MAX_TIMER_MS, positiveIntegerEnv } from "@/src/server/resource-limits";
+import { getSchedule } from "@/src/server/schedules";
 import { getSearch } from "@/src/server/search";
 import { appendExchange, canWriteSession, createSession } from "@/src/server/sessions/store";
 import { generateSessionTitle } from "@/src/server/sessions/title";
+import { fitExchange } from "@/src/shared/user-data-schemas";
 import { json, readJson, requireJson, serverError } from "../http";
 
 const MAX_BODY_BYTES = 256 * 1024; // 256 KB
 const CHAT_LIMIT = { windowMs: 60_000, maxRequests: 20 };
 const acquireChat = createCapacityLimit(positiveIntegerEnv("CHAT_MAX_CONCURRENT", 8));
 const CHAT_TIMEOUT_MS = positiveIntegerEnv("CHAT_TIMEOUT_MS", 180_000, MAX_TIMER_MS);
+/** Runs the four-tool harness in src/server/agent2 instead of the original one. */
+const AGENT_V2 = process.env.AGENT_V2 === "true";
 const FAILURE_MESSAGE = "Could not complete the response. Please try again.";
+
+const USAGE_WRITE_ATTEMPTS = 3;
+const USAGE_RETRY_MS = 100;
+
+/** Adds a turn's tokens to the student's total, retrying a failed write with backoff. */
+async function recordTurnUsage(userId: string, totalTokens: number): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await recordTokenUsage(userId, totalTokens);
+      return;
+    } catch (e) {
+      if (attempt >= USAGE_WRITE_ATTEMPTS) {
+        console.error("token usage write failed", e instanceof Error ? e.message : e);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, USAGE_RETRY_MS * 2 ** (attempt - 1)));
+    }
+  }
+}
+
+/** Settles with the promise, or rejects with the abort reason as soon as the signal fires. */
+async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason ?? new Error("Chat setup aborted"));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -69,21 +112,24 @@ export async function POST(request: Request): Promise<Response> {
     const abortOwner = () => owner.abort(request.signal.reason);
     request.signal.addEventListener("abort", abortOwner, { once: true });
     if (request.signal.aborted) abortOwner();
+    // Setup reads race the deadline and the client, so a slow database can't hold a slot.
     // Profile failures only omit prompt defaults; they do not block chat.
     let profile: Awaited<ReturnType<typeof getProfile>>;
-    let rejectProfileOnAbort: (() => void) | undefined;
+    let history: ChatMessage[] = parsed.value.messages;
     try {
-      profile = await Promise.race([
+      profile = await untilAborted(
         getProfile(user.sub).catch((error: unknown) => {
           console.warn("profile load failed", error instanceof Error ? error.message : error);
           return null;
         }),
-        new Promise<never>((_, reject) => {
-          rejectProfileOnAbort = () => reject(owner.signal.reason ?? new Error("Chat setup aborted"));
-          if (owner.signal.aborted) rejectProfileOnAbort();
-          else owner.signal.addEventListener("abort", rejectProfileOnAbort, { once: true });
-        }),
-      ]);
+        owner.signal,
+      );
+      if (AGENT_V2) {
+        history = await untilAborted(
+          withStoredActivity(user.sub, parsed.value.session_id, parsed.value.messages),
+          owner.signal,
+        );
+      }
     } catch (error) {
       clearTimeout(deadline);
       request.signal.removeEventListener("abort", abortOwner);
@@ -91,18 +137,25 @@ export async function POST(request: Request): Promise<Response> {
       if (request.signal.aborted) return new Response(null, { status: 204 });
       if (owner.signal.aborted) return json({ error: FAILURE_MESSAGE }, 504);
       throw error;
-    } finally {
-      if (rejectProfileOnAbort) owner.signal.removeEventListener("abort", rejectProfileOnAbort);
     }
     const encoder = new TextEncoder();
-    let iterator: ReturnType<typeof streamAgent>;
+    let iterator: AsyncIterator<StreamEvent>;
     try {
-      iterator = streamAgent(parsed.value.messages, {
-        modules,
-        search: getSearch(),
-        profile,
-        signal: owner.signal,
-      })[Symbol.asyncIterator]();
+      iterator = (
+        AGENT_V2
+          ? streamAgentV2(history, {
+              search: getSearch(),
+              profile,
+              records: { plan: () => getPlan(user.sub), schedule: () => getSchedule(user.sub) },
+              signal: owner.signal,
+            })
+          : streamAgent(parsed.value.messages, {
+              modules,
+              search: getSearch(),
+              profile,
+              signal: owner.signal,
+            })
+      )[Symbol.asyncIterator]();
     } catch (error) {
       clearTimeout(deadline);
       request.signal.removeEventListener("abort", abortOwner);
@@ -116,7 +169,16 @@ export async function POST(request: Request): Promise<Response> {
     let persistencePending = false;
     let cleanup: Promise<void> | undefined;
     let finalized = false;
+    // Usage adds up over the turn and is written once when it ends, however it ends.
+    let turnTokens = 0;
+    let usageRecorded = false;
+    const recordUsage = () => {
+      if (usageRecorded) return;
+      usageRecorded = true;
+      if (turnTokens > 0) void recordTurnUsage(user.sub, turnTokens);
+    };
     const finalize = () => {
+      recordUsage();
       if (finalized || persistencePending) return;
       finalized = true;
       clearTimeout(deadline);
@@ -145,16 +207,15 @@ export async function POST(request: Request): Promise<Response> {
             const next = await iterator.next();
             owner.signal.throwIfAborted();
             if (next.done) {
+              recordUsage();
               await cleanupIterator();
               closed = true;
               controller.close();
               return;
             }
             event = next.value;
-            if (event.type === "usage") {
-              recordTokenUsage(user.sub, event.totalTokens).catch((e: unknown) => {
-                console.error("token usage write failed", e instanceof Error ? e.message : e);
-              });
+            if (event.type === "usage" && Number.isSafeInteger(event.totalTokens) && event.totalTokens > 0) {
+              turnTokens += event.totalTokens;
             }
           } while (event.type === "usage");
           if (event.type === "thinking") {
@@ -164,35 +225,38 @@ export async function POST(request: Request): Promise<Response> {
           } else if (event.type === "tool_start") {
             activity.push({ type: "tool_call", content: event.name, input: event.input });
           } else if (event.type === "tool_end") {
-            for (let j = activity.length - 1; j >= 0; j--) {
-              if (
-                activity[j].type === "tool_call" &&
-                activity[j].content === event.name &&
-                activity[j].result === undefined
-              ) {
-                activity[j].result = event.result;
-                break;
-              }
-            }
+            // Both harnesses announce every call of a step, then finish them in the same
+            // order, so a result belongs to the oldest unfinished call with its name.
+            const call = activity.find(
+              (a) => a.type === "tool_call" && a.content === event.name && a.result === undefined,
+            );
+            if (call) call.result = event.result;
           }
           if (event.type === "done") {
+            let saved = false;
             if (lastUser) {
               persistencePending = true;
               try {
+                // A long turn can record more text, citations or activity than one stored
+                // answer holds; they are shrunk rather than losing the whole exchange.
+                const stored = fitExchange(event.message, activity, event.citations);
                 await appendExchange(
                   user.sub,
                   sessionId,
                   lastUser.content,
-                  event.message,
-                  activity.length > 0 ? activity : undefined,
-                  event.citations,
+                  stored.message,
+                  stored.activity.length > 0 ? stored.activity : undefined,
+                  stored.citations,
                 );
+                saved = true;
               } finally {
                 persistencePending = false;
                 if (clientCancelled || request.signal.aborted || owner.signal.aborted) finalize();
               }
             }
-            if (clientCancelled || request.signal.aborted || owner.signal.aborted) {
+            // The deadline passing while the exchange was saved doesn't undo the save, so a
+            // student still connected gets the answer instead of a Retry that stores it twice.
+            if (clientCancelled || request.signal.aborted || (owner.signal.aborted && !saved)) {
               await cleanupIterator();
               return;
             }

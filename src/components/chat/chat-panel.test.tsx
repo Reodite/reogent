@@ -2,6 +2,7 @@
 import { AudioProvider } from "@/src/components/audio/audio-provider";
 import { ChatPanel } from "@/src/components/chat/chat-panel";
 import { ChatShellProvider, useChatShell, type ChatShellState } from "@/src/components/chat/chat-shell-context";
+import { usePlanner } from "@/src/components/degree-planner/planner-store";
 import type { ChatMessage, ToolCall } from "@/src/lib/api-types";
 import { siteAudio } from "@/src/lib/audio";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
@@ -52,10 +53,14 @@ const api = vi.hoisted(() => ({
   listSessionPage: vi.fn(async () => ({ sessions: [], next_cursor: null })),
   renameSession: vi.fn(async () => {}),
   deleteSession: vi.fn(async () => {}),
+  getPlan: vi.fn(async () => ({ plan: null as unknown })),
+  savePlan: vi.fn(async (_plan: unknown) => {}),
 }));
+const signedIn = { status: "signedIn" } as const;
+const auth = vi.hoisted(() => ({ current: { status: "signedIn" } as Record<string, unknown> }));
 
 vi.mock("@/src/components/providers", () => ({ useApi: () => api }));
-vi.mock("@/src/components/auth/app-auth", () => ({ useAppAuth: () => ({ status: "signedIn" }) }));
+vi.mock("@/src/components/auth/app-auth", () => ({ useAppAuth: () => auth.current }));
 vi.mock("@/src/components/prereq-tree/prereq-tree-pane", () => ({
   PrereqTreePane: function MockPrereqTreePane() {
     return null;
@@ -107,8 +112,10 @@ const storage: Storage = {
 };
 
 beforeAll(() => {
-  Object.defineProperty(window, "sessionStorage", { value: storage, configurable: true, writable: true });
-  Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+  for (const target of [globalThis, window])
+    Object.defineProperty(target, "sessionStorage", { value: storage, configurable: true, writable: true });
+  for (const target of [globalThis, window])
+    Object.defineProperty(target, "localStorage", { value: storage, configurable: true, writable: true });
   Object.defineProperty(window, "matchMedia", {
     value: (query: string) => ({
       matches: query.includes("prefers-reduced-motion"),
@@ -126,9 +133,12 @@ afterEach(() => {
   api.chat.mockReset();
   api.getSession.mockReset();
   api.getSession.mockResolvedValue([]);
+  api.getPlan.mockReset();
+  api.getPlan.mockResolvedValue({ plan: null });
   cleanup();
   vi.restoreAllMocks();
   shellRef.current = null;
+  auth.current = signedIn;
 });
 afterAll(() => {
   sessionStorage.clear();
@@ -472,5 +482,187 @@ describe("ChatPanel sound lifecycle", () => {
     const view = renderPanel("saved-audio");
     await view.findByText("Saved reply");
     expect(play).not.toHaveBeenCalled();
+  });
+});
+
+describe("Plan change cards in the conversation", () => {
+  const planCall: ToolCall = {
+    name: "edit_plan",
+    input: {},
+    result: {
+      status: "waiting_for_allow",
+      changes: [],
+      edits: [{ action: "add", course: "CPSC 210", year: 1, term: "w1" }],
+    },
+  };
+
+  function signInStudent() {
+    auth.current = {
+      status: "signedIn",
+      user: { userId: "student-1", username: "student" },
+      isGuest: false,
+      getUserId: async () => "student-1",
+    };
+    // The auth boundary claims the planner for the account that signs in.
+    usePlanner.setState({ ownerId: "student-1" });
+  }
+
+  it("sends the student's choice in the conversation the card belongs to", async () => {
+    signInStudent();
+    streamResponse([planCall]);
+    const view = renderPanel();
+    await send("Add CPSC 210");
+    fireEvent.click(await view.findByRole("button", { name: /^Allow/ }));
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+    const conversation = api.chat.mock.calls[1][1] as ChatMessage[];
+    expect(api.chat.mock.calls[1][0]).toBe("server-session-1");
+    expect(conversation.at(-1)).toEqual({ role: "user", content: "I allowed the plan changes." });
+  });
+
+  it("drops the reply when a new chat started while the plan saved", async () => {
+    signInStudent();
+    streamResponse([planCall]);
+    let finish!: () => void;
+    api.savePlan.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
+    const view = renderPanel();
+    await send("Add CPSC 210");
+    fireEvent.click(await view.findByRole("button", { name: /^Allow/ }));
+    await waitFor(() => expect(api.savePlan).toHaveBeenCalled());
+    act(() => shellRef.current?.startNewChat());
+    await act(async () => finish());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(api.chat).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("log", { name: "Conversation" })).toBeNull();
+  });
+
+  it("lets only the newest unanswered proposal be pressed after a reload", async () => {
+    signInStudent();
+    // The saved plan has CPSC 210 but not MATH 100 or ENGL 110.
+    api.getPlan.mockImplementation(async () => ({
+      plan: {
+        years: [
+          {
+            id: "y1",
+            label: "Year 1",
+            terms: [{ season: "w1", kind: "study", blocks: [{ id: "a", code: "CPSC 210" }] }],
+          },
+        ],
+      },
+    }));
+    const mathCall: ToolCall = {
+      ...planCall,
+      result: {
+        status: "waiting_for_allow",
+        changes: [],
+        edits: [{ action: "add", course: "MATH 100", year: 1, term: "w1" }],
+      },
+    };
+    const englCall: ToolCall = {
+      ...planCall,
+      result: {
+        status: "waiting_for_allow",
+        changes: [],
+        edits: [{ action: "add", course: "ENGL 110", year: 1, term: "w1" }],
+      },
+    };
+    api.getSession.mockResolvedValue([
+      { role: "user", content: "Add CPSC 210" },
+      activityMsg("", [planCall]),
+      { role: "user", content: "I allowed the plan changes." },
+      { role: "assistant", content: "Done." },
+      { role: "user", content: "And MATH 100?" },
+      // The student typed the allow reply without pressing anything: the plan decides.
+      activityMsg("", [mathCall]),
+      { role: "user", content: "I allowed the plan changes." },
+      activityMsg("", [englCall]),
+    ]);
+    const view = renderPanel("saved-plan-session");
+    await view.findByText("These changes are in your plan");
+    expect(view.getAllByText("These changes are in your plan")).toHaveLength(1);
+    expect(view.queryByText("Plan updated")).toBeNull();
+    expect(view.getByText("Plan changes proposed")).toBeTruthy();
+    expect(view.getAllByRole("button", { name: /^Allow/ })).toHaveLength(1);
+    expect(view.getAllByRole("button", { name: "Don't allow" })).toHaveLength(1);
+  });
+
+  it("doesn't let the newest proposal be pressed after a reload when the plan already has it", async () => {
+    signInStudent();
+    // The changes were saved, but the reply never reached the conversation.
+    api.getPlan.mockImplementation(async () => ({
+      plan: {
+        years: [
+          {
+            id: "y1",
+            label: "Year 1",
+            terms: [{ season: "w1", kind: "study", blocks: [{ id: "a", code: "CPSC 210" }] }],
+          },
+        ],
+      },
+    }));
+    api.getSession.mockResolvedValue([{ role: "user", content: "Add CPSC 210" }, activityMsg("", [planCall])]);
+    const view = renderPanel("unanswered-session");
+    expect(await view.findByText("These changes are in your plan")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /^Allow/ })).toBeNull();
+    expect(view.queryByRole("button", { name: "Don't allow" })).toBeNull();
+  });
+
+  it("remembers a decline when the conversation loads again", async () => {
+    signInStudent();
+    streamResponse([]);
+    const history = [{ role: "user" as const, content: "Add CPSC 210" }, activityMsg("", [planCall])];
+    api.getSession.mockResolvedValue(history);
+    const first = renderPanel("declined-session");
+    fireEvent.click(await first.findByRole("button", { name: "Don't allow" }));
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(1));
+    first.unmount();
+    // Loaded again (message ids differ), and the decline never reached the saved history.
+    const view = renderPanel("declined-session");
+    expect(await view.findByText("Changes declined")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Don't allow" })).toBeNull();
+    view.unmount();
+    // The same proposal in another conversation is a card of its own.
+    const other = renderPanel("other-session");
+    expect(await other.findByRole("button", { name: "Don't allow" })).toBeTruthy();
+  });
+
+  it("tells apart repeated proposals of the same changes in one conversation", async () => {
+    signInStudent();
+    streamResponse([]);
+    const history = [
+      { role: "user" as const, content: "Add CPSC 210" },
+      activityMsg("", [planCall]),
+      { role: "user" as const, content: "Actually, ask me again" },
+      activityMsg("", [planCall]),
+    ];
+    api.getSession.mockResolvedValue(history);
+    const first = renderPanel("repeat-session");
+    fireEvent.click(await first.findByRole("button", { name: "Don't allow" }));
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(1));
+    first.unmount();
+    api.getSession.mockResolvedValue([...history, { role: "user", content: "I didn't allow the plan changes." }]);
+    const view = renderPanel("repeat-session");
+    expect(await view.findByText("Changes declined")).toBeTruthy();
+    // The earlier card was never pressed and the plan doesn't have its changes.
+    expect(view.getByText("Plan changes proposed")).toBeTruthy();
+  });
+
+  it("names the changes a card answers when its message holds several cards", async () => {
+    signInStudent();
+    const mathCall: ToolCall = {
+      ...planCall,
+      result: { status: "waiting_for_allow", changes: [], edits: [{ action: "remove", course: "MATH 100" }] },
+    };
+    streamResponse([planCall, mathCall]);
+    const view = renderPanel();
+    await send("Change my plan");
+    streamResponse([]);
+    fireEvent.click((await view.findAllByRole("button", { name: "Don't allow" }))[1]);
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+    const conversation = api.chat.mock.calls[1][1] as ChatMessage[];
+    expect(conversation.at(-1)).toEqual({ role: "user", content: "I didn't allow the plan changes: Remove MATH 100." });
+    // The other card is settled by the reply, without claiming an outcome it never had.
+    expect(await view.findByText("Changes declined")).toBeTruthy();
+    expect(view.getByText("Plan changes proposed")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /^Allow/ })).toBeNull();
   });
 });

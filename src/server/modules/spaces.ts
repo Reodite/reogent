@@ -200,7 +200,7 @@ function roomMatches(room: LibRoom, query: string): boolean {
 }
 
 /** Bookable-room mode of find_study_spaces: rooms with free stretches on a date, or one room's timeline. */
-async function bookableRooms(input: Record<string, unknown>, search: SearchClient) {
+async function bookableRooms(input: Record<string, unknown>, search: SearchClient, signal?: AbortSignal) {
   const date = input.date === undefined ? vancouverToday() : String(input.date);
   const parsedDate = new Date(`${date}T00:00:00Z`);
   if (!ISO_DATE.test(date) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
@@ -210,6 +210,7 @@ async function bookableRooms(input: Record<string, unknown>, search: SearchClien
   let scope = locations;
   if (input.building) {
     const building = await resolveBuilding(search, String(input.building)).catch(() => null);
+    signal?.throwIfAborted();
     const code = building?.code ?? String(input.building).toUpperCase();
     scope = locations.filter((l) => l.building_code === code);
     if (scope.length === 0) {
@@ -217,6 +218,8 @@ async function bookableRooms(input: Record<string, unknown>, search: SearchClien
       throw new Error(`No bookable library rooms in ${code}. Libraries with bookable rooms are in: ${codes}`);
     }
   }
+  // LibCal reads are shared and memoized, so an abort can't cancel them; it stops before them.
+  signal?.throwIfAborted();
   const timelines = await dayTimelines(
     scope.map((l) => l.lid),
     date,
@@ -342,11 +345,13 @@ export const spaces: DatasetModule = {
           },
         },
       },
-      async execute(input, search) {
-        if (input.kind === "bookable" || input.room !== undefined) return bookableRooms(input, search);
+      async execute(input, search, signal) {
+        if (input.kind === "bookable" || input.room !== undefined) return bookableRooms(input, search, signal);
         const buildingFilters: string[] = [];
         if (input.building) {
           const building = await resolveBuilding(search, String(input.building)).catch(() => null);
+          // An abort is not an unknown building.
+          signal?.throwIfAborted();
           buildingFilters.push(`building_code = '${building?.code ?? String(input.building).toUpperCase()}'`);
         }
         const filters: string[] = [];

@@ -55,9 +55,15 @@ export async function readJson(request: Request, maxBytes = 4096): Promise<{ bod
     } finally {
       stopped = true;
       clearTimeout(timer);
-      // Cancellation can stall in the source; do not wait for its cleanup.
-      void reader.cancel().catch(() => {});
-      reader.releaseLock();
+      // Cancelling closes the stream at once and settles a read still waiting, but the
+      // source's own cleanup can stall, so it isn't awaited.
+      reader.cancel().catch(() => {});
+      try {
+        reader.releaseLock();
+      } catch {
+        // A runtime that still counts a waiting read refuses to release. The stream is
+        // cancelled either way, and a throw here would turn a 408 or 413 into a 400.
+      }
     }
   } catch {
     return json({ error: "Invalid JSON body" }, 400);

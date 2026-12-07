@@ -146,6 +146,9 @@ export function createOpenAIAdapter(): LlmAdapter {
     );
 
     let totalTokens: number | undefined;
+    let inputTokens: number | undefined;
+    let outputTokens: number | undefined;
+    let cachedTokens: number | undefined;
     const toolCalls = new Map<number, { id: string; name: string; args: string }>();
     // Reclassifies inline <think>…</think> in content as thinking; buffers
     // partial tags across chunk boundaries so a split tag never leaks.
@@ -154,6 +157,11 @@ export function createOpenAIAdapter(): LlmAdapter {
     for await (const chunk of stream) {
       req.signal?.throwIfAborted();
       totalTokens = chunk.usage?.total_tokens ?? totalTokens;
+      if (chunk.usage) {
+        inputTokens = chunk.usage.prompt_tokens;
+        outputTokens = chunk.usage.completion_tokens;
+        cachedTokens = chunk.usage.prompt_tokens_details?.cached_tokens ?? 0;
+      }
       const delta = chunk.choices[0]?.delta;
       if (!delta) continue;
 
@@ -201,7 +209,7 @@ export function createOpenAIAdapter(): LlmAdapter {
       }
     }
     req.signal?.throwIfAborted();
-    if (totalTokens !== undefined) yield { type: "usage", totalTokens };
+    if (totalTokens !== undefined) yield { type: "usage", totalTokens, inputTokens, outputTokens, cachedTokens };
   }
 
   return { converse, converseStream };

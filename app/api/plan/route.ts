@@ -1,3 +1,4 @@
+import { invalidPlanPrograms, knownCheckedRequirements } from "@/src/server/agent2/progress";
 import { requireUser } from "@/src/server/auth";
 import { getPlan, savePlan } from "@/src/server/plans";
 import { parseWith } from "@/src/shared/schema";
@@ -19,7 +20,10 @@ export async function GET(request: Request): Promise<Response> {
   }
 }
 
-/** PUT /api/plan — replaces the caller's saved degree plan. */
+/** PUT /api/plan — replaces the caller's saved degree plan. The major and minor must be
+ * programs in the planner's registry (or null). Ticked requirements that aren't checklist items of
+ * the major or minor are dropped, since progress reads every saved tick as the student's word; when
+ * a program's checklist can't be parsed, no tick can be checked, so all are kept as sent. */
 export async function PUT(request: Request): Promise<Response> {
   try {
     const user = await requireUser(request);
@@ -29,8 +33,14 @@ export async function PUT(request: Request): Promise<Response> {
     const { body } = result;
     const parsed = parseWith(degreePlanSchema, body);
     if (!parsed.ok) return json({ error: parsed.error }, 400);
+    const programError = await invalidPlanPrograms(parsed.value.major, parsed.value.minor);
+    if (programError) return json({ error: programError }, 400);
 
-    await savePlan(user.sub, parsed.value);
+    const { major, minor, checkedRequirements } = parsed.value;
+    await savePlan(user.sub, {
+      ...parsed.value,
+      checkedRequirements: await knownCheckedRequirements(checkedRequirements, major, minor),
+    });
     return new Response(null, { status: 204 });
   } catch (e) {
     return serverError(e);
