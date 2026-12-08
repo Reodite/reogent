@@ -256,9 +256,12 @@ export const documents: DatasetModule = {
         const {
           id: _key,
           search_sections: _sections,
+          ingest_digest: _digest,
           ...document
         } = await search
-          .index<DocumentDoc & { id: string; search_sections?: Record<string, string> }>("documents")
+          .index<DocumentDoc & { id: string; search_sections?: Record<string, string>; ingest_digest?: string }>(
+            "documents",
+          )
           .getDocument(sanitizeMeiliId(id));
         if (document.original_id !== id) throw new Error("Document identity mismatch");
         const content = string(document.content_markdown, "content_markdown");

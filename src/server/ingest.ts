@@ -58,6 +58,9 @@ const DIFF_PAGE_SIZE = 1000;
 /** Document ids per delete request while removing documents whose source rows disappeared. */
 const DELETE_BATCH_SIZE = 10_000;
 
+/** Field holding the digest of the indexed document, so a diff reads ids and digests only. */
+export const INGEST_DIGEST_FIELD = "ingest_digest";
+
 /** Bytes per document batch. Larger payloads cut the number of batches Meilisearch has to merge. */
 export const DEFAULT_INGEST_BATCH_BYTES = 64 * 1024 * 1024;
 
@@ -79,6 +82,16 @@ function seconds(ms: number): string {
 /** Meilisearch IDs must be alphanumeric, hyphens, or underscores only. */
 export function sanitizeMeiliId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+/**
+ * The stored shape of a source document. The sanitized id wins the spread: several docs carry
+ * their own `id` field (events use "events.ubc.ca?id=N"), which would otherwise override the
+ * sanitized primary key and make Meilisearch reject the batch with an invalid-document-identifier
+ * error.
+ */
+function indexedDocument(t: { id: string; doc: Record<string, unknown> | object }): Record<string, unknown> {
+  return { ...(t.doc as Record<string, unknown>), id: sanitizeMeiliId(t.id) };
 }
 
 /**
@@ -223,32 +236,23 @@ export async function runIngest(
   };
 
   /**
-   * Reads the live index's ids and comparison digests. Returns null when the index does not exist,
-   * which forces a rebuild. Bulky fields declared by `diffExclude` stay out of the comparison.
-   *
-   * The requested fields come from the index-wide field distribution. A sample document would miss
-   * fields that only some documents carry, and every such document would look changed on each run.
+   * Reads the live index's ids and stored document digests. Returns null when the index does not
+   * exist, which forces a rebuild. A document without a digest counts as changed, so the first run
+   * after the field is introduced rewrites every document.
    */
   const readLive = async (idx: IndexDef): Promise<Map<string, string> | null> => {
     const index = search.index(idx.index);
-    const exclude = idx.diffExclude ?? [];
-    let fields: string[] | undefined;
     try {
-      if (exclude.length > 0) {
-        const { fieldDistribution } = await index.getStats();
-        fields = Object.keys(fieldDistribution ?? {}).filter((key) => !exclude.includes(key));
-        // A server without a field distribution reads whole documents instead of guessing fields.
-        if (fields.length === 0) fields = undefined;
-      }
       const live = new Map<string, string>();
       for (let offset = 0; ;) {
         const page = await index.getDocuments<Record<string, unknown>>({
           limit: DIFF_PAGE_SIZE,
           offset,
-          ...(fields ? { fields } : {}),
+          fields: ["id", INGEST_DIGEST_FIELD],
         });
         for (const document of page.results) {
-          live.set(String(document.id), documentDigest(document, exclude));
+          const digest = document[INGEST_DIGEST_FIELD];
+          live.set(String(document.id), typeof digest === "string" ? digest : "");
         }
         offset += page.results.length;
         if (page.results.length === 0 || offset >= page.total) break;
@@ -280,7 +284,7 @@ export async function runIngest(
       const id = sanitizeMeiliId(t.id);
       if (sourceIds.has(id)) continue;
       sourceIds.add(id);
-      const digest = documentDigest({ ...t.doc, id }, exclude);
+      const digest = documentDigest(indexedDocument(t), exclude);
       const previous = live?.get(id);
       if (previous === undefined) {
         added++;
@@ -316,6 +320,7 @@ export async function runIngest(
     include: (id: string) => boolean,
     phases: IndexTiming,
   ): Promise<number> => {
+    const exclude = idx.diffExclude ?? [];
     let batch: Record<string, unknown>[] = [];
     let batchBytes = 2;
     let count = 0;
@@ -361,13 +366,10 @@ export async function runIngest(
       const t = idx.transform(next.value);
       phases.reading += performance.now() - readStarted;
       if (!t) continue;
-      // The sanitized id must win the spread: several docs carry their own
-      // `id` field (events use "events.ubc.ca?id=N") which would otherwise
-      // override the sanitized primary key and make Meilisearch reject the
-      // batch with an invalid-document-identifier error.
-      const document = { ...t.doc, id: sanitizeMeiliId(t.id) };
+      const document = indexedDocument(t);
       if (!include(document.id as string)) continue;
-      const documentBytes = Buffer.byteLength(JSON.stringify(document), "utf8");
+      const payload = { ...document, [INGEST_DIGEST_FIELD]: documentDigest(document, exclude) };
+      const documentBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
       if (documentBytes + 2 > maxRequestBytes) {
         throw new Error(
           `document ${document.id} requires ${documentBytes + 2} bytes, exceeding INGEST_MAX_REQUEST_BYTES (${maxRequestBytes})`,
@@ -376,7 +378,7 @@ export async function runIngest(
       const separatorBytes = batch.length > 0 ? 1 : 0;
       if (batch.length > 0 && batchBytes + separatorBytes + documentBytes > batchTargetBytes) await flush();
       batchBytes += (batch.length > 0 ? 1 : 0) + documentBytes;
-      batch.push(document);
+      batch.push(payload);
       count++;
     }
     await flush();

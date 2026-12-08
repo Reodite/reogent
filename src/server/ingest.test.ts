@@ -231,8 +231,8 @@ describe("ingest command arguments", () => {
 
 describe("runIngest", () => {
   it("splits batches by serialized UTF-8 bytes", async () => {
-    vi.stubEnv("INGEST_BATCH_BYTES", "72");
-    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "256");
+    vi.stubEnv("INGEST_BATCH_BYTES", "200");
+    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "512");
     const f = fixture(3);
     f.first.definition.transform = vi.fn((row: { id: string; title: string; kind: string }) => ({
       id: row.id,
@@ -243,7 +243,7 @@ describe("runIngest", () => {
 
     expect(f.first.api.addDocuments.mock.calls.map(([docs]) => docs.length)).toEqual([1, 1, 1]);
     for (const [docs] of f.first.api.addDocuments.mock.calls) {
-      expect(Buffer.byteLength(JSON.stringify(docs), "utf8")).toBeLessThanOrEqual(72);
+      expect(Buffer.byteLength(JSON.stringify(docs), "utf8")).toBeLessThanOrEqual(200);
     }
   });
 
@@ -279,9 +279,9 @@ describe("runIngest", () => {
   });
 
   it("stops enqueueing once the in-flight byte budget is spent", async () => {
-    vi.stubEnv("INGEST_BATCH_BYTES", "72");
-    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "256");
-    vi.stubEnv("INGEST_INFLIGHT_BYTES", "80");
+    vi.stubEnv("INGEST_BATCH_BYTES", "200");
+    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "512");
+    vi.stubEnv("INGEST_INFLIGHT_BYTES", "200");
     const f = fixture(3);
 
     await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
@@ -328,14 +328,16 @@ describe("runIngest", () => {
     }));
 
     await expect(runIngest(f.modules, f.search, f.store)).rejects.toMatchObject({
-      errors: [expect.objectContaining({ message: expect.stringContaining("exceeding INGEST_MAX_REQUEST_BYTES") })],
+      errors: expect.arrayContaining([
+        expect.objectContaining({ message: expect.stringContaining("exceeding INGEST_MAX_REQUEST_BYTES") }),
+      ]),
     });
     expect(f.first.api.addDocuments).not.toHaveBeenCalled();
   });
 
   it("splits batches before they exceed the hard request ceiling", async () => {
-    vi.stubEnv("INGEST_BATCH_BYTES", "100");
-    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "100");
+    vi.stubEnv("INGEST_BATCH_BYTES", "250");
+    vi.stubEnv("INGEST_MAX_REQUEST_BYTES", "250");
     const f = fixture(2);
     f.first.definition.transform = vi.fn((row: { id: string; title: string; kind: string }) => ({
       id: row.id,
@@ -347,11 +349,11 @@ describe("runIngest", () => {
     const batches = f.first.api.addDocuments.mock.calls.map(([documents]) => documents);
     expect(batches).toHaveLength(2);
     for (const documents of batches) {
-      expect(Buffer.byteLength(JSON.stringify(documents), "utf8")).toBeLessThanOrEqual(100);
+      expect(Buffer.byteLength(JSON.stringify(documents), "utf8")).toBeLessThanOrEqual(250);
     }
     expect(
       Buffer.byteLength(JSON.stringify([...batches[0], ...f.first.api.addDocuments.mock.calls[1][0]]), "utf8"),
-    ).toBeGreaterThan(100);
+    ).toBeGreaterThan(250);
   });
 
   it("batches sanitized documents by bytes, checks each task, and finishes indexes sequentially", async () => {
@@ -373,11 +375,13 @@ describe("runIngest", () => {
       id: "events_ubc_ca_id_0",
       title: "Event 0",
       kind: "event",
+      ingest_digest: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(f.first.api.addDocuments.mock.calls[0][0][500]).toEqual({
       id: "events_ubc_ca_id_500",
       title: "Event 500",
       kind: "event",
+      ingest_digest: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(f.first.definition.derive).toHaveBeenCalledExactlyOnceWith(f.store);
     expect(f.second.definition.derive).toHaveBeenCalledExactlyOnceWith(f.store);
@@ -716,7 +720,15 @@ describe("incremental ingest", () => {
     f.first.documents.set(
       "first",
       new Map([
-        ["events_ubc_ca_id_0", { id: "events_ubc_ca_id_0", title: "Event 0", kind: "event" }],
+        [
+          "events_ubc_ca_id_0",
+          {
+            id: "events_ubc_ca_id_0",
+            title: "Event 0",
+            kind: "event",
+            ingest_digest: documentDigest({ id: "events_ubc_ca_id_0", title: "Event 0", kind: "event" }),
+          },
+        ],
         ["stale", { id: "stale", title: "Dated record", kind: "event" }],
       ]),
     );
@@ -749,16 +761,56 @@ describe("incremental ingest", () => {
     expect(onLog).toHaveBeenCalledWith(expect.stringMatching(/\(reading 0\.0s, diff \d+\.\ds, waiting/));
   });
 
-  it("compares fields that only some documents carry", async () => {
+  it("reads only ids and stored digests from the live index", async () => {
     const f = fixture(3);
-    f.first.definition.diffExclude = ["title"];
-    (f.first.rows[2] as Record<string, unknown>).body = "Only this document has a body";
     await firstRun(f);
+    f.first.api.getDocuments.mockClear();
 
     await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
 
     expect(f.first.api.addDocuments).not.toHaveBeenCalled();
-    expect(f.first.api.getDocuments).toHaveBeenCalledWith(expect.objectContaining({ fields: ["id", "kind", "body"] }));
+    expect(f.first.api.getDocuments).toHaveBeenCalledWith(expect.objectContaining({ fields: ["id", "ingest_digest"] }));
+  });
+
+  it("treats a live document without a digest as changed", async () => {
+    const f = fixture(2);
+    f.first.documents.set(
+      "first",
+      new Map([
+        ["events_ubc_ca_id_0", { id: "events_ubc_ca_id_0", title: "Event 0", kind: "event" }],
+        ["events_ubc_ca_id_1", { id: "events_ubc_ca_id_1", title: "Event 1", kind: "event" }],
+      ]),
+    );
+    const onLog = vi.fn();
+
+    await expect(runIngest(f.modules, f.search, f.store, { onLog })).resolves.toBeUndefined();
+
+    expect(onLog).toHaveBeenCalledWith(expect.stringContaining("first: 0 new, 2 changed, 0 unchanged, 0 deleted"));
+  });
+
+  it("trusts a matching digest over the stored metadata", async () => {
+    const f = fixture(1);
+    await firstRun(f);
+    const live = f.first.documents.get("first");
+    const stored = live?.get("events_ubc_ca_id_0");
+    live?.set("events_ubc_ca_id_0", { ...stored, title: "Edited outside the ingest" });
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    expect(f.first.api.addDocuments).not.toHaveBeenCalled();
+  });
+
+  it("detects a change produced by the transform", async () => {
+    const f = fixture(2);
+    await firstRun(f);
+    f.first.definition.transform = vi.fn((row: { id: string; title: string; kind: string }) => ({
+      id: row.id,
+      doc: { ...row, title: `${row.title} (annotated)` },
+    }));
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    expect(f.first.api.addDocuments.mock.calls.flatMap(([documents]) => documents)).toHaveLength(2);
   });
 
   it("updates exactly the changed document and deletes the vanished one", async () => {
@@ -770,7 +822,14 @@ describe("incremental ingest", () => {
     await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
 
     const sent = f.first.api.addDocuments.mock.calls.flatMap(([documents]) => documents);
-    expect(sent).toEqual([{ id: "events_ubc_ca_id_0", title: "Changed event", kind: "event" }]);
+    expect(sent).toEqual([
+      {
+        id: "events_ubc_ca_id_0",
+        title: "Changed event",
+        kind: "event",
+        ingest_digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+    ]);
     expect(f.first.api.deleteDocuments).toHaveBeenCalledExactlyOnceWith(["events_ubc_ca_id_5"]);
     expect(f.first.documents.get("first")?.get("events_ubc_ca_id_0")).toMatchObject({ title: "Changed event" });
     expect(f.first.documents.get("first")?.size).toBe(9);
@@ -785,7 +844,14 @@ describe("incremental ingest", () => {
     await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
 
     const sent = f.first.api.addDocuments.mock.calls.flatMap(([documents]) => documents);
-    expect(sent).toEqual([{ id: "events_ubc_ca_id_4", title: "Event 4", kind: "event" }]);
+    expect(sent).toEqual([
+      {
+        id: "events_ubc_ca_id_4",
+        title: "Event 4",
+        kind: "event",
+        ingest_digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+    ]);
     expect(f.first.documents.get("first")?.size).toBe(5);
   });
 
