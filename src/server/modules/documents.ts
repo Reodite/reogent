@@ -217,7 +217,7 @@ export const documents: DatasetModule = {
       diffExclude: ["content_markdown", "search_sections"],
       settings: {
         searchableAttributes: ["title", "search_sections"],
-        filterableAttributes: ["subcategory", "hostname", "source_id", "original_id", "source_url"],
+        filterableAttributes: ["subcategory", "hostname"],
       },
       read: readDocuments,
       transform: (article: { id: string; doc: DocumentDoc }) => ({
