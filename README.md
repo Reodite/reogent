@@ -114,6 +114,7 @@ For local development without OAuth, set `AUTH_ENABLED=false`. Production always
 | `TITLE_MAX_CONCURRENT`                | Concurrent title-generation requests per app process         | `2`                                                                       |
 | `TITLE_TIMEOUT_MS`                    | Title-generation timeout                                     | `15000` ms                                                                |
 | `INGEST_BATCH_BYTES`                  | Target size of each Meilisearch ingestion batch              | `8388608` bytes                                                           |
+| `INGEST_INFLIGHT_BYTES`               | Document payload kept queued for Meilisearch during ingest   | `268435456` bytes                                                         |
 | `INGEST_MAX_REQUEST_BYTES`            | Maximum Meilisearch ingestion request size                   | `100000000` bytes                                                         |
 | `MONGODB_APP_USERNAME`                | MongoDB user for the Compose app                             | `reodite_app`; setup creates it with `readWrite` access to `reodite`      |
 
@@ -211,10 +212,16 @@ npm run docker:prod
 
 Run these operator commands from the repository root. `npm run ingest` reads `MEILI_URL`, `MEILI_MASTER_KEY`, and `DATA_PATH` from `.env`.
 
-| Task                   | Command          | Result                                         |
-| ---------------------- | ---------------- | ---------------------------------------------- |
-| Rebuild search indexes | `npm run ingest` | Reads campus data and updates Meilisearch.     |
-| Back up local MongoDB  | `npm run backup` | Writes a compressed archive under `./backups`. |
+| Task                        | Command                       | Result                                                                |
+| --------------------------- | ----------------------------- | --------------------------------------------------------------------- |
+| Update search indexes       | `npm run ingest`              | Reads campus data and indexes new or changed documents.               |
+| Report pending index work   | `npm run ingest -- --diff`    | Counts new, changed, unchanged and deleted documents; writes nothing. |
+| Force a full snapshot build | `npm run ingest -- --rebuild` | Stages and swaps a complete snapshot for every index.                 |
+| Back up local MongoDB       | `npm run backup`              | Writes a compressed archive under `./backups`.                        |
+
+`npm run ingest` compares each live index with its source first. Below the rebuild threshold it sends only new and changed documents to the live index, deletes documents whose source rows disappeared, and leaves unchanged documents untouched. When at least half of a live index changed (`REBUILD_CHANGED_FRACTION` in `src/server/ingest.ts`), the run stages a complete snapshot and swaps it in, which keeps the index atomic while most of its documents are replaced. A missing or empty index always takes that path.
+
+Each index logs one line with the documents it wrote and the time spent reading the source, diffing the live index, and waiting for Meilisearch tasks.
 
 Copy backups off the server. Protect them like the live database because they contain accounts and conversations.
 

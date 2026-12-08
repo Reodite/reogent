@@ -147,6 +147,10 @@ describe("catalog prose ingestion", () => {
     expect(documents.indices[0].replace).toBe(true);
   });
 
+  it("declares the document facets the app queries", () => {
+    expect(documents.indices[0].settings.filterableAttributes).toEqual(["subcategory", "hostname", "source_url"]);
+  });
+
   it.each([
     null,
     { category: "documents", tables: [] },
@@ -214,6 +218,23 @@ describe("indexed full document retrieval", () => {
     expect(await tool.execute({ article_id: "prose:workday:133" }, f.search)).toEqual(transformDocument(row()).doc);
     expect(f.index).toHaveBeenCalledExactlyOnceWith("documents");
     expect(f.getDocument).toHaveBeenCalledExactlyOnceWith("prose_workday_133");
+  });
+
+  it("omits the ingest digest and search sections from retrieved documents", async () => {
+    const doc = transformDocument(row()).doc;
+    const f = client(doc);
+    f.getDocument.mockResolvedValue({
+      ...doc,
+      id: sanitizeMeiliId(doc.original_id),
+      search_sections: documentSearchSections(doc.content_markdown),
+      ingest_digest: "a".repeat(64),
+    });
+
+    const result = await tool.execute({ article_id: doc.original_id }, f.search);
+
+    expect(result).toEqual(doc);
+    expect(result).not.toHaveProperty("ingest_digest");
+    expect(result).not.toHaveProperty("search_sections");
   });
 
   it("retrieves prose published under a hostname subcategory", async () => {

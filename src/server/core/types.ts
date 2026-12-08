@@ -64,6 +64,11 @@ export interface IndexDef<TRaw = any> {
   index: string;
   /** Atomically replaces the complete snapshot instead of upserting documents. */
   replace?: boolean;
+  /**
+   * Fields left out of the incremental change digest. Use for bulky derived copies of other
+   * fields, so a diff compares metadata without reading or hashing full document bodies.
+   */
+  diffExclude?: string[];
   /** Meilisearch index settings: searchableAttributes, filterableAttributes, sortableAttributes. */
   settings: {
     searchableAttributes?: string[];
