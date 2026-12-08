@@ -58,6 +58,12 @@ const DIFF_PAGE_SIZE = 1000;
 /** Document ids per delete request while removing documents whose source rows disappeared. */
 const DELETE_BATCH_SIZE = 10_000;
 
+/** Bytes per document batch. Larger payloads cut the number of batches Meilisearch has to merge. */
+export const DEFAULT_INGEST_BATCH_BYTES = 64 * 1024 * 1024;
+
+/** Bytes of queued batches allowed before waiting, so the indexing queue stays fed. */
+export const DEFAULT_INGEST_INFLIGHT_BYTES = 512 * 1024 * 1024;
+
 /** Wall-clock milliseconds spent in each named phase of one index. */
 interface IndexTiming {
   reading: number;
@@ -131,9 +137,9 @@ export async function runIngest(
   store: DataWriter,
   options: IngestOptions = {},
 ): Promise<void> {
-  const batchTargetBytes = positiveIntegerEnv("INGEST_BATCH_BYTES", 64 * 1024 * 1024);
+  const batchTargetBytes = positiveIntegerEnv("INGEST_BATCH_BYTES", DEFAULT_INGEST_BATCH_BYTES);
   const maxRequestBytes = positiveIntegerEnv("INGEST_MAX_REQUEST_BYTES", 100_000_000);
-  const inFlightLimitBytes = positiveIntegerEnv("INGEST_INFLIGHT_BYTES", 512 * 1024 * 1024);
+  const inFlightLimitBytes = positiveIntegerEnv("INGEST_INFLIGHT_BYTES", DEFAULT_INGEST_INFLIGHT_BYTES);
   if (batchTargetBytes > maxRequestBytes) {
     throw new Error("INGEST_BATCH_BYTES must not exceed INGEST_MAX_REQUEST_BYTES");
   }

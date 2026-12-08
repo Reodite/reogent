@@ -7,7 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import packageJson from "../../package.json";
 import type { DatasetModule, DataWriter, IndexDef } from "./core/types";
 import { recordIndexFreshness } from "./freshness";
-import { documentDigest, REBUILD_CHANGED_FRACTION, runIngest, TASK_TIMEOUT_MS, type IngestProgress } from "./ingest";
+import {
+  DEFAULT_INGEST_BATCH_BYTES,
+  DEFAULT_INGEST_INFLIGHT_BYTES,
+  documentDigest,
+  REBUILD_CHANGED_FRACTION,
+  runIngest,
+  TASK_TIMEOUT_MS,
+  type IngestProgress,
+} from "./ingest";
 
 vi.mock("./freshness", () => ({ recordIndexFreshness: vi.fn() }));
 
@@ -237,6 +245,22 @@ describe("runIngest", () => {
     for (const [docs] of f.first.api.addDocuments.mock.calls) {
       expect(Buffer.byteLength(JSON.stringify(docs), "utf8")).toBeLessThanOrEqual(72);
     }
+  });
+
+  it("keeps a multi-megabyte payload in one batch under the default budget", async () => {
+    const f = fixture(12);
+    for (const row of f.first.rows) row.title = "x".repeat(1024 * 1024);
+
+    await expect(runIngest(f.modules, f.search, f.store)).resolves.toBeUndefined();
+
+    const calls = f.first.api.addDocuments.mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(Buffer.byteLength(JSON.stringify(calls[0][0]), "utf8")).toBeGreaterThan(8 * 1024 * 1024);
+  });
+
+  it("pins the default batch and in-flight byte budgets", () => {
+    expect(DEFAULT_INGEST_BATCH_BYTES).toBe(64 * 1024 * 1024);
+    expect(DEFAULT_INGEST_INFLIGHT_BYTES).toBe(512 * 1024 * 1024);
   });
 
   it("enqueues every batch before checking any of them", async () => {
