@@ -147,8 +147,8 @@ describe("catalog prose ingestion", () => {
     expect(documents.indices[0].replace).toBe(true);
   });
 
-  it("declares only the document fields the search tool filters on", () => {
-    expect(documents.indices[0].settings.filterableAttributes).toEqual(["subcategory", "hostname"]);
+  it("declares the document facets the app queries", () => {
+    expect(documents.indices[0].settings.filterableAttributes).toEqual(["subcategory", "hostname", "source_url"]);
   });
 
   it.each([
