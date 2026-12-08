@@ -113,8 +113,8 @@ function hasMeiliCode(error: unknown, code: string): boolean {
   return typeof cause === "object" && cause !== null && "code" in cause && (cause as { code?: unknown }).code === code;
 }
 
-function documentLine(name: string, diff: IndexDiff): string {
-  const action = diff.rebuild ? "full rebuild" : "incremental update";
+function documentLine(name: string, diff: IndexDiff, rebuild: boolean): string {
+  const action = rebuild ? "full rebuild" : "incremental update";
   return `${name}: ${diff.added} new, ${diff.changed} changed, ${diff.unchanged} unchanged, ${diff.deleted} deleted; ${action}`;
 }
 
@@ -417,7 +417,7 @@ export async function runIngest(
 
       if (options.diffOnly) {
         reportProgress({ type: "diff", index: idx.index, ...plan.diff });
-        log(`${documentLine(idx.index, plan.diff)} (diff ${seconds(phases.diff)})`);
+        log(`${documentLine(idx.index, plan.diff, plan.diff.rebuild)} (diff ${seconds(phases.diff)})`);
         reportProgress({ type: "index-complete", index: idx.index, count: 0 });
         continue;
       }
@@ -460,7 +460,7 @@ export async function runIngest(
         await recordIndexFreshness(idx.index);
         reportProgress({ type: "index-complete", index: idx.index, count });
         log(
-          `${documentLine(idx.index, plan.diff)}; indexed ${count} docs in ${seconds(performance.now() - indexStarted)} (reading ${seconds(phases.reading)}, diff ${seconds(phases.diff)}, waiting ${seconds(phases.waiting)})`,
+          `${documentLine(idx.index, plan.diff, rebuild)}; indexed ${count} docs in ${seconds(performance.now() - indexStarted)} (reading ${seconds(phases.reading)}, diff ${seconds(phases.diff)}, waiting ${seconds(phases.waiting)})`,
         );
       } catch (e) {
         reportProgress({ type: "index-failed", index: idx.index });

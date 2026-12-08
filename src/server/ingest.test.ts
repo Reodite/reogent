@@ -790,6 +790,34 @@ describe("incremental ingest", () => {
     expect(REBUILD_CHANGED_FRACTION).toBeLessThan(1);
   });
 
+  it("labels a forced rebuild of an in-place index as a full rebuild", async () => {
+    const f = fixture(3);
+    await firstRun(f);
+    f.first.rows.splice(2, 1);
+
+    const onLog = vi.fn();
+    await expect(runIngest(f.modules, f.search, f.store, { rebuild: true, onLog })).resolves.toBeUndefined();
+
+    expect(onLog).toHaveBeenCalledWith(
+      expect.stringContaining("first: 0 new, 0 changed, 2 unchanged, 1 deleted; full rebuild; indexed 2 docs"),
+    );
+    expect(f.first.api.deleteDocuments).toHaveBeenCalledExactlyOnceWith(["events_ubc_ca_id_2"]);
+    expect(f.first.documents.get("first")?.size).toBe(2);
+  });
+
+  it("stages a forced rebuild of a replacement index with no changed documents", async () => {
+    const f = replacementFixture(4);
+    await firstRun(f);
+
+    const onLog = vi.fn();
+    await expect(runIngest(f.modules, f.search, f.store, { rebuild: true, onLog })).resolves.toBeUndefined();
+
+    expect(f.swapIndexes).toHaveBeenCalledOnce();
+    expect(onLog).toHaveBeenCalledWith(
+      expect.stringContaining("first: 0 new, 0 changed, 4 unchanged, 0 deleted; full rebuild;"),
+    );
+  });
+
   it("fails the index when a deletion does not reach the live index", async () => {
     const f = fixture(5);
     await firstRun(f);
