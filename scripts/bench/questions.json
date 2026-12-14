@@ -421,6 +421,70 @@
     ]
   },
   {
+    "id": "prose-cs-advising",
+    "domain": "pages",
+    "turns": ["When is drop-in advising for Computer Science undergraduates?"],
+    "facts": [["11 ?a\\.?m", "11:00"], ["Monday|Wednes"]],
+    "check": [
+      {
+        "ref": "d:doc/prose:www.cs.ubc.ca:995add0cbd6ac6853e9b0954",
+        "part": "Ways to connect",
+        "has": ["Computer Science", "11 AM", "Mondays"]
+      }
+    ]
+  },
+  {
+    "id": "prose-science-concession",
+    "domain": "pages",
+    "turns": ["I missed my CPSC 221 final exam because I was sick. What can I do in Science?"],
+    "facts": [
+      ["academic concession", "deferred standing"],
+      ["Science Advising", "Science advising office"]
+    ],
+    "check": [
+      {
+        "ref": "d:doc/prose:academic-calendar:9152b233-9941-4d66-9803-e02c160c7d84",
+        "has": ["Deferred standing", "Science Advising"]
+      }
+    ]
+  },
+  {
+    "id": "prose-transcript",
+    "domain": "pages",
+    "turns": ["How do I order an official UBC transcript?"],
+    "facts": ["Official Documents", ["Workday", "appian"]],
+    "check": [
+      {
+        "ref": "d:doc/prose:student-services:1176",
+        "has": ["Official Documents tool", "Workday"]
+      }
+    ]
+  },
+  {
+    "id": "prose-physics-dropin",
+    "domain": "pages",
+    "turns": ["Is there a drop-in help centre for physics undergrads, and where is it?"],
+    "facts": ["\\bHebb\\b", "\\b112\\b"],
+    "check": [
+      {
+        "ref": "d:doc/prose:phas.ubc.ca:84385fd2f61e3e104367f0ba",
+        "has": ["Drop-In Centre", "\\b112\\b", "Hebb"]
+      }
+    ]
+  },
+  {
+    "id": "prose-physics-101",
+    "domain": "pages",
+    "turns": ["I'm starting Science this year and PHYS 101 was on my list. Can I still take it?"],
+    "facts": ["PHYS 131", ["no longer offered", "not offered", "replaced"]],
+    "check": [
+      {
+        "ref": "d:doc/prose:phas.ubc.ca:cc7e04ba6cd51d5bc377bf52",
+        "has": ["PHYS 131", "no longer offered"]
+      }
+    ]
+  },
+  {
     "id": "none-wifi",
     "domain": "no-answer",
     "turns": ["What's the wifi password for the Nest?"],
