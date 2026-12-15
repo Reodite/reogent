@@ -128,6 +128,8 @@ export interface SearchInput {
   sort?: string;
   limit?: number;
   offset?: number;
+  /** How pages are matched: exact leans on keywords, meaning on the embedder. */
+  match?: "exact" | "meaning";
 }
 
 /** "subject:CPSC level:300 credits:3" → { subject: "CPSC", level: "300", credits: "3" } */
@@ -378,6 +380,11 @@ export function keywords(query: string): string {
   return kept.length ? kept.join(" ") : query;
 }
 
+/** How far hybrid page search leans on meaning over keywords; any other match keeps the even split. */
+export function semanticRatio(match: unknown): number {
+  return match === "exact" ? 0.1 : match === "meaning" ? 0.9 : 0.5;
+}
+
 /** Keyword search over documents and pages, hybrid when MEILI_EMBEDDER names an embedder on both indexes. */
 async function searchPages(q: SearchInput, s: SearchClient, signal?: AbortSignal): Promise<Rec[]> {
   const embedder = process.env.MEILI_EMBEDDER;
@@ -391,7 +398,7 @@ async function searchPages(q: SearchInput, s: SearchClient, signal?: AbortSignal
         attributesToCrop: indexUid === "documents" ? ["search_sections"] : ["text"],
         cropLength: 40,
         attributesToRetrieve: ["original_id", "id", "title", "source_url", "url", "source_modified_at", "date"],
-        ...(embedder ? { hybrid: { embedder, semanticRatio: 0.5 } } : {}),
+        ...(embedder ? { hybrid: { embedder, semanticRatio: semanticRatio(q.match) } } : {}),
       })),
     },
     { signal },
