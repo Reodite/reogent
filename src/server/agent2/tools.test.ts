@@ -20,7 +20,7 @@ vi.mock("@/src/server/modules", () => ({
   ],
 }));
 
-const { executeTool } = await import("./tools");
+const { executeTool, TOOL_SPECS } = await import("./tools");
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -44,4 +44,11 @@ it("reads a tuition year from the clock the caller pins, not the system clock", 
   );
 
   expect(costs.execute.mock.calls[0]?.[0]).toMatchObject({ cohort_year: 2031 });
+});
+
+it("offers search a match option and tells the model to weight one", () => {
+  const spec = TOOL_SPECS.find((t) => t.name === "search");
+  expect(spec?.description).toContain("Pages match by keyword or meaning; set match to weight one.");
+  const props = (spec?.inputSchema.json as { properties: Record<string, { enum?: string[] }> }).properties;
+  expect(props.match.enum).toEqual(["exact", "meaning"]);
 });

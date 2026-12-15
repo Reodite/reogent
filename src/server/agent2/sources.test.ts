@@ -1,6 +1,6 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { SearchClient } from "../core/types";
-import { cleanMarkdown, compact, keywords, parseFilter, search, splitParts } from "./sources";
+import { cleanMarkdown, compact, keywords, parseFilter, search, semanticRatio, splitParts } from "./sources";
 
 it("drops ids, coordinates, nulls and markup", () => {
   expect(
@@ -71,4 +71,33 @@ it("applies or refuses the filter, sort and near arguments when no type is given
   const forwarded = JSON.stringify(requests);
   const applied = ["ICCS", "category:cafe", "grade_avg_desc"].every((term) => forwarded.includes(term));
   expect(applied || "error" in out).toBe(true);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+it("leans page search toward keywords for exact and toward meaning for meaning", () => {
+  expect(semanticRatio("exact")).toBe(0.1);
+  expect(semanticRatio("meaning")).toBe(0.9);
+  expect(semanticRatio(undefined)).toBe(0.5);
+  expect(semanticRatio("fuzzy")).toBe(0.5);
+  expect(semanticRatio("constructor")).toBe(0.5);
+});
+
+it("sends the picked ratio to both page indexes when an embedder is set", async () => {
+  vi.stubEnv("MEILI_EMBEDDER", "default");
+  const { client, requests } = fakeClient();
+  await search({ query: "cpsc 110 requirements", type: "page", match: "exact" }, client);
+  const queries = (requests[0] as { queries: { indexUid: string; hybrid?: unknown }[] }).queries;
+  expect(queries.map((q) => q.indexUid)).toEqual(["documents", "pages"]);
+  for (const q of queries) expect(q.hybrid).toEqual({ embedder: "default", semanticRatio: 0.1 });
+});
+
+it("keeps page search keyword-only without an embedder, whatever match says", async () => {
+  vi.stubEnv("MEILI_EMBEDDER", "");
+  const { client, requests } = fakeClient();
+  await search({ query: "where can I see a pharmacist", type: "page", match: "meaning" }, client);
+  const queries = (requests[0] as { queries: { hybrid?: unknown }[] }).queries;
+  for (const q of queries) expect(q.hybrid).toBeUndefined();
 });

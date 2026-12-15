@@ -12,7 +12,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: "search",
     description:
-      "Search UBC data: courses, programs, buildings, places, food, parking, study spaces and rooms, people, events, key dates, costs, library hours and indexed UBC web pages. Returns short records with refs.",
+      "Search UBC data: courses, programs, buildings, places, food, parking, study spaces and rooms, people, events, key dates, costs, library hours and indexed UBC web pages. Returns short records with refs. Pages match by keyword or meaning; set match to weight one.",
     inputSchema: {
       json: {
         type: "object",
@@ -32,6 +32,11 @@ export const TOOL_SPECS: ToolSpec[] = [
           sort: { type: "string", enum: ["relevance", "grade_avg_desc", "grade_avg_asc"] },
           limit: { type: "number", description: "Default 5, max 20." },
           offset: { type: "number" },
+          match: {
+            type: "string",
+            enum: ["exact", "meaning"],
+            description: "exact for names, codes and numbers; meaning for plain-language questions.",
+          },
         },
         required: ["query"],
       },
