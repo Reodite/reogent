@@ -94,7 +94,7 @@ export function drawableRoutePath(route: RouteResponse): LngLat[] | null {
 }
 
 /**
- * A map-renderable highlight from a walking_distance or route call, or null when the
+ * A map-renderable highlight from a walking_distance, route or walk_time call, or null when the
  * call failed (`status: "error"`) or the payload is malformed. Building
  * identifiers come from the `result` — the backend's canonical BLDG_CODEs,
  * which is what the map matches footprints against (the raw input may be a
@@ -102,7 +102,7 @@ export function drawableRoutePath(route: RouteResponse): LngLat[] | null {
  * fallback for malformed results.
  */
 export function extractWalkingHighlight(call: ToolCall): WalkingHighlight | null {
-  if ((call.name !== "walking_distance" && call.name !== "route") || isToolError(call.result)) return null;
+  if (!["walking_distance", "route", "walk_time"].includes(call.name) || isToolError(call.result)) return null;
   const result = call.result as Partial<WalkingDistanceResult> | undefined;
   if (typeof result?.meters !== "number" || typeof result.minutes !== "number") return null;
   // Reject non-finite or negative values
