@@ -68,6 +68,7 @@ export function describeToolCall(name: string, input: Record<string, unknown>): 
             .replace(/^[a-z]:/, "")}${has("part") ? ` (${s("part")})` : ""}`
         : "Read a record";
     case "route":
+    case "walk_time":
       return has("from") && has("to")
         ? `Searched for walking route from ${s("from")} to ${s("to")}`
         : "Searched for walking route";

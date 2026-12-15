@@ -50,8 +50,8 @@ export const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
-    name: "route",
-    description: "Walking time and path between two campus buildings.",
+    name: "walk_time",
+    description: "Walking time and distance between two campus buildings.",
     inputSchema: {
       json: {
         type: "object",
@@ -63,7 +63,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: "show",
     description:
-      "Show records to the student as cards and on the map. Add #grades to a course ref for its grade chart, or #prereqs for its prerequisite graph.",
+      "Show records to the student as cards and on the map. Use whenever answering about a place, route, course, program, event, key date or tuition. Add #grades to a course ref for its grade chart, or #prereqs for its prerequisite graph.",
     inputSchema: {
       json: {
         type: "object",
@@ -279,7 +279,7 @@ export async function executeTool(
             : await get(r, str(input.part), s, signal),
         };
       }
-      case "route": {
+      case "walk_time": {
         const r = await run("walking_distance", { from_building: input.from, to_building: input.to }, s, signal);
         return {
           result: { ref: ref("r", `${r.from}>${r.to}`), from: r.from, to: r.to, meters: r.meters, minutes: r.minutes },
@@ -308,7 +308,7 @@ export async function executeTool(
       default:
         return {
           result: {
-            error: `Unknown tool ${name}. Tools: search, get, route, show${student.records?.plan ? ", edit_plan" : ""}.`,
+            error: `Unknown tool ${name}. Tools: search, get, walk_time, show${student.records?.plan ? ", edit_plan" : ""}.`,
           },
           error: true,
         };

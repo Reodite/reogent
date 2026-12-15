@@ -185,9 +185,9 @@ it("shows refs passed as one string and says why records without cards aren't sh
 
 it("lists edit_plan among the tools for a signed-in student", async () => {
   const anon = await executeTool("nope", {}, client);
-  expect(anon.result.error).toBe("Unknown tool nope. Tools: search, get, route, show.");
+  expect(anon.result.error).toBe("Unknown tool nope. Tools: search, get, walk_time, show.");
   const student = await executeTool("nope", {}, client, { records: { plan: async () => null } });
-  expect(student.result.error).toBe("Unknown tool nope. Tools: search, get, route, show, edit_plan.");
+  expect(student.result.error).toBe("Unknown tool nope. Tools: search, get, walk_time, show, edit_plan.");
 });
 
 it("shows at most 25 refs per call and names the rest in not_shown", async () => {
@@ -217,7 +217,7 @@ it("stops a tool's lookups once its signal aborts", async () => {
     ["search", { query: "cpsc", type: "course" }],
     ["get", { ref: "c:CPSC 110" }],
     ["show", { refs: ["c:CPSC 110"] }],
-    ["route", { from: "ICCS", to: "DMP" }],
+    ["walk_time", { from: "ICCS", to: "DMP" }],
   ] as const) {
     const out = await executeTool(name, input, client, {}, aborted);
     expect(out).toMatchObject({ error: true, result: { error: "tool timed out" } });
