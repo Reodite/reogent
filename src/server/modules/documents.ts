@@ -55,11 +55,14 @@ function sourceUrl(value: unknown, field: string): string {
   return result;
 }
 
-/** Validates catalog prose without rewriting its body, identity or nullable provenance. */
-export function transformDocument(raw: unknown): { id: string; doc: DocumentDoc } {
+/**
+ * Validates catalog prose with the body read from its `markdown_id` file, keeping its identity and nullable
+ * provenance unchanged.
+ */
+export function transformDocument(raw: unknown, content: string): { id: string; doc: DocumentDoc } {
   const row = object(raw, "Document");
   const title = string(row.title, "title");
-  const content = string(row.content_markdown, "content_markdown");
+  if (typeof content !== "string" || !content.trim()) throw new Error("Document body is empty");
   const subcategory = string(row.subcategory, "subcategory");
   const id = string(row.id, "id");
   if (
@@ -142,7 +145,7 @@ async function catalog(store: DataReader) {
       !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(subcategory) ||
       seen.has(subcategory) ||
       table.json !== `prose/${subcategory}/articles.json` ||
-      !["complete", "complete_with_unavailable"].includes(String(table.status)) ||
+      !["complete", "complete_with_unavailable", "complete_with_failures", "bounded"].includes(String(table.status)) ||
       typeof table.records !== "number" ||
       !Number.isSafeInteger(table.records) ||
       table.records < 0
@@ -152,6 +155,9 @@ async function catalog(store: DataReader) {
     return { subcategory, json: table.json, records: table.records };
   });
 }
+
+/** A body file name under a prose subcategory's `markdown/` directory, which stops reads from leaving it. */
+const MARKDOWN_ID = /^[a-f0-9]{64}\.md$/;
 
 /** Reads the complete prose catalog and official-host registry, rejecting incomplete snapshots and ID collisions. */
 export async function* readDocuments(store: DataReader) {
@@ -167,7 +173,10 @@ export async function* readDocuments(store: DataReader) {
     if (!Array.isArray(rows) || rows.length !== table.records)
       throw new Error(`Document table count mismatch: ${table.json}`);
     for (const raw of rows) {
-      const article = transformDocument(raw);
+      const markdown = string(object(raw, "Document").markdown_id, "markdown_id");
+      if (!MARKDOWN_ID.test(markdown)) throw new Error(`Invalid prose markdown_id: ${markdown}`);
+      const content = await store.getText(`prose/${table.subcategory}/markdown/${markdown}`);
+      const article = transformDocument(raw, content);
       if (article.doc.subcategory !== table.subcategory)
         throw new Error(`Document subcategory mismatch: ${table.json}`);
       yield checked(article);

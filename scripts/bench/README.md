@@ -1,6 +1,6 @@
 # Agent benchmark
 
-Runs the same 54 questions through the original chat harness (v1) and the new one (v2), scores both and prints a side-by-side table.
+Runs the same 59 questions through the original chat harness (v1) and the new one (v2), scores both and prints a side-by-side table.
 
 The benchmark calls both harnesses directly, so `AGENT_V2` doesn't matter here; it only switches the app's chat.
 
@@ -42,7 +42,7 @@ Then check that the questions still match the data. This makes no model calls:
 npm run bench -- --check
 ```
 
-It should print `Gold checks: 42 ok, 0 stale` and exit with 0. A stale question exits with 1. It also lists the questions whose facts have no check (the two walking routes and requirement progress, which come from other sources), so you know which answers rest on unchecked gold. If Meilisearch isn't running or rejects the key, the benchmark says so and stops before any model call.
+It should print `Gold checks: 47 ok, 0 stale` and exit with 0. A stale question exits with 1. It also lists the questions whose facts have no check (the two walking routes and requirement progress, which come from other sources), so you know which answers rest on unchecked gold. If Meilisearch isn't running or rejects the key, the benchmark says so and stops before any model call.
 
 ## 3. Run it
 
@@ -81,7 +81,7 @@ Each turn gets 3 minutes, like the app's chat. A turn that errors or runs out of
 
 ## Cost and time
 
-Every question is a real conversation with the model: usually 2 to 7 model calls, with 10 multi-turn questions taking more. A full run is 54 questions per harness, so 108 conversations with `--harness both`, and that times `--runs`.
+Every question is a real conversation with the model: usually 2 to 7 model calls, with 10 multi-turn questions taking more. A full run is 59 questions per harness, so 118 conversations with `--harness both`, and that times `--runs`.
 
 Before the first model call the benchmark prints how many conversations it will run and a rough token estimate, using the per-question averages below. Set `BENCH_PRICE_INPUT` and `BENCH_PRICE_OUTPUT` to your model's dollars per million tokens to also get a dollar estimate. A run of more than 120 conversations stops there unless you add `--yes`. During the run it stops starting new conversations once it has used `--max-tokens` tokens, by default twice the estimate; the results file then says why it stopped.
 
