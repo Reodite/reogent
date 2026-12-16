@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { baseKeywords, queryWindows, rankCandidates, type RankingCandidate } from "./ranking";
+import { baseKeywords, queryTerms, queryWindows, rankCandidates, type RankingCandidate } from "./ranking";
 
 const candidate = (
   title: string,
@@ -251,6 +251,10 @@ it("caps the engine base query to leading words in their original order", () => 
   expect(baseKeywords("When is drop-in advising for Computer Science undergraduates?")).toBe(
     "drop advising Computer Science",
   );
+});
+
+it("drops conversational filler such as still from query terms", () => {
+  expect(queryTerms("Can I still take PHYS 101 this year Science")).toEqual(["phys", "101", "year", "science"]);
 });
 
 it("builds focused query windows without stop words and caps them", () => {

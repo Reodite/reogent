@@ -39,8 +39,11 @@ it("runs every tool call in a step together, then answers with refs swapped for 
     })
     .mockImplementationOnce(async function* (req) {
       const note = req.messages.at(-1)?.content.at(-1)?.text ?? "";
-      expect(note).toBe("[Refs returned in this turn: c:CPSC 110, c:CPSC 121.]");
-      expect(note).not.toMatch(/batch|never repeat|I don't know|answer now|call show/i);
+      expect(note).toContain("Batch all needed get and show calls together next");
+      expect(note).toContain("including these returned refs: c:CPSC 110, c:CPSC 121");
+      expect(note).toContain("never repeat a query with another type");
+      expect(note).toContain('If no result matches and related pages do not answer, say "I don\'t know"');
+      expect(note).not.toMatch(/Tool turn \d|Two tool turns|second tool turn/i);
       yield { type: "tool_use", toolUseId: "c", name: "show", input: { refs: ["c:CPSC 121"] } };
       yield { type: "stop", reason: "tool_use" };
     })
@@ -48,8 +51,10 @@ it("runs every tool call in a step together, then answers with refs swapped for 
       const content = req.messages.at(-1)?.content ?? [];
       const results = content.flatMap((b) => (b.toolResult ? [b.toolResult.toolUseId] : []));
       expect(results).toEqual(["c"]);
-      expect(content.at(-1)?.text).toBe("[Cards were shown in this turn.]");
-      expect(content.at(-1)?.text).not.toMatch(/answer now|call show|never repeat|I don't know/i);
+      expect(content.at(-1)?.text).toContain("Cards were shown for the structured refs in this turn.");
+      expect(content.at(-1)?.text).toContain("Answer now with citations, including for facts from earlier answers");
+      expect(content.at(-1)?.text).toContain("do not call show again for those refs");
+      expect(content.at(-1)?.text).not.toMatch(/Tool turn \d|Two tool turns|second tool turn/i);
       yield { type: "text", delta: "Take CPSC 121 [c:CPSC 121] after 110 [c:CPSC" };
       yield { type: "text", delta: " 110]." };
       yield { type: "stop", reason: "end_turn" };
@@ -141,7 +146,7 @@ it("lists showable refs in turn state but leaves not-found records out", async (
     })
     .mockImplementationOnce(async function* (req) {
       const note = req.messages.at(-1)?.content.at(-1)?.text ?? "";
-      expect(note).toBe("[Refs returned in this turn: g:123.]");
+      expect(note).toContain("g:123");
       expect(note).not.toContain("t:tuition");
       yield { type: "text", delta: "Answer." };
       yield { type: "stop", reason: "end_turn" };
@@ -151,13 +156,14 @@ it("lists showable refs in turn state but leaves not-found records out", async (
   expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
 });
 
-it("keeps turn state neutral after more than two tool turns", async () => {
+it("keeps the same reminder after more than two tool turns", async () => {
   tools.executeTool.mockReset();
   llm.converseStream.mockReset();
   tools.executeTool.mockResolvedValue({ result: { results: [] } });
   let toolTurns = 0;
   llm.converseStream.mockImplementation(async function* (req) {
-    if (toolTurns > 1) expect(req.messages.at(-1)?.content.at(-1)?.text).toBe("[Tools ran in this turn.]");
+    if (toolTurns > 1)
+      expect(req.messages.at(-1)?.content.at(-1)?.text).toContain("Batch all needed get and show calls together next");
     if (toolTurns < 3) {
       toolTurns++;
       yield { type: "tool_use", toolUseId: `t${toolTurns}`, name: "search", input: { query: `q${toolTurns}` } };
@@ -620,8 +626,8 @@ it("sends earlier turns the same way every turn so the prompt cache carries acro
   expect(third.slice(0, second.length - 1)).toEqual(second.slice(0, -1));
   expect(third[second.length - 1].content).toEqual(second.at(-1)?.content.slice(0, -1));
   const note = (request: ConverseMessage[]) => request.at(-1)?.content.at(-1)?.text;
-  expect(note(second)).toMatch(/^\[It is .* in Vancouver\.\]$/);
-  expect(note(third)).toMatch(/^\[It is .* in Vancouver\.\]$/);
+  expect(note(second)).toMatch(/^\[It is .* in Vancouver\. Cite earlier answers' facts with their refs\.\]$/);
+  expect(note(third)).toMatch(/^\[It is .* in Vancouver\. Cite earlier answers' facts with their refs\.\]$/);
   expect(note(third)).not.toBe(note(second));
   expect(third.at(-1)?.content[0].text).toBe("three");
 });

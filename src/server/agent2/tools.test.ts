@@ -65,7 +65,8 @@ it("keeps keyword query guidance in the search description and dedicated views i
   const get = TOOL_SPECS.find((t) => t.name === "get");
   const show = TOOL_SPECS.find((t) => t.name === "show");
   if (!search || !get || !show) throw new Error("tools are missing");
-  expect(search.description).toContain("Write a short keyword query, not a sentence: 2-5 distinctive terms");
+  expect(search.description).toContain("Write a short keyword query, not a sentence");
+  expect(search.description).toContain("do not reduce a question to only a code or name");
   expect(search.description).toContain("omit filler words and UBC and Vancouver; add no unstated details");
   const props = (search.inputSchema.json as { properties: Record<string, { description?: string }> }).properties;
   expect(props.query.description).not.toContain("2-5");

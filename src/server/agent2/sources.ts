@@ -451,8 +451,30 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         s,
         signal,
       );
+    const rankedPlaces = (places: Iterable<Rec>): Rec[] =>
+      rankCandidates(
+        [...places].map((place) => ({
+          key: String(place.id ?? place.name ?? ""),
+          title: [place.name, place.abbreviation].filter(Boolean).join(" "),
+          body: [place.service_type, place.contact, place.hours].filter(Boolean).join(" "),
+          structured: true,
+          record: place,
+        })),
+        q.query,
+      ).map((candidate) => candidate.record);
+    const collect = (batches: readonly Rec[], into: Map<string, Rec>): void => {
+      for (const batch of batches) {
+        if (String(batch.note ?? "").startsWith("No match for ")) continue;
+        for (const place of (batch.places as Rec[]) ?? []) {
+          const id = String(place.id ?? place.name ?? "");
+          if (id && !into.has(id)) into.set(id, place);
+        }
+      }
+    };
     let res = await runPlaces(q.query);
+    let ranVariants = false;
     if (q.query.trim() && String(res.note ?? "").startsWith("No match for ")) {
+      ranVariants = true;
       const variants = [...new Set([keywords(q.query), ...queryWindows(q.query, { limit: 6 })])]
         .map((variant) => variant.trim())
         .filter((text) => text && text.toLowerCase() !== q.query.trim().toLowerCase())
@@ -467,25 +489,35 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         ),
       );
       const byId = new Map<string, Rec>();
-      for (const batch of batches) {
-        if (String(batch.note ?? "").startsWith("No match for ")) continue;
-        for (const place of (batch.places as Rec[]) ?? []) {
-          const id = String(place.id ?? place.name ?? "");
-          if (id && !byId.has(id)) byId.set(id, place);
-        }
-      }
+      collect(batches, byId);
       if (byId.size) {
-        const ranked = rankCandidates(
-          [...byId.values()].map((place) => ({
-            key: String(place.id ?? place.name ?? ""),
-            title: [place.name, place.abbreviation].filter(Boolean).join(" "),
-            body: [place.service_type, place.contact, place.hours].filter(Boolean).join(" "),
-            structured: true,
-            record: place,
-          })),
-          q.query,
-        );
-        res = { ...res, places: ranked.map((candidate) => candidate.record), note: undefined };
+        res = { ...res, places: rankedPlaces(byId.values()), note: undefined };
+      }
+    }
+    if (!ranVariants && q.query.trim() && keywordWords(q.query).length > 1) {
+      const probes = queryWindows(q.query, { lengths: [1], limit: 2 });
+      const batches = await Promise.all(
+        probes.map((text) =>
+          runPlaces(text).catch((error: unknown) => {
+            signal?.throwIfAborted();
+            if (error instanceof Error && /^No /.test(error.message)) return { places: [] } as Rec;
+            throw error;
+          }),
+        ),
+      );
+      const byId = new Map<string, Rec>();
+      const base = ((res.places as Rec[]) ?? []).filter((place) => {
+        const id = String(place.id ?? place.name ?? "");
+        if (!id || byId.has(id)) return false;
+        byId.set(id, place);
+        return true;
+      });
+      const before = byId.size;
+      collect(batches, byId);
+      if (byId.size > before) {
+        res = { ...res, places: rankedPlaces(byId.values()), note: undefined };
+      } else if (base.length) {
+        res = { ...res, places: base };
       }
     }
     const parking = f.category === "parking";
@@ -662,7 +694,7 @@ const PAGE_BASE_LIMIT = 50;
 const PAGE_PROBE_COUNT = 4;
 const PAGE_PROBE_LIMIT = 20;
 const PAGE_CROP_WORDS = 100;
-const PAGE_FALLBACK_LIMIT = 3;
+const PAGE_FALLBACK_LIMIT = 5;
 const PAGE_MAX_CROPS = 3;
 const ENTITY_VARIANTS = 8;
 const ENTITY_VARIANT_LIMIT = 20;
@@ -953,7 +985,8 @@ export async function search(
   context?: SearchContext,
 ): Promise<Rec> {
   const exactCodes = q.type === "course" ? extractCourseCodes(q.query ?? "").length : 0;
-  const limit = clampInt(q.limit, exactCodes > 5 ? Math.min(exactCodes, 20) : 5, 1, 20);
+  const exactLimit = exactCodes > 5 ? Math.min(exactCodes, 20) : 5;
+  const limit = Math.max(clampInt(q.limit, exactLimit, 1, 20), exactCodes > 5 ? exactLimit : 1);
   const offset = clampInt(q.offset, 0, 0, MAX_OFFSET);
   const wrong = (["type", "filter", "near", "date", "sort"] as const).filter(
     (k) => q[k] !== undefined && q[k] !== null && typeof q[k] !== "string",

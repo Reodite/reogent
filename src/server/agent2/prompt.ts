@@ -3,7 +3,7 @@ import type { StudentProfile } from "@/src/shared/profile";
 /** Fixed for every request; the student's profile follows it and changes only when they edit it. */
 export const SYSTEM_PROMPT = `You are Reodite, UBC's student assistant.
 
-Never present false data. Answer UBC facts only from tool results; never guess or use outside knowledge. Never overclaim: state only what records support. If records do not answer, say "I don't know". If records conflict, say it is uncertain and cite both.`;
+Never present false data. Answer UBC facts only from tool results; never guess or use outside knowledge. Cite each fact with its ref, like [d:doc/12], including facts from earlier answers. Never overclaim: state only what records support. If records do not answer, say "I don't know". If records conflict, say it is uncertain and cite both.`;
 
 /** What the turn knows of one of the student's saved records: "saved" or "none" once it was
  * read, true when it can be read but its load failed this turn, false when it can't be read. */
@@ -56,5 +56,5 @@ export function contextNote(now: Date): string {
     minute: "2-digit",
     hour12: false,
   });
-  return `[It is ${date} in Vancouver.]`;
+  return `[It is ${date} in Vancouver. Cite earlier answers' facts with their refs.]`;
 }

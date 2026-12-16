@@ -21,7 +21,7 @@ export const STOP_WORDS: ReadonlySet<string> = new Set(
   got had has have how i if in into is it its just me might more most much my need no not now of on or our out
   over please should so some than that the their them then there these they this those to too up us was we were
   what when where which while who why will with would you your yours i'm can't don't
-  ubc vancouver take taking`.split(/\s+/),
+  ubc vancouver take taking still`.split(/\s+/),
 );
 
 const TOKEN = /[\p{L}\p{N}]+/gu;

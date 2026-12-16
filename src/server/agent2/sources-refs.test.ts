@@ -121,6 +121,46 @@ it("narrows a natural-language place query instead of keeping an unfiltered fall
   expect(stubs.places).toHaveBeenCalledWith(expect.objectContaining({ query: "pharmacist campus" }), client, undefined);
 });
 
+it("returns every exact course code even when the caller passes a smaller limit", async () => {
+  stubs.course.mockImplementation(async (input: { course_code: string }) => ({
+    code: input.course_code,
+    title: "Course",
+    grade_avg: 70,
+  }));
+  stubs.courses.mockResolvedValue({ courses: [] });
+  const codes = ["CPSC 110", "CPSC 121", "CPSC 210", "CPSC 340", "MATH 100", "MATH 101", "MATH 221", "MATH 200"];
+
+  const out = await executeTool("search", { query: codes.join(" "), type: "course", limit: 5 }, client);
+  const refs = (out.result.results as { ref: string }[]).map((result) => result.ref);
+  expect(refs).toEqual(codes.map((code) => `c:${code}`));
+});
+
+it("adds focused single-word place probes when a multi-word query is dominated by a common word", async () => {
+  stubs.places.mockImplementation(async (input: { query?: string }) => {
+    const query = input.query?.trim() ?? "";
+    if (/^pharmacist$/i.test(query)) {
+      return { places: [{ id: "VPOI10306", name: "Pharmacists Clinic", service_type: "medical" }] };
+    }
+    if (/^campus pharmacist pharmacy see pharmacist$/i.test(query)) {
+      return {
+        places: [
+          { id: "VPOI10232", name: "Campus Mail", service_type: "campus_services" },
+          { id: "VPOI10140", name: "Campus Sustainability Office", service_type: "campus_services" },
+        ],
+      };
+    }
+    return {};
+  });
+
+  const out = await executeTool(
+    "search",
+    { query: "campus pharmacist pharmacy see pharmacist", type: "place" },
+    client,
+  );
+  expect((out.result.results as { name?: string }[])[0].name).toBe("Pharmacists Clinic");
+  expect(stubs.places).toHaveBeenCalledWith(expect.objectContaining({ query: "pharmacist" }), client, undefined);
+});
+
 it("builds cost refs that survive a missing student type and a query with separators", async () => {
   const out = await executeTool(
     "search",
