@@ -13,7 +13,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: "search",
     description:
-      "Search UBC data: courses, programs, buildings, places, food, parking, study spaces and rooms, people, events, key dates, costs, library hours and indexed UBC web pages. Returns short records with refs, including page text around each match. Pages match by keyword or meaning; set match to weight one. Run every independent search together in one turn. Set type when the question asks for a specific kind of record or dataset; typed results put related page matches in pages. Leave type out for general questions or when you need pages and main records together. Omit filters unless the student asked for them. Use focused queries with the student's words and leave out UBC and Vancouver.",
+      "Search UBC records and pages. Returns short records with refs and page text around matches. Batch independent searches in one turn. Use the student's own words and exact names, codes and numbers; leave out UBC and Vancouver; do not add unstated details. Set type for a specific record kind or dataset; leave it out for general questions or likely web pages such as policies, eligibility, schedules, deadlines or changes. Typed searches also return related page matches in pages. Map stated constraints to filter, sort, near and date. Check note and more. Pages match by keyword or meaning; set match to weight one.",
     inputSchema: {
       json: {
         type: "object",
@@ -23,7 +23,7 @@ export const TOOL_SPECS: ToolSpec[] = [
             type: "string",
             enum: [...TYPES],
             description:
-              "Set this when the question asks for a specific kind of record or dataset. Leave it out for general questions, when you need pages and main records together, or when the answer is likely on a web page such as policies, eligibility, schedules, deadlines or changes. Typed searches also return related page matches in pages.",
+              "Set for a specific record kind or dataset; leave it out for general questions or likely web pages such as policies, eligibility, schedules, deadlines or changes. Typed searches also return related page matches in pages.",
           },
           near: { type: "string", description: "Building name or code to search near." },
           date: {
@@ -33,9 +33,13 @@ export const TOOL_SPECS: ToolSpec[] = [
           filter: {
             type: "string",
             description:
-              'key:value pairs, e.g. "subject:CPSC level:300 credits:3" or "category:cafe". For cost questions, omit student and year filters unless the student stated them; personal cost questions use the student profile.',
+              'key:value pairs for stated constraints, e.g. "subject:CPSC level:300 credits:3" or "category:cafe"; never add unstated filters. For cost questions, omit student and year filters unless the student stated them; personal cost questions use the student profile.',
           },
-          sort: { type: "string", enum: ["relevance", "grade_avg_desc", "grade_avg_asc"] },
+          sort: {
+            type: "string",
+            enum: ["relevance", "grade_avg_desc", "grade_avg_asc"],
+            description: "Default relevance. Sort only when the student asked to rank results.",
+          },
           limit: { type: "number", description: "Default 5, max 20." },
           offset: { type: "number" },
           match: {

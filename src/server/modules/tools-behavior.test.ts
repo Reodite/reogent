@@ -834,6 +834,17 @@ describe("find_programs", () => {
     };
     expect(out.programs.map((p) => p.name)).toEqual(["CS"]);
   });
+
+  it("keeps a degree filter on a miss instead of returning other degrees", async () => {
+    const tool = admissions.tools.find((t) => t.spec.name === "find_programs")!;
+    const search = fakeSearch({
+      admission_programs: [{ id: 1, name: "CS", summary: "s", degrees: ["Bachelor of Science"], url: "" }],
+    });
+    await expect(tool.execute({ query: "cs", degree: "Bachelor of Arts" }, search)).rejects.toThrow(
+      "No UBC programs matched",
+    );
+    expect(search.searchCalls()).toHaveLength(1);
+  });
 });
 
 describe("get_admission_requirements", () => {

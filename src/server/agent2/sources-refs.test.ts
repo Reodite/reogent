@@ -138,6 +138,128 @@ it("reads a part named after # in the ref, as show does", async () => {
   expect(out.result).toMatchObject({ ref: "c:CPSC 110", part: "grades", grade_avg: 75 });
 });
 
+it("ranks exact course codes first and keeps the facts resolved for each code", async () => {
+  stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => ({
+    code: course_code.replace(" ", "_V "),
+    title: `Course ${course_code}`,
+    credits: 3,
+    prerequisite: "None",
+    grade_avg: 72.93,
+  }));
+  stubs.courses.mockResolvedValue({ courses: [{ code: "MUSC_V 403", title: "Selected Topics in Music" }] });
+
+  const out = await executeTool("search", { query: "class average CPSC 110", type: "course" }, client);
+  const results = out.result.results as { ref: string; grade_avg?: number }[];
+  expect(results.map((result) => result.ref)).toEqual(["c:CPSC 110", "c:MUSC 403"]);
+  expect(results[0].grade_avg).toBe(72.93);
+});
+
+it("keeps session and record notes from an exact course lookup", async () => {
+  stubs.course.mockResolvedValue({
+    code: "CPSC_V 110",
+    title: "Computation",
+    session: "2025W",
+    grade_avg: 72.93,
+    note: "Not offered in 2025W; showing pooled record.",
+  });
+  stubs.courses.mockResolvedValue({ courses: [] });
+
+  const out = await executeTool("search", { query: "CPSC 110", type: "course" }, client);
+  expect((out.result.results as unknown[])[0]).toMatchObject({
+    ref: "c:CPSC 110",
+    session: "2025W",
+    note: "Not offered in 2025W; showing pooled record.",
+  });
+});
+
+it("checks a faculty filter against the exact course session record", async () => {
+  stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => ({
+    code: course_code.replace(" ", "_V "),
+    title: `Course ${course_code}`,
+    credits: 3,
+  }));
+  stubs.courses.mockResolvedValue({ courses: [] });
+  const meili = {
+    index: () => ({
+      getDocument: async (id: string) => ({
+        faculty: id.startsWith("CPSC_110") ? "Faculty of Science" : "Faculty of Arts",
+      }),
+    }),
+  } as unknown as SearchClient;
+
+  const out = await executeTool(
+    "search",
+    { query: "CPSC 110 MATH 200", type: "course", filter: 'faculty:"Faculty of Science"' },
+    meili,
+  );
+  expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["c:CPSC 110"]);
+});
+
+it("does not retry a filter that needs query words or an unknown course sort", async () => {
+  stubs.costs.mockRejectedValue(new Error("No fees matched"));
+  const cost = await executeTool(
+    "search",
+    { query: "zzzz", type: "cost", filter: "kind:fees student:domestic" },
+    client,
+  );
+  expect(cost.result.results).toEqual([]);
+  expect(cost.result.note).toContain("No matches");
+  expect(stubs.costs).toHaveBeenCalledTimes(1);
+
+  stubs.courses.mockRejectedValue(new Error('No courses matched "x"'));
+  const course = await executeTool("search", { query: "x", type: "course", sort: "bogus" }, client);
+  expect(course.result.results).toEqual([]);
+  expect(stubs.courses).toHaveBeenCalledTimes(1);
+});
+
+it("returns every named course by default and applies filters and sorts to exact matches", async () => {
+  const catalog: Record<string, { code: string; title: string; credits: number; grade_avg: number }> = {
+    "CPSC 110": { code: "CPSC_V 110", title: "Computation", credits: 4, grade_avg: 72 },
+    "CPSC 121": { code: "CPSC_V 121", title: "Models of Computation", credits: 4, grade_avg: 79 },
+    "CPSC 210": { code: "CPSC_V 210", title: "Software Construction", credits: 4, grade_avg: 74 },
+    "CPSC 340": { code: "CPSC_V 340", title: "Machine Learning", credits: 3, grade_avg: 75 },
+    "MATH 100": { code: "MATH_V 100", title: "Differential Calculus", credits: 3, grade_avg: 66 },
+    "MATH 101": { code: "MATH_V 101", title: "Integral Calculus", credits: 3, grade_avg: 64 },
+    "MATH 200": { code: "MATH_V 200", title: "Calculus III", credits: 3, grade_avg: 73 },
+  };
+  stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => {
+    const course = catalog[course_code];
+    if (!course) throw new Error(`No course found with code "${course_code}"`);
+    return course;
+  });
+  stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 999", title: "Unrelated" }] });
+
+  const query = "CPSC 110 CPSC 121 CPSC 210 CPSC 340 MATH 100 MATH 101 MATH 200";
+  const all = await executeTool("search", { query, type: "course" }, client);
+  expect((all.result.results as { ref: string }[]).map((result) => result.ref)).toEqual([
+    "c:CPSC 110",
+    "c:CPSC 121",
+    "c:CPSC 210",
+    "c:CPSC 340",
+    "c:MATH 100",
+    "c:MATH 101",
+    "c:MATH 200",
+  ]);
+
+  stubs.courses.mockResolvedValue({ courses: [] });
+  const filtered = await executeTool(
+    "search",
+    { query: "CPSC 110 CPSC 340 MATH 200", type: "course", filter: "subject:CPSC level:300", sort: "grade_avg_desc" },
+    client,
+  );
+  expect(filtered.result.results).toEqual([expect.objectContaining({ ref: "c:CPSC 340" })]);
+
+  const sorted = await executeTool(
+    "search",
+    { query: "CPSC 110 MATH 200 MATH 100", type: "course", filter: "subject:MATH", sort: "grade_avg_desc" },
+    client,
+  );
+  expect((sorted.result.results as { ref: string }[]).map((result) => result.ref)).toEqual([
+    "c:MATH 200",
+    "c:MATH 100",
+  ]);
+});
+
 it("pages through course search and says where the 50-course cap stops it", async () => {
   const first = await executeTool("search", { query: "cpsc", type: "course" }, client);
   expect(stubs.courses).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 6 }), client, undefined);

@@ -124,6 +124,64 @@ it("weights exact identifiers and canonical records above incidental matches", (
   expect(ranked[0].id).toBe("course");
 });
 
+it("bonuses a title that matches the whole query over a longer title", () => {
+  const ranked = rankCandidates(
+    [
+      candidate("Parking permit application", "", { id: "longer", engineScore: 1 }),
+      candidate("Parking permit", "", { id: "whole", engineScore: 0.2 }),
+    ],
+    "parking permit",
+  );
+  expect(ranked.map((item) => item.id)).toEqual(["whole", "longer"]);
+});
+
+it("ranks a whole identifier match above a prefix match even with a higher engine score", () => {
+  const ranked = rankCandidates(
+    [
+      candidate("MATH 3400", "", { id: "prefix", engineScore: 1 }),
+      candidate("MATH 340", "", { id: "whole", engineScore: 0.2 }),
+    ],
+    "math 340",
+  );
+  expect(ranked.map((item) => item.id)).toEqual(["whole", "prefix"]);
+});
+
+it("ranks a structured record above a page for the same named entity", () => {
+  const ranked = rankCandidates(
+    [
+      candidate("CPSC 110 Challenge Exam", "CPSC 110 practice questions", {
+        id: "page",
+        engineScore: 1,
+        engineRank: 0,
+      }),
+      candidate("CPSC 110 Computation, Programs, and Programming", "Introductory programming", {
+        id: "course",
+        engineScore: 0.6,
+        engineRank: 4,
+        structured: true,
+      }),
+    ],
+    "CPSC 110",
+  );
+  expect(ranked.map((item) => item.id)).toEqual(["course", "page"]);
+});
+
+it("keeps a structured record above a page whose title exactly matches the query", () => {
+  const ranked = rankCandidates(
+    [
+      candidate("MATH 100", "", { id: "page", engineScore: 1, engineRank: 0 }),
+      candidate("MATH 100 Differential Calculus", "", {
+        id: "course",
+        engineScore: 0.5,
+        engineRank: 3,
+        structured: true,
+      }),
+    ],
+    "MATH 100",
+  );
+  expect(ranked.map((item) => item.id)).toEqual(["course", "page"]);
+});
+
 it("weights a course number above a calendar year", () => {
   const ranked = rankCandidates(
     [

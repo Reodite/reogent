@@ -38,11 +38,15 @@ const PHRASE_WEIGHT = 0.15;
 const BODY_PHRASE_FACTOR = 0.4;
 const ENGINE_WEIGHT = 0.35;
 const PREFIX_MATCH = 0.85;
-const STRUCTURED_BONUS = 0.12;
+const STRUCTURED_BONUS = 0.45;
 const ENGINE_RANK_WEIGHT = 0.06;
 const DIGIT_TERM_BOOST = 2.4;
 const ACRONYM_TERM_BOOST = 1.8;
 const YEAR_TERM_BOOST = 1;
+const WHOLE_TITLE_BONUS = 0.3;
+const IDENTIFIER_MATCH_BONUS = 0.25;
+const STRUCTURED_ENTITY_BONUS = 0.8;
+const YEAR_TOKEN = /^(?:19|20)\d{2}$/;
 
 /** Folds common English contractions so "what's" and "don't" leave no stray fragments. */
 function foldContractions(text: string): string {
@@ -174,20 +178,32 @@ function stemMatch(queryStem: string, set: ReadonlySet<string>): number {
   return 0;
 }
 
-/** Numeric and acronym tokens usually name exact courses, programs or years, so they weigh more. */
-function termBoosts(query: string, terms: readonly string[]): number[] {
+function queryAcronyms(query: string): Set<string> {
   const raw = query.replace(APOSTROPHES, "'").match(/[\p{L}\p{N}]+/gu) ?? [];
-  const acronyms = new Set(
+  return new Set(
     raw
       .filter((word) => word.length <= 6 && (word.match(/\p{Lu}/gu) ?? []).length >= 2)
       .map((word) => word.toLowerCase()),
   );
+}
+
+/** Numeric and acronym tokens usually name exact courses, programs or years, so they weigh more. */
+function termBoosts(query: string, terms: readonly string[]): number[] {
+  const acronyms = queryAcronyms(query);
   return terms.map((term) => {
-    if (/^(?:19|20)\d{2}$/.test(term)) return YEAR_TERM_BOOST;
+    if (YEAR_TOKEN.test(term)) return YEAR_TERM_BOOST;
     if (/\d/.test(term)) return DIGIT_TERM_BOOST;
     if (acronyms.has(term)) return ACRONYM_TERM_BOOST;
     return 1;
   });
+}
+
+/** Query terms that name exact identifiers rather than ordinary words; calendar years are excluded. */
+function identifierIndexes(query: string, terms: readonly string[]): number[] {
+  const acronyms = queryAcronyms(query);
+  return terms.flatMap((term, index) =>
+    (/\d/.test(term) && !YEAR_TOKEN.test(term)) || acronyms.has(term) ? [index] : [],
+  );
 }
 
 function stemsMatch(first: string, second: string): boolean {
@@ -227,13 +243,18 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
   const terms = queryTerms(query);
   if (terms.length === 0) return uniqueInOrder(candidates);
   const termStems = terms.map(stem);
+  const identifierTerms = identifierIndexes(query, terms);
+  const queryPhrase = terms.join(" ");
   const prepared = candidates.map((candidate) => {
-    const titleStems = tokenStems(candidate.title);
+    const titleTokens = tokenize(candidate.title);
+    const titleStems = titleTokens.map(stem);
     const bodyStems = tokenStems(candidate.body);
     const titleSet = new Set(titleStems);
     const bodySet = new Set(bodyStems);
     return {
       candidate,
+      titleTokens: new Set(titleTokens),
+      titlePhrase: titleTokens.filter((token) => !STOP_WORDS.has(token)).join(" "),
       titleStems,
       bodyStems,
       titleMatches: termStems.map((term) => stemMatch(term, titleSet)),
@@ -251,6 +272,7 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
     return Math.log(1 + (count - df + 0.5) / (df + 0.5)) * boosts[i];
   });
   const totalWeight = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+  const identifierWeight = identifierTerms.reduce((sum, index) => sum + weights[index] / totalWeight, 0);
   const scored = prepared.map((item) => {
     let coverage = 0;
     let titleMatched = 0;
@@ -273,6 +295,20 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
       else if (adjacentMatch(item.bodyStems, termStems[i], termStems[i + 1])) phraseBody += pairWeight;
     }
     const titleFocus = item.titleStems.length ? titleMatched / Math.sqrt(item.titleStems.length) : 0;
+    const identifierMatched = identifierTerms.reduce(
+      (sum, index) => sum + (item.titleTokens.has(terms[index]) ? weights[index] / totalWeight : 0),
+      0,
+    );
+    const identifierBonus = identifierWeight > 0 ? IDENTIFIER_MATCH_BONUS * (identifierMatched / identifierWeight) : 0;
+    const wholeTitleBonus = item.titlePhrase && item.titlePhrase === queryPhrase ? WHOLE_TITLE_BONUS : 0;
+    const entityMatch =
+      identifierWeight > 0
+        ? identifierMatched >= identifierWeight - 1e-9
+        : item.titleMatches.every((match) => match > 0);
+    const structuredBonus =
+      item.candidate.structured && titleMatched > 0
+        ? STRUCTURED_BONUS + (entityMatch ? STRUCTURED_ENTITY_BONUS : 0)
+        : 0;
     const rankPrior =
       item.candidate.engineRank === undefined
         ? 0
@@ -283,7 +319,9 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
       PHRASE_WEIGHT * (phraseTitle + BODY_PHRASE_FACTOR * phraseBody) +
       ENGINE_WEIGHT * item.engine +
       rankPrior +
-      (item.candidate.structured && titleMatched > 0 ? STRUCTURED_BONUS : 0);
+      identifierBonus +
+      wholeTitleBonus +
+      structuredBonus;
     return { candidate: item.candidate, score, engine: item.engine };
   });
   scored.sort((a, b) => b.score - a.score || b.engine - a.engine);

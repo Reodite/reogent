@@ -131,6 +131,94 @@ it("merges matching crops from probes into the same page excerpt", async () => {
   expect(result.excerpt).toContain("full academic year permit");
 });
 
+it("retries a typed search without free text while keeping filters and sort", async () => {
+  const calls: { index: string; query: string; opts?: { filter?: string; sort?: string[] } }[] = [];
+  const client = {
+    index: (name: string) => ({
+      search: async (query: string, opts?: { filter?: string; sort?: string[] }) => {
+        calls.push({ index: name, query, opts });
+        if (name === "course_sessions") {
+          return {
+            hits:
+              query === ""
+                ? [
+                    {
+                      code: "CPSC_V 310",
+                      subject: "CPSC_V",
+                      number: "310",
+                      level: 300,
+                      title: "Algorithms",
+                      credits: 3,
+                      session: "2025W",
+                      average: 80,
+                      reported: 120,
+                      buckets: {},
+                    },
+                  ]
+                : [],
+            estimatedTotalHits: query === "" ? 1 : 0,
+          };
+        }
+        return { hits: [], estimatedTotalHits: 0 };
+      },
+      getSettings: async () => ({ pagination: { maxTotalHits: 1000 } }),
+    }),
+    multiSearch: async () => ({ hits: [], results: [] }),
+  } as unknown as SearchClient;
+
+  const out = await search(
+    {
+      query: "300-level CPSC course highest average",
+      type: "course",
+      filter: "subject:CPSC level:300",
+      sort: "average_desc",
+    },
+    client,
+  );
+  expect(calls.map(({ index, query }) => ({ index, query }))).toEqual([
+    { index: "course_sessions", query: "300 level CPSC course highest average" },
+    { index: "course_sessions", query: "" },
+  ]);
+  for (const call of calls) {
+    expect(call.opts?.filter).toContain("subject = 'CPSC_V'");
+    expect(call.opts?.filter).toContain("level = 300");
+    expect(call.opts?.sort).toEqual(["average:desc"]);
+  }
+  expect(out.results).toEqual([expect.objectContaining({ ref: "c:CPSC 310", grade_avg: 80 })]);
+  expect(out.note).toBe("No records matched the query words; results use only the filter and sort.");
+  expect(out.pages).toBeUndefined();
+});
+
+it("does not use an empty query for page, unconstrained, or unsupported filter searches", async () => {
+  const queries: string[] = [];
+  const pageClient = {
+    multiSearch: async (request: { federation?: unknown; queries?: { q?: string }[] }) => {
+      if (request.queries) queries.push(...request.queries.map((query) => query.q ?? ""));
+      return request.federation ? { hits: [] } : { results: [] };
+    },
+  } as unknown as SearchClient;
+  await search({ query: "no such page", type: "page", filter: "category:parking", sort: "average_desc" }, pageClient);
+  expect(queries).not.toContain("");
+
+  const typedQueries: string[] = [];
+  const typedClient = {
+    index: () => ({
+      search: async (query: string) => {
+        typedQueries.push(query);
+        return { hits: [], estimatedTotalHits: 0 };
+      },
+      getSettings: async () => ({ pagination: { maxTotalHits: 1000 } }),
+    }),
+    multiSearch: async () => ({ hits: [], results: [] }),
+  } as unknown as SearchClient;
+  await search({ query: "no such course", type: "course" }, typedClient);
+  expect(typedQueries).toEqual(["such course"]);
+
+  await search({ query: "no such person", type: "person", filter: "subject:CPSC" }, typedClient);
+  expect(typedQueries).toHaveLength(2);
+  expect(typedQueries.every(Boolean)).toBe(true);
+});
+
 it("adds related page matches beside a typed search result", async () => {
   const client = {
     index: (name: string) => ({

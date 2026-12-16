@@ -45,11 +45,16 @@ describe("systemPrompt's student records", () => {
   });
 });
 
-it("asks for batched lookups in two tool turns and no cards for pages", () => {
-  expect(SYSTEM_PROMPT).toContain("two tool turns per answer");
-  expect(SYSTEM_PROMPT).toContain("run every search the question needs together");
-  expect(SYSTEM_PROMPT).toContain("Set type when the question asks for a specific record type or dataset");
-  expect(SYSTEM_PROMPT).toContain("Call show with every structured ref your answer mentions");
+it("keeps the fixed prompt short and states exact search and answer rules", () => {
+  expect(SYSTEM_PROMPT.length).toBeLessThan(1800);
+  expect(SYSTEM_PROMPT).toContain("Never present false data.");
+  expect(SYSTEM_PROMPT).toContain("say you do not know");
+  expect(SYSTEM_PROMPT).toContain("Batch independent searches in one turn");
+  expect(SYSTEM_PROMPT).toContain("Map stated constraints to filter, sort, near and date; never add unstated ones.");
   expect(SYSTEM_PROMPT).toContain("never show cards");
-  expect(SYSTEM_PROMPT).toContain("Never call show for a page or document ref (d:)");
+  expect(SYSTEM_PROMPT).toContain(
+    "Never call show for page or document (d:), food (f:), person (h:) or library-hours refs",
+  );
+  expect(SYSTEM_PROMPT).toContain("Cite each fact with its ref");
+  expect(SYSTEM_PROMPT).not.toContain("two tool turns per answer");
 });
