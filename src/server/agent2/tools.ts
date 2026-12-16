@@ -74,7 +74,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: "walk_time",
     description:
-      "Walking time and distance between two campus buildings. Pass building names or codes directly; no search is needed. Returns a route ref; call show with it to present the route on the map.",
+      "Walking time and distance between two campus buildings. Pass building names or codes directly; never search or get them first. Returns a route ref; call show with it to present the route on the map.",
     inputSchema: {
       json: {
         type: "object",
@@ -307,7 +307,15 @@ export async function executeTool(
       case "walk_time": {
         const r = await run("walking_distance", { from_building: input.from, to_building: input.to }, s, signal);
         return {
-          result: { ref: ref("r", `${r.from}>${r.to}`), from: r.from, to: r.to, meters: r.meters, minutes: r.minutes },
+          result: {
+            ref: ref("r", `${r.from}>${r.to}`),
+            from: r.from,
+            to: r.to,
+            from_name: r.from_name,
+            to_name: r.to_name,
+            meters: r.meters,
+            minutes: r.minutes,
+          },
         };
       }
       case "show": {

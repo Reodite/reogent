@@ -266,10 +266,11 @@ export const buildings: DatasetModule = {
       async execute(input, search) {
         const from = await resolveBuilding(search, String(input.from_building ?? ""));
         const to = await resolveBuilding(search, String(input.to_building ?? ""));
-        if (from.code === to.code) return { from: from.code, to: to.code, meters: 0, minutes: 0 };
+        if (from.code === to.code)
+          return { from: from.code, to: to.code, from_name: from.name, to_name: to.name, meters: 0, minutes: 0 };
         // polyline stays out of the model context — /api/route serves it to the map
         const { meters, minutes, method } = await route(from, to);
-        return { from: from.code, to: to.code, meters, minutes, method };
+        return { from: from.code, to: to.code, from_name: from.name, to_name: to.name, meters, minutes, method };
       },
     },
     {

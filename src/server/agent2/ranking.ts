@@ -32,7 +32,7 @@ const APOSTROPHES = /[‘’ʼ′]/g;
 // refines close calls instead of overriding lexical fit. Numeric/acronym identifiers get a
 // prior because candidate-pool IDF understates them when probes return many matching entities;
 // canonical records and the engine's leading order break near ties between comparable hits.
-const BODY_FIELD_WEIGHT = 0.35;
+const BODY_FIELD_WEIGHT = 0.7;
 const TITLE_FOCUS_WEIGHT = 0.3;
 const PHRASE_WEIGHT = 0.15;
 const BODY_PHRASE_FACTOR = 0.4;

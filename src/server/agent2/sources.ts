@@ -6,7 +6,7 @@ import { defaultSession, isSession } from "@/src/server/course-records";
 import { modules } from "@/src/server/modules";
 import { getSessionRecord } from "@/src/server/modules/courses";
 import type { DocumentDoc } from "@/src/server/modules/documents";
-import { programWords } from "@/src/server/modules/tuition";
+import { programWords, rankProgramMatches } from "@/src/server/modules/tuition";
 import { canonicalSourceUrl } from "@/src/shared/citations/url";
 import { extractCourseCodes, stripCampusSuffix } from "@/src/shared/course-code";
 import type { StudentProfile } from "@/src/shared/profile";
@@ -398,8 +398,27 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     return [...exact, ...ordinary.filter((course) => !seen.has(String(course.ref)))];
   },
   async program(q, f, s, _now, signal) {
-    const res = await run("find_programs", { query: q.query, degree: f.degree, limit: 20 }, s, signal);
-    return ((res.programs as Rec[]) ?? []).map((p) => ({ ref: ref("g", String(p.id)), ...p }));
+    const windows = queryWindows(q.query, { lengths: [2, 3], limit: 4 }).filter(
+      (window) => window.toLowerCase() !== q.query.trim().toLowerCase(),
+    );
+    const queries = [...new Set([q.query, ...windows])];
+    const batches = await Promise.all(
+      queries.map((query) =>
+        run("find_programs", { query, degree: f.degree, limit: 20 }, s, signal).catch((error: unknown) => {
+          signal?.throwIfAborted();
+          if (error instanceof Error && /^No UBC programs matched/.test(error.message)) return { programs: [] };
+          throw error;
+        }),
+      ),
+    );
+    const byId = new Map<string, Rec>();
+    for (const res of batches) {
+      for (const program of (res.programs as Rec[]) ?? []) {
+        const item = { ref: ref("g", String(program.id)), ...program };
+        if (!byId.has(String(item.ref))) byId.set(String(item.ref), item);
+      }
+    }
+    return rankProgramMatches([...byId.values()], q.query);
   },
   async building(q, _f, s, _now, signal) {
     const query = keywords(q.query) || q.query;

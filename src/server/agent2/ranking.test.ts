@@ -196,6 +196,21 @@ it("matches a subject acronym ending in s with its full subject name", () => {
   expect(ranked[0].id).toBe("physics");
 });
 
+it("ranks a page matching the query across its body above an identifier-title page", () => {
+  const ranked = rankCandidates(
+    [
+      candidate("COOP 101: Work Terms", "Schedule and assignments", { id: "outline", engineScore: 0.999 }),
+      candidate("COOP 101 project notes", "Work terms and student projects", { id: "project", engineScore: 0.99 }),
+      candidate("First Year Work Term Guide", "COOP 101 is no longer offered and has been replaced by COOP 131 for starting students this year.", {
+        id: "guide",
+        engineScore: 0.994,
+      }),
+    ],
+    "starting students this year COOP 101 still offered",
+  );
+  expect(ranked[0].id).toBe("guide");
+});
+
 it("does not give a structured bonus to a record matching only part of an identifier query", () => {
   const ranked = rankCandidates(
     [

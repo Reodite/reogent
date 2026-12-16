@@ -530,3 +530,28 @@ it("bounds the base page query and keeps base hits when a focused probe fails", 
   };
   expect(base.queries[0].q).toBe("campus parking permit rules");
 });
+
+it("searches programs with focused query windows and ranks name matches first", async () => {
+  const queries: string[] = [];
+  const programs = [
+    { id: 609, name: "Cognitive Systems (BSc)", summary: "cognition", degrees: ["Bachelor of Science"], url: "" },
+    { id: 623, name: "Computer Science (BSc)", summary: "computing", degrees: ["Bachelor of Science"], url: "" },
+  ];
+  const client = {
+    index: (name: string) => ({
+      search: async (query: string) => {
+        if (name !== "admission_programs") return { hits: [] };
+        queries.push(query);
+        return { hits: query.toLowerCase().includes("computer science") ? programs : [] };
+      },
+    }),
+    multiSearch: async () => ({ hits: [], results: [] }),
+  } as unknown as SearchClient;
+
+  const out = await search(
+    { query: "What high school courses do I need from BC to get into Computer Science BSc?", type: "program" },
+    client,
+  );
+  expect(queries).toContain("Computer Science BSc");
+  expect((out.results as { ref: string }[])[0].ref).toBe("g:623");
+});

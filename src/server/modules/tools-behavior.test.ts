@@ -1026,9 +1026,13 @@ describe("walking_distance", () => {
     const out = (await tool.execute({ from_building: "ICCS", to_building: "ICCS" }, search)) as {
       meters: number;
       minutes: number;
+      from_name: string;
+      to_name: string;
     };
     expect(out.meters).toBe(0);
     expect(out.minutes).toBe(0);
+    expect(out.from_name).toBe("ICICS");
+    expect(out.to_name).toBe("ICICS");
   });
 
   it("errors when either endpoint is unresolvable", async () => {
