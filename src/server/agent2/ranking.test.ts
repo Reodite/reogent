@@ -182,6 +182,36 @@ it("keeps a structured record above a page whose title exactly matches the query
   expect(ranked.map((item) => item.id)).toEqual(["course", "page"]);
 });
 
+it("matches a subject acronym ending in s with its full subject name", () => {
+  const ranked = rankCandidates(
+    [
+      candidate("Science 101", "Adult learners course", { id: "other", engineScore: 1 }),
+      candidate("Undergrad First Year Physics Guide", "PHYS 101 is no longer offered.", {
+        id: "physics",
+        engineScore: 0.97,
+      }),
+    ],
+    "PHYS 101",
+  );
+  expect(ranked[0].id).toBe("physics");
+});
+
+it("does not give a structured bonus to a record matching only part of an identifier query", () => {
+  const ranked = rankCandidates(
+    [
+      candidate("ITAL 101 Beginners' Italian I", "", { id: "other", structured: true, engineScore: 0.9 }),
+      candidate("PHYS 101 Energy and Waves", "", { id: "course", structured: true, engineScore: 0.88 }),
+      candidate(
+        "Undergrad First Year Physics Guide",
+        "PHYS 101 is no longer offered and has been replaced by PHYS 131 for starting Science students this year.",
+        { id: "guide", engineScore: 0.98 },
+      ),
+    ],
+    "PHYS 101 starting Science this year still take",
+  );
+  expect(ranked.map((item) => item.id)).toEqual(["course", "guide", "other"]);
+});
+
 it("weights a course number above a calendar year", () => {
   const ranked = rankCandidates(
     [

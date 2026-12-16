@@ -402,25 +402,45 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     return ((res.programs as Rec[]) ?? []).map((p) => ({ ref: ref("g", String(p.id)), ...p }));
   },
   async building(q, _f, s, _now, signal) {
-    const res = await run("find_building", { query: q.query }, s, signal);
-    return [{ ref: ref("b", String(res.code)), ...res }];
+    const query = keywords(q.query) || q.query;
+    const res = await run("find_building", { query }, s, signal);
+    const tokens = new Set(
+      query
+        .split(/\s+/)
+        .map((token) => token.replace(/[^\p{L}\p{N}_-]+/gu, "").toLowerCase())
+        .filter(Boolean),
+    );
+    const matchedAlias = (Array.isArray(res.aliases) ? res.aliases : [])
+      .map(String)
+      .find((alias) => tokens.has(alias.toLowerCase()));
+    return [{ ref: ref("b", String(res.code)), ...res, ...(matchedAlias ? { matched_alias: matchedAlias } : {}) }];
   },
   async place(q, f, s, _now, signal) {
-    const res = await run(
-      "find_places",
-      {
-        query: q.query || undefined,
-        category: f.category,
-        near_building: q.near,
-        ev_charging: f.ev === "true" || undefined,
-        accessible_stalls: f.accessible === "true" || undefined,
-        motorcycle: f.motorcycle === "true" || undefined,
-        bike_cage: f.bike === "true" || undefined,
-        limit: 20,
-      },
-      s,
-      signal,
-    );
+    const runPlaces = (query: string) =>
+      run(
+        "find_places",
+        {
+          query: query || undefined,
+          category: f.category,
+          near_building: q.near,
+          ev_charging: f.ev === "true" || undefined,
+          accessible_stalls: f.accessible === "true" || undefined,
+          motorcycle: f.motorcycle === "true" || undefined,
+          bike_cage: f.bike === "true" || undefined,
+          limit: 20,
+        },
+        s,
+        signal,
+      );
+    let res = await runPlaces(q.query);
+    if (q.query.trim() && String(res.note ?? "").startsWith("No match for ")) {
+      for (const variant of [keywords(q.query), ...queryWindows(q.query, { limit: 4 })]) {
+        const text = variant.trim();
+        if (!text || text.toLowerCase() === q.query.trim().toLowerCase()) continue;
+        res = await runPlaces(text);
+        if (!String(res.note ?? "").startsWith("No match for ")) break;
+      }
+    }
     const parking = f.category === "parking";
     const results: Rec[] = ((res[parking ? "parking" : "places"] as Rec[]) ?? []).map(
       withRef(parking ? "z" : "p", "id"),
@@ -959,6 +979,9 @@ export async function search(
       ? `Course search stops at the first ${COURSE_CAP} matches; there may be more. Narrow it with more words or filters (subject:, level:, term:).`
       : undefined,
     page.length === 0 ? "No matches. Try other words, a different type, or fewer filters." : undefined,
+    related.length
+      ? "Related pages may cover policies, eligibility, schedules, deadlines or changes; read them when the record lacks the answer."
+      : undefined,
   ].filter((note): note is string => !!note);
   return {
     results: page,
@@ -1139,7 +1162,11 @@ async function getProgram(id: string, part: string | undefined, s: SearchClient,
       throw new Error(`${error.message}. Name the province, country or curriculum in full, e.g. British Columbia.`);
     },
   );
-  return { ...base, part, ...(compact(req) as Rec) };
+  const compacted = compact(req) as Rec;
+  const requirements = Array.isArray(req.requirements)
+    ? req.requirements.map((item) => compact(item)).filter((item) => item !== undefined)
+    : undefined;
+  return { ...base, part, ...compacted, ...(requirements ? { requirements } : {}) };
 }
 
 /** Meilisearch document ids are letters, digits, _ and -, at most 511 bytes. */

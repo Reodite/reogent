@@ -38,7 +38,9 @@ it("runs every tool call in a step together, then answers with refs swapped for 
       yield { type: "stop", reason: "tool_use" };
     })
     .mockImplementationOnce(async function* (req) {
-      expect(req.messages.at(-1)?.content.at(-1)?.text).toContain("Tool turn 1 finished");
+      const note = req.messages.at(-1)?.content.at(-1)?.text ?? "";
+      expect(note).toContain("Batch all needed get and show calls together next");
+      expect(note).not.toMatch(/Tool turn \d|Two tool turns|second tool turn/i);
       yield { type: "tool_use", toolUseId: "c", name: "show", input: { refs: ["c:CPSC 121"] } };
       yield { type: "stop", reason: "tool_use" };
     })
@@ -46,7 +48,10 @@ it("runs every tool call in a step together, then answers with refs swapped for 
       const content = req.messages.at(-1)?.content ?? [];
       const results = content.flatMap((b) => (b.toolResult ? [b.toolResult.toolUseId] : []));
       expect(results).toEqual(["c"]);
-      expect(content.at(-1)?.text).toContain("Two tool turns finished");
+      expect(content.at(-1)?.text).toContain(
+        "If these results support the answer, call show for any structured refs you mention, then answer with citations.",
+      );
+      expect(content.at(-1)?.text).not.toMatch(/Tool turn \d|Two tool turns|second tool turn/i);
       yield { type: "text", delta: "Take CPSC 121 [c:CPSC 121] after 110 [c:CPSC" };
       yield { type: "text", delta: " 110]." };
       yield { type: "stop", reason: "end_turn" };
@@ -70,6 +75,29 @@ it("runs every tool call in a step together, then answers with refs swapped for 
     .map((e) => (e.type === "text" ? e.delta : ""))
     .join("");
   expect(streamed.endsWith("Take CPSC 121 [1] after 110 [2].")).toBe(true);
+});
+
+it("keeps the same neutral reminder after more than two tool turns", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({ result: { results: [] } });
+  let toolTurns = 0;
+  llm.converseStream.mockImplementation(async function* (req) {
+    if (toolTurns > 1)
+      expect(req.messages.at(-1)?.content.at(-1)?.text).toContain(
+        "If these results support the answer, call show for any structured refs you mention, then answer with citations.",
+      );
+    if (toolTurns < 3) {
+      toolTurns++;
+      yield { type: "tool_use", toolUseId: `t${toolTurns}`, name: "search", input: { query: `q${toolTurns}` } };
+      return;
+    }
+    yield { type: "text", delta: "Answer." };
+  });
+
+  const events = await run("question");
+  expect(toolTurns).toBe(3);
+  expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
 });
 
 it("replays earlier tool results so old refs still cite, and clears the oldest past the budget", () => {

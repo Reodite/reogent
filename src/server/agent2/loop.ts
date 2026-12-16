@@ -27,8 +27,8 @@ export const HISTORY_CUT_NOTE = "[Earlier messages in this chat were left out to
 const TOOL_TIMEOUT_MS = 30_000;
 const CLEARED = CLEARED_TOOL_RESULT;
 const TOOL_TURN_NOTES = [
-  "Tool turn 1 finished. Use the second tool turn for get and show calls only, all together. Call show with every structured ref your answer mentions; search, get and walk_time never show cards. Do not run another search unless these results contain nothing relevant. Then answer with citations.",
-  "Two tool turns finished. Answer now from the results above, citing the ref for each fact. Make another lookup only if a required fact is still missing.",
+  "Batch all needed get and show calls together next: call get for every fact and number you state and for promising pages in pages, and call show for every structured ref you mention. Make another search only if a required fact is missing; otherwise answer with citations after required cards are shown.",
+  "If these results support the answer, call show for any structured refs you mention, then answer with citations. Make another lookup only if a required fact is still missing.",
 ] as const;
 /** Citation numbers like "[1]" or "[2, 3]" in a stored answer. */
 const NUMBERED_CITATION = /[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g;
@@ -337,7 +337,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     }
     convo.push({
       role: "user",
-      content: [...results, { text: `[${step === 0 ? TOOL_TURN_NOTES[0] : TOOL_TURN_NOTES[1]}]` }],
+      content: [...results, { text: `[${TOOL_TURN_NOTES[step === 0 ? 0 : 1]}]` }],
     });
     if (citations.cited.length > cited) {
       cited = citations.cited.length;

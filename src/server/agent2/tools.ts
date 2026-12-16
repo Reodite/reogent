@@ -13,7 +13,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: "search",
     description:
-      "Search UBC records and pages. Returns short records with refs and page text around matches. Batch independent searches in one turn. Use the student's own words and exact names, codes and numbers; leave out UBC and Vancouver; do not add unstated details. Set type for a specific record kind or dataset; leave it out for general questions or likely web pages such as policies, eligibility, schedules, deadlines or changes. Typed searches also return related page matches in pages. Map stated constraints to filter, sort, near and date. Check note and more. Pages match by keyword or meaning; set match to weight one.",
+      "Search UBC records and pages. Returns short records with refs and page text around matches. Use one query per item; batch independent searches in one turn. Keep the student's own words and add exact names, codes and numbers; do not reduce a question to only a code or name; omit UBC and Vancouver; add no unstated details. Set type for a specific record kind or dataset; leave it out for general questions or likely pages such as policies, eligibility, schedules, deadlines or changes. Typed searches also return related page matches in pages. Map stated constraints to filter, sort, near and date. Check note and more. Pages match by keyword or meaning; set match to weight one.",
     inputSchema: {
       json: {
         type: "object",
@@ -74,7 +74,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: "walk_time",
     description:
-      "Walking time and distance between two campus buildings. Returns a route ref; call show with it to present the route on the map.",
+      "Walking time and distance between two campus buildings. Pass building names or codes directly; no search is needed. Returns a route ref; call show with it to present the route on the map.",
     inputSchema: {
       json: {
         type: "object",
@@ -101,7 +101,7 @@ export const TOOL_SPECS: ToolSpec[] = [
 export const EDIT_PLAN_SPEC: ToolSpec = {
   name: "edit_plan",
   description:
-    "Propose changes to the student's degree plan (u:plan). Nothing is saved: the student sees the changes with Allow and Don't allow buttons, and they apply only if the student presses Allow. Your turn ends after this call; the student's next message says which button they pressed. Make every change you need in one call.",
+    "Propose changes to the student's degree plan (u:plan). Nothing is saved: the student sees the changes with Allow and Don't allow buttons, and they apply only if the student presses Allow. For add or move, include the course and its plan year and term from the saved plan; for 'next term', use next_term from get u:plan. Your turn ends after this call; the student's next message says which button they pressed. Make every change you need in one call.",
   inputSchema: {
     json: {
       type: "object",

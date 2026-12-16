@@ -154,7 +154,14 @@ function stem(token: string): string {
   let word = token;
   if (word.endsWith("ies") && word.length > 4) word = `${word.slice(0, -3)}y`;
   else if (word.endsWith("sses") && word.length > 4) word = word.slice(0, -2);
-  else if (word.endsWith("s") && !word.endsWith("ss") && !word.endsWith("us") && !word.endsWith("is")) {
+  else // Four-letter consonant-only tokens like PHYS are subject codes, not plurals.
+  if (
+    word.endsWith("s") &&
+    !word.endsWith("ss") &&
+    !word.endsWith("us") &&
+    !word.endsWith("is") &&
+    (word.length > 4 || /[aeiou]/.test(word))
+  ) {
     word = word.slice(0, -1);
   }
   if (word.endsWith("ing") && word.length > 5) word = word.slice(0, -3);
@@ -306,7 +313,7 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
         ? identifierMatched >= identifierWeight - 1e-9
         : item.titleMatches.every((match) => match > 0);
     const structuredBonus =
-      item.candidate.structured && titleMatched > 0
+      item.candidate.structured && titleMatched > 0 && (identifierWeight === 0 || entityMatch)
         ? STRUCTURED_BONUS + (entityMatch ? STRUCTURED_ENTITY_BONUS : 0)
         : 0;
     const rankPrior =

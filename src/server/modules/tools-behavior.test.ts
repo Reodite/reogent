@@ -1006,6 +1006,15 @@ describe("find_building", () => {
     const tool = buildings.tools.find((t) => t.spec.name === "find_building")!;
     await expect(tool.execute({ query: "ZZZZ" }, fakeSearch({ buildings: [] }))).rejects.toThrow(/Unknown building/);
   });
+
+  it("ignores a leading article when resolving a building name", async () => {
+    const tool = buildings.tools.find((t) => t.spec.name === "find_building")!;
+    const search = fakeSearch({
+      buildings: [{ id: "NEST", code: "NEST", name: "AMS Student Nest", aliases: [], lat: 49.26, lon: -123.25 }],
+    });
+    const out = (await tool.execute({ query: "The Nest" }, search)) as { code: string };
+    expect(out.code).toBe("NEST");
+  });
 });
 
 describe("walking_distance", () => {

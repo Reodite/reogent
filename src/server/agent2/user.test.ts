@@ -70,6 +70,19 @@ describe("student records", () => {
     });
     expect(out.result).toMatchObject({ ref: "u:plan", major: "Computer Science" });
   });
+
+  it("states the next study term from the student's year and date", async () => {
+    const out = await getUserRecord(
+      "plan",
+      { plan: async () => plan },
+      {
+        search: {} as SearchClient,
+        studyYear: 1,
+        now: new Date("2026-12-05T20:00:00Z"),
+      },
+    );
+    expect(out.next_term).toEqual({ year: 1, term: "w2", label: "Year 1, Winter Term 2" });
+  });
 });
 
 describe("plan edits", () => {

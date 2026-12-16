@@ -247,6 +247,57 @@ it("adds related page matches beside a typed search result", async () => {
   const out = await search({ query: "ICCS", type: "building" }, client);
   expect((out.results as { ref: string }[])[0].ref).toBe("b:ICCS");
   expect((out.pages as { ref: string }[])[0].ref).toBe("d:page/iccs");
+  expect(out.note).toContain("Related pages may cover policies, eligibility, schedules, deadlines or changes");
+});
+
+it("states the matched building alias beside its official code", async () => {
+  const client = {
+    index: (name: string) => ({
+      getDocument: async () => {
+        throw new Error("not a code");
+      },
+      search: async () => ({
+        hits:
+          name === "buildings"
+            ? [
+                {
+                  code: "IBLC",
+                  name: "Irving K. Barber Learning Centre",
+                  aliases: ["IKB"],
+                  lat: 1,
+                  lon: 2,
+                },
+              ]
+            : [],
+      }),
+      getSettings: async () => ({ pagination: { maxTotalHits: 1000 } }),
+    }),
+    multiSearch: async () => ({}),
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "IKB", type: "building" }, client);
+  expect(out.results).toEqual([expect.objectContaining({ ref: "b:IBLC", code: "IBLC", matched_alias: "IKB" })]);
+});
+
+it("strips question words from a typed building lookup", async () => {
+  const queries: string[] = [];
+  const client = {
+    index: () => ({
+      getDocument: async () => {
+        throw new Error("not a code");
+      },
+      search: async (query: string) => {
+        queries.push(query);
+        return {
+          hits: query === "Nest" ? [{ code: "NEST", name: "AMS Student Nest", aliases: [], lat: 1, lon: 2 }] : [],
+        };
+      },
+    }),
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "Where's the Nest?", type: "building" }, client);
+  expect(out.results).toEqual([expect.objectContaining({ ref: "b:NEST", code: "NEST" })]);
+  expect(queries).toContain("Nest");
 });
 
 it("includes food outlets in untyped search probes", async () => {

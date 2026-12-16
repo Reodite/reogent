@@ -47,14 +47,36 @@ describe("systemPrompt's student records", () => {
 
 it("keeps the fixed prompt short and states exact search and answer rules", () => {
   expect(SYSTEM_PROMPT.length).toBeLessThan(1800);
-  expect(SYSTEM_PROMPT).toContain("Never present false data.");
-  expect(SYSTEM_PROMPT).toContain("say you do not know");
-  expect(SYSTEM_PROMPT).toContain("Batch independent searches in one turn");
-  expect(SYSTEM_PROMPT).toContain("Map stated constraints to filter, sort, near and date; never add unstated ones.");
-  expect(SYSTEM_PROMPT).toContain("never show cards");
-  expect(SYSTEM_PROMPT).toContain(
-    "Never call show for page or document (d:), food (f:), person (h:) or library-hours refs",
-  );
-  expect(SYSTEM_PROMPT).toContain("Cite each fact with its ref");
+  for (const rule of [
+    "Never present false data.",
+    "never guess or use outside knowledge",
+    "state only what records support",
+    'say "I don\'t know"',
+    "If records conflict, say it is uncertain and cite both.",
+    "One query per item; batch separate searches in one turn.",
+    "Keep the student's words; add exact names, codes and numbers",
+    "omit UBC and Vancouver",
+    "add no unstated details",
+    "Set type for the record kind or dataset asked for.",
+    "Leave it out for general questions or likely pages (policies, eligibility, schedules, deadlines, changes).",
+    "Set match to exact for names, codes, numbers; meaning for plain language.",
+    "Map stated constraints to filter, sort, near and date; never add unstated ones.",
+    "Structured records rank above pages for the same entity; read related pages.",
+    "Check more and note.",
+    "Retry only missing facts; never repeat a successful lookup. Reuse earlier results.",
+    "Batch get and show calls in one turn.",
+    "Call get for every fact and number you state.",
+    "If an excerpt lacks a fact, get a promising ref, not the first result.",
+    "A page without a part returns full text if it fits.",
+    "For a program, pass the full province, country or curriculum as part.",
+    "Call show for every structured ref you mention",
+    "search, get and walk_time never show cards",
+    "Never call show for page or document (d:), food (f:), person (h:) or library-hours refs; show returns no data.",
+    "Include key facts and numbers in text and cards/charts.",
+    "Cite each fact with its ref",
+    "If the student has a plan or timetable, get it first, then batch follow-ups.",
+  ]) {
+    expect(SYSTEM_PROMPT).toContain(rule);
+  }
   expect(SYSTEM_PROMPT).not.toContain("two tool turns per answer");
 });

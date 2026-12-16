@@ -9,6 +9,8 @@ const stubs = vi.hoisted(() => ({
   widget: vi.fn(),
   course: vi.fn(),
   courses: vi.fn(),
+  admission: vi.fn(),
+  places: vi.fn(),
 }));
 
 vi.mock("@/src/server/modules", () => {
@@ -27,6 +29,8 @@ vi.mock("@/src/server/modules", () => {
           tool("show_widget", stubs.widget),
           tool("get_course", stubs.course),
           tool("find_courses", stubs.courses),
+          tool("get_admission_requirements", stubs.admission),
+          tool("find_places", stubs.places),
         ],
       },
     ],
@@ -82,6 +86,40 @@ it("reads library hours back by the ref search gave them", async () => {
   const shown = await executeTool("show", { refs: [first.ref] }, client);
   expect(stubs.widget).not.toHaveBeenCalled();
   expect(String((shown.result.not_shown as string[])[0])).toContain("library hours have no card");
+});
+
+it("returns every admission requirement line beyond the compact list cap", async () => {
+  const requirements = Array.from({ length: 9 }, (_, i) => ({ kind: "grade_12", requirement: `Requirement ${i + 1}` }));
+  stubs.admission.mockResolvedValue({ program: "Program", requirements });
+  const meili = {
+    index: () => ({ getDocument: async () => ({ id: 123, name: "Program", url: "https://example.invalid/program" }) }),
+  } as unknown as SearchClient;
+
+  const out = await executeTool("get", { ref: "g:123", part: "British Columbia" }, meili);
+  expect(out.error).toBeUndefined();
+  expect(out.result.requirements).toEqual(requirements);
+});
+
+it("narrows a natural-language place query instead of keeping an unfiltered fallback", async () => {
+  stubs.places.mockImplementation(async (input: { query?: string }) => {
+    if (input.query && input.query.split(/\s+/).length <= 2 && /pharmacist/i.test(input.query)) {
+      return {
+        places: [{ id: "VPOI10306", name: "Pharmacists Clinic", service_type: "medical", hours: "M-F: 9 am - 4 pm" }],
+      };
+    }
+    return {
+      places: [{ id: "VPOI10248", name: "Vista Point YMCA Child Care Centre" }],
+      note: `No match for "${input.query}"; showing all matching places sorted by distance.`,
+    };
+  });
+
+  const out = await executeTool("search", { query: "Is there a pharmacist on campus?", type: "place" }, client);
+  expect((out.result.results as { name?: string }[])[0].name).toBe("Pharmacists Clinic");
+  expect(stubs.places).toHaveBeenLastCalledWith(
+    expect.objectContaining({ query: "pharmacist campus" }),
+    client,
+    undefined,
+  );
 });
 
 it("builds cost refs that survive a missing student type and a query with separators", async () => {

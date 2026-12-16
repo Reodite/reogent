@@ -11,7 +11,7 @@ import {
 } from "@/src/lib/plan-edits";
 import type { Season } from "@/src/lib/planner-model";
 import type { SearchClient } from "@/src/server/core/types";
-import { findProgram, planProgress, programById } from "./progress";
+import { currentSeason, findProgram, planProgress, programById } from "./progress";
 
 type Rec = Record<string, unknown>;
 
@@ -27,6 +27,25 @@ const SEASONS: Record<string, string> = {
   s1: "Summer Term 1",
   s2: "Summer Term 2",
 };
+
+/** The next non-co-op term after the current one in the student's year of study. */
+function nextPlanTerm(plan: Rec, studyYear: number | undefined, now: Date): Rec | undefined {
+  if (!studyYear || !Number.isInteger(studyYear) || studyYear < 1) return undefined;
+  const years = Array.isArray(plan.years) ? (plan.years as Rec[]) : [];
+  const currentOrder = PLAN_TERMS.indexOf(currentSeason(now));
+  for (let i = studyYear - 1; i < years.length; i++) {
+    for (const term of (years[i].terms as Rec[] | undefined) ?? []) {
+      const season = String(term.season) as Season;
+      const order = PLAN_TERMS.indexOf(season);
+      if (order < 0 || term.kind === "coop") continue;
+      if (i === studyYear - 1 && order <= currentOrder) continue;
+      const year = i + 1;
+      return { year, term: season, label: `Year ${year}, ${SEASONS[season]}` };
+    }
+  }
+  const year = studyYear + 1;
+  return { year, term: "w1", label: `Year ${year}, ${SEASONS.w1}` };
+}
 
 /** A saved degree plan as one line per term. */
 export function compactPlan(plan: unknown): Rec {
@@ -78,11 +97,13 @@ export async function getUserRecord(id: string, records: StudentRecords, ctx?: S
       major: major ? `${major.title} (${major.degree})` : plan.major,
       minor: minor?.title ?? plan.minor,
     });
+    const next = ctx?.now ? nextPlanTerm(plan, ctx.studyYear, ctx.now) : undefined;
     // Ids let edit_plan name the same program back without a title lookup.
     return {
       ...shown,
       ...(major ? { major_id: major.id } : {}),
       ...(minor ? { minor_id: minor.id } : {}),
+      ...(next ? { next_term: next } : {}),
     };
   }
   if (id === "progress" && records.plan && ctx) {
