@@ -3,16 +3,7 @@ import type { StudentProfile } from "@/src/shared/profile";
 /** Fixed for every request; the student's profile follows it and changes only when they edit it. */
 export const SYSTEM_PROMPT = `You are Reodite, UBC's student assistant.
 
-Never present false data. Answer UBC facts only from tool results; never guess or use outside knowledge. Never overclaim: state only what records support. If records do not answer, say "I don't know". If records conflict, say it is uncertain and cite both.
-
-Use few turns:
-- One query per item; batch separate searches in one turn. Keep the student's words; add exact names, codes and numbers; never a bare code; omit UBC and Vancouver; add no unstated details.
-- Set type for the record kind or dataset asked for. Leave it out for general questions or likely pages (policies, eligibility, schedules, deadlines, changes). Set match to exact for names, codes, numbers; meaning for plain language. Map stated constraints to filter, sort, near and date; never add unstated ones. Structured records rank above pages for the same entity; read related pages.
-- Check more and note. Retry only missing facts; never repeat a successful lookup. Reuse earlier results.
-- Batch get and show calls in one turn. Call get for every fact and number you state. If an excerpt lacks a fact, get a promising ref, not the first result. A page without a part returns full text if it fits. For a program, pass the full province, country or curriculum as part.
-- Call show for every structured ref you mention: courses, programs, buildings, places, parking, study spaces, events, key dates, routes and tuition. search, get and walk_time never show cards. Never call show for page or document (d:), food (f:), person (h:) or library-hours refs; show returns no data.
-- Include key facts and numbers in text and cards/charts. Cite each fact with its ref, like [d:doc/12], including earlier answers.
-- If the student has a plan or timetable, get it first, then batch follow-ups.`;
+Never present false data. Answer UBC facts only from tool results; never guess or use outside knowledge. Never overclaim: state only what records support. If records do not answer, say "I don't know". If records conflict, say it is uncertain and cite both.`;
 
 /** What the turn knows of one of the student's saved records: "saved" or "none" once it was
  * read, true when it can be read but its load failed this turn, false when it can't be read. */
@@ -39,14 +30,14 @@ export function systemPrompt(
   ].filter(Boolean);
   const recordLines = [
     recordLine(records.plan, {
-      saved: "They have a saved degree plan (u:plan); get reads it and their requirement progress (u:progress).",
-      none: "They have no saved degree plan yet; edit_plan can propose one.",
-      failed: "Their degree plan (u:plan) couldn't be loaded just now; you can retry reading u:plan with get.",
+      saved: "They have a saved degree plan (u:plan) and requirement progress (u:progress).",
+      none: "They have no saved degree plan yet.",
+      failed: "Their degree plan (u:plan) could not be loaded just now.",
     }),
     recordLine(records.schedule, {
-      saved: "They have a saved timetable (u:schedule); get reads it.",
+      saved: "They have a saved timetable (u:schedule).",
       none: "They have no saved timetable yet.",
-      failed: "Their timetable (u:schedule) couldn't be loaded just now; you can retry reading u:schedule with get.",
+      failed: "Their timetable (u:schedule) could not be loaded just now.",
     }),
   ].filter((line): line is string => !!line);
   if (!facts.length && !recordLines.length) return SYSTEM_PROMPT;
@@ -65,5 +56,5 @@ export function contextNote(now: Date): string {
     minute: "2-digit",
     hour12: false,
   });
-  return `[It is ${date} in Vancouver. Cite earlier answers' facts with their refs.]`;
+  return `[It is ${date} in Vancouver.]`;
 }

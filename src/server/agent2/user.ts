@@ -134,11 +134,9 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
     minor: null,
   };
   const raw = Array.isArray(input.changes) ? (input.changes as Rec[]) : [];
-  if (!raw.length) throw new Error("Pass at least one change.");
+  if (!raw.length) throw new Error("No changes were proposed.");
   if (raw.length > MAX_PLAN_EDITS)
-    throw new Error(
-      `Too many changes (${raw.length}): one edit_plan call takes at most ${MAX_PLAN_EDITS}. Split them: propose up to ${MAX_PLAN_EDITS} now and the rest after the student answers.`,
-    );
+    throw new Error(`Too many changes (${raw.length}): one edit_plan call takes at most ${MAX_PLAN_EDITS}.`);
   const edits: PlanEdit[] = [];
   const codes: string[] = [];
   for (const c of raw) {
@@ -165,7 +163,7 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
       continue;
     }
     const m = COURSE.exec(String(c.course ?? "").trim());
-    if (!m) throw new Error(`"${c.course}" isn't a course code like CPSC 221.`);
+    if (!m) throw new Error(`"${c.course}" isn't a course code like ABCD 100.`);
     const course = `${m[1].toUpperCase()} ${m[2].toUpperCase()}`;
     if (action === "remove") {
       edits.push({ action, course });
@@ -193,7 +191,7 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
   if ("error" in applied) throw new Error(applied.error);
   return {
     status: "waiting_for_allow",
-    note: "Nothing is saved yet. The student sees these changes with Allow and Don't allow buttons. This turn ends here; their next message says which they pressed.",
+    note: "Proposed changes are waiting for the student's Allow or Don't allow choice.",
     changes: edits.map(describeEdit),
     edits,
   };

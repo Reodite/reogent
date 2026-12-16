@@ -1,5 +1,5 @@
 // A plain tool loop: call the model, run every tool it asks for in parallel, repeat
-// until it answers. Limits live on the host (chat deadline, step ceiling), not in prompts.
+// until it answers. The host chat deadline ends long turns; the loop has no step cap.
 
 import type { StreamEvent } from "@/src/server/agent/stream";
 import type { ChatMessage, ContentBlock, ConverseMessage, SearchClient, ToolCall } from "@/src/server/core/types";
@@ -8,11 +8,16 @@ import type { StudentProfile } from "@/src/shared/profile";
 import { CLEARED_TOOL_RESULT, isClearedToolResult } from "@/src/shared/user-data-schemas";
 import { contextNote, systemPrompt, type RecordState } from "./prompt";
 import { CitationMap, CitationStream, recordsIn } from "./refs";
-import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS, type Student, type ToolOutcome } from "./tools";
+import {
+  createPartShowAligner,
+  EDIT_PLAN_SPEC,
+  executeTool,
+  TOOL_SPECS,
+  type Student,
+  type ToolOutcome,
+} from "./tools";
 import type { StudentRecords } from "./user";
 
-/** A runaway guard far above normal use; the chat deadline usually ends a long turn first. */
-const MAX_STEPS = 40;
 /** Tool results kept verbatim, newest first, before older ones are cleared. Applies to
  * replayed history and, before each model call, to the whole conversation. */
 const RESULT_CHARS = 80_000;
@@ -28,19 +33,14 @@ const TOOL_TIMEOUT_MS = 30_000;
 const CLEARED = CLEARED_TOOL_RESULT;
 const SHOWABLE_REF = /^[cgbpzsektr]:/;
 const NOT_SHOWABLE_REF = /^p:hours\//;
-const TOOL_TURN_NOTES = [
-  "Batch all needed get and show calls together next: call get for every fact and number you state and for promising pages in pages, and in that same turn call show for every structured ref you mention, using refs from these results; never send get and show in separate turns. Make another search only if a required fact is missing and these results found a relevant record, and never repeat a query with another type. If no result matches, answer with \"I don't know\"; otherwise answer with citations after required cards are shown.",
-  "If these results support the answer, call show once for any structured refs you mention not yet shown, then answer with citations, including for facts from earlier answers. Do not repeat a tool call. Do not show a ref already shown; if all mentioned refs are shown, answer now. Make another lookup only if a required fact is still missing and these results found a relevant record; if nothing matches, say \"I don't know\".",
-] as const;
-const BATCH_TAIL =
-  "; never send get and show in separate turns. Make another search only if a required fact is missing and these results found a relevant record, and never repeat a query with another type. If no result matches, answer with \"I don't know\"; otherwise answer with citations after required cards are shown.";
-function batchNote(refs: readonly string[]): string {
-  if (!refs.length) return TOOL_TURN_NOTES[0];
-  const shown = refs.slice(0, 12).join(", ") + (refs.length > 12 ? `, and ${refs.length - 12} more` : "");
-  return `Batch all needed get and show calls together next: call get for every fact and number you state and for promising pages in pages, and in that same turn call show for every structured ref you mention, including these returned refs: ${shown}${BATCH_TAIL}`;
+/** Describes tool results as current turn state without adding instructions. */
+function turnState(shown: boolean, refs: readonly string[]): string {
+  if (shown) return "Cards were shown in this turn.";
+  if (!refs.length) return "Tools ran in this turn.";
+  const listed = refs.slice(0, 12).join(", ") + (refs.length > 12 ? `, and ${refs.length - 12} more` : "");
+  return `Refs returned in this turn: ${listed}.`;
 }
-const SHOWN_TURN_NOTE =
-  "Cards were shown for the structured refs in this turn. Answer now with citations, including for facts from earlier answers, and do not call show again for those refs. Make another lookup only if a required fact is still missing and these results found a relevant record; if nothing matches, say \"I don't know\".";
+
 /** Citation numbers like "[1]" or "[2, 3]" in a stored answer. */
 const NUMBERED_CITATION = /[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g;
 
@@ -258,10 +258,11 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
   // A signed-in student without a saved plan can still have edit_plan start one.
   const toolSpecs = records.plan ? [...TOOL_SPECS, EDIT_PLAN_SPEC] : TOOL_SPECS;
   const student = { records, studyYear: deps.profile?.year, now: deps.now, profile: deps.profile ?? null };
+  const alignPartShows = createPartShowAligner();
   const toolCalls: ToolCall[] = [];
   let cited = 0;
 
-  for (let step = 0; step < MAX_STEPS; step++) {
+  for (let step = 0; ; step++) {
     signal?.throwIfAborted();
     if (step > 0) yield { type: "turn_start" };
 
@@ -305,6 +306,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
     // Text before a tool call is a preamble; the answer is the last step's text.
     if (text) yield { type: "text_clear" };
     citations.rollback(mark);
+    alignPartShows(uses);
     convo.push({
       role: "assistant",
       content: [...(text ? [{ text }] : []), ...uses.map((toolUse) => ({ toolUse }))],
@@ -347,20 +349,19 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
       });
     }
     const shown = uses.some((use, i) => use.name === "show" && !outcomes[i].error);
-    const searched = uses.some((use) => use.name === "search");
-    const fetched = uses.some((use) => use.name === "get");
     const refs = [
       ...new Set(
         outcomes.flatMap((outcome) =>
           outcome.error
             ? []
             : recordsIn(outcome.result)
+                .filter((record) => record.found !== false)
                 .map((record) => String(record.ref))
                 .filter((item) => SHOWABLE_REF.test(item) && !NOT_SHOWABLE_REF.test(item)),
         ),
       ),
     ];
-    const note = shown ? SHOWN_TURN_NOTE : searched && !fetched ? batchNote(refs) : TOOL_TURN_NOTES[1];
+    const note = turnState(shown, refs);
     convo.push({
       role: "user",
       content: [...results, { text: `[${note}]` }],
@@ -380,5 +381,4 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
       return;
     }
   }
-  yield { type: "error", message: "This question needed too many lookups. Please ask a narrower question." };
 }

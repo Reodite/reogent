@@ -453,11 +453,39 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       );
     let res = await runPlaces(q.query);
     if (q.query.trim() && String(res.note ?? "").startsWith("No match for ")) {
-      for (const variant of [keywords(q.query), ...queryWindows(q.query, { limit: 4 })]) {
-        const text = variant.trim();
-        if (!text || text.toLowerCase() === q.query.trim().toLowerCase()) continue;
-        res = await runPlaces(text);
-        if (!String(res.note ?? "").startsWith("No match for ")) break;
+      const variants = [...new Set([keywords(q.query), ...queryWindows(q.query, { limit: 6 })])]
+        .map((variant) => variant.trim())
+        .filter((text) => text && text.toLowerCase() !== q.query.trim().toLowerCase())
+        .sort((a, b) => a.split(/\s+/).length - b.split(/\s+/).length || a.length - b.length);
+      const batches = await Promise.all(
+        variants.map((text) =>
+          runPlaces(text).catch((error: unknown) => {
+            signal?.throwIfAborted();
+            if (error instanceof Error && /^No /.test(error.message)) return { places: [] } as Rec;
+            throw error;
+          }),
+        ),
+      );
+      const byId = new Map<string, Rec>();
+      for (const batch of batches) {
+        if (String(batch.note ?? "").startsWith("No match for ")) continue;
+        for (const place of (batch.places as Rec[]) ?? []) {
+          const id = String(place.id ?? place.name ?? "");
+          if (id && !byId.has(id)) byId.set(id, place);
+        }
+      }
+      if (byId.size) {
+        const ranked = rankCandidates(
+          [...byId.values()].map((place) => ({
+            key: String(place.id ?? place.name ?? ""),
+            title: [place.name, place.abbreviation].filter(Boolean).join(" "),
+            body: [place.service_type, place.contact, place.hours].filter(Boolean).join(" "),
+            structured: true,
+            record: place,
+          })),
+          q.query,
+        );
+        res = { ...res, places: ranked.map((candidate) => candidate.record), note: undefined };
       }
     }
     const parking = f.category === "parking";
@@ -619,10 +647,10 @@ async function getHours(title: string, part: string | undefined, s: SearchClient
   const res = await run("get_library_hours", { query: title, date, limit: 20 }, s, signal);
   const branches = (res.branches as Rec[]) ?? [];
   const branch = branches.find((b) => String(b.title) === title);
-  if (!branch) throw new Error(`No library branch named "${title}". Search with type hours to find it.`);
+  if (!branch) throw new Error(`No library branch named "${title}".`);
   return {
     ...(compact(hoursRecord(branch)) as Rec),
-    parts: "pass a date as part, YYYY-MM-DD, for that day's hours",
+    parts: "dates in YYYY-MM-DD format",
   };
 }
 
@@ -930,19 +958,18 @@ export async function search(
   const wrong = (["type", "filter", "near", "date", "sort"] as const).filter(
     (k) => q[k] !== undefined && q[k] !== null && typeof q[k] !== "string",
   );
-  if (wrong.length) return { error: `${wrong.join(", ")} must be text, e.g. filter:"subject:CPSC level:300".` };
+  if (wrong.length) return { error: `${wrong.join(", ")} must be text.` };
   if (q.type === "course" && offset >= COURSE_CAP)
     return {
       results: [],
-      note: `Course search stops at the first ${COURSE_CAP} matches, so offset ${offset} is past the end. Narrow it with more words or filters (subject:, level:, term:) instead.`,
+      note: `Course search stops at the first ${COURSE_CAP} matches, so offset ${offset} is past the end.`,
     };
   const filter = parseFilter(q.filter);
   let records: Rec[];
   let relatedPages: Rec[] = [];
   let usedFallback = false;
   if (q.type) {
-    if (!Object.hasOwn(SEARCHERS, q.type))
-      return { error: `Unknown type "${q.type}". Use one of: ${TYPES.join(", ")}.` };
+    if (!Object.hasOwn(SEARCHERS, q.type)) return { error: `Unknown type "${q.type}". Types: ${TYPES.join(", ")}.` };
     const type = q.type;
     const runTyped = async (query: string): Promise<Rec[]> => {
       try {
@@ -975,10 +1002,7 @@ export async function search(
       q.date?.trim() && "date",
       q.sort && q.sort !== "relevance" && "sort",
     ].filter(Boolean);
-    if (unused.length)
-      return {
-        error: `${unused.join(", ")} only work with a type. Pass type too: e.g. course for subject:/level: filters or a grade sort; place, food or space for near; event, hours or space for date; cost for kind:/student:/year:.`,
-      };
+    if (unused.length) return { error: `${unused.join(", ")} only work with a type.` };
     records = await searchAll(q, s, signal);
   }
   const page = records.slice(offset, offset + limit).map((r) => compact(r) as Rec);
@@ -994,13 +1018,9 @@ export async function search(
     usedFallback && page.length > 0
       ? `No records matched the query words; results use only the ${fallbackConstraints.join(" and ") || "filters"}.`
       : undefined,
-    capped
-      ? `Course search stops at the first ${COURSE_CAP} matches; there may be more. Narrow it with more words or filters (subject:, level:, term:).`
-      : undefined,
-    page.length === 0 ? "No matches. Try other words, a different type, or fewer filters." : undefined,
-    related.length
-      ? "Related pages may cover policies, eligibility, schedules, deadlines or changes; read them when the record lacks the answer."
-      : undefined,
+    capped ? `Course search stops at the first ${COURSE_CAP} matches; there may be more.` : undefined,
+    page.length === 0 ? "No matches." : undefined,
+    related.length ? "Related pages matched too." : undefined,
   ].filter((note): note is string => !!note);
   return {
     results: page,
@@ -1116,7 +1136,7 @@ async function getPage(id: string, part: string | undefined, s: SearchClient, si
       part: `first ${kept.length} of ${parts.length} parts`,
       text: kept.join("\n\n"),
       parts: parts.map((p) => p.name),
-      note: "This page is longer than one result. Read another section with part.",
+      note: "This page is longer than one result; parts are listed.",
     };
   }
   const chosen = pickPart(parts, part);
@@ -1171,14 +1191,14 @@ async function getProgram(id: string, part: string | undefined, s: SearchClient,
     return {
       ...base,
       ...(compact({ summary: doc.summary, degrees: doc.degrees, duration: doc.duration, note: doc.note }) as Rec),
-      parts: "admission requirements: pass a province, country or curriculum as part, e.g. BC, Ontario, IB",
+      parts: "admission requirements by province, country or curriculum",
     };
   }
   const req = await run("get_admission_requirements", { program: String(doc.name), location: part }, s, signal).catch(
     (error: Error) => {
       // An abort is not a wrong location.
       signal?.throwIfAborted();
-      throw new Error(`${error.message}. Name the province, country or curriculum in full, e.g. British Columbia.`);
+      throw new Error(error.message);
     },
   );
   const compacted = compact(req) as Rec;
@@ -1193,7 +1213,7 @@ const DOCUMENT_ID = /^[A-Za-z0-9_-]{1,511}$/;
 
 /** A ref's id as a Meilisearch document id; refuses anything else so it can't reach another API path. */
 function documentId(id: string, r: string): string {
-  if (!DOCUMENT_ID.test(id)) throw new Error(`"${r}" is not a ref search gave out. Use a ref from search results.`);
+  if (!DOCUMENT_ID.test(id)) throw new Error(`"${r}" is not a ref search gave out.`);
   return id;
 }
 
@@ -1219,7 +1239,7 @@ export async function get(
   const r = hash === -1 ? full : full.slice(0, hash);
   const part = given?.trim() || (hash === -1 ? undefined : full.slice(hash + 1).trim() || undefined);
   const parsed = parseRef(r);
-  if (!parsed) throw new Error(`"${r}" is not a ref. Refs look like c:CPSC 110 or d:doc/123 and come from search.`);
+  if (!parsed) throw new Error(`"${r}" is not a ref.`);
   const { prefix, id } = parsed;
   if (prefix === "c") return getCourse(id, part, s, signal);
   if (prefix === "d") return getPage(id, part, s, signal);

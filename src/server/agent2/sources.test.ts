@@ -247,7 +247,7 @@ it("adds related page matches beside a typed search result", async () => {
   const out = await search({ query: "ICCS", type: "building" }, client);
   expect((out.results as { ref: string }[])[0].ref).toBe("b:ICCS");
   expect((out.pages as { ref: string }[])[0].ref).toBe("d:page/iccs");
-  expect(out.note).toContain("Related pages may cover policies, eligibility, schedules, deadlines or changes");
+  expect(out.note).toContain("Related pages matched too.");
 });
 
 it("states the matched building alias beside its official code", async () => {

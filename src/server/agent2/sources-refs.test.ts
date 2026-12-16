@@ -102,10 +102,13 @@ it("returns every admission requirement line beyond the compact list cap", async
 
 it("narrows a natural-language place query instead of keeping an unfiltered fallback", async () => {
   stubs.places.mockImplementation(async (input: { query?: string }) => {
-    if (input.query && input.query.split(/\s+/).length <= 2 && /pharmacist/i.test(input.query)) {
+    if (input.query && /^pharmacist$/i.test(input.query.trim())) {
       return {
         places: [{ id: "VPOI10306", name: "Pharmacists Clinic", service_type: "medical", hours: "M-F: 9 am - 4 pm" }],
       };
+    }
+    if (input.query && /^pharmacist campus$/i.test(input.query.trim())) {
+      return { places: [{ id: "VPOI10232", name: "Campus Mail", service_type: "campus_services" }] };
     }
     return {
       places: [{ id: "VPOI10248", name: "Vista Point YMCA Child Care Centre" }],
@@ -115,11 +118,7 @@ it("narrows a natural-language place query instead of keeping an unfiltered fall
 
   const out = await executeTool("search", { query: "Is there a pharmacist on campus?", type: "place" }, client);
   expect((out.result.results as { name?: string }[])[0].name).toBe("Pharmacists Clinic");
-  expect(stubs.places).toHaveBeenLastCalledWith(
-    expect.objectContaining({ query: "pharmacist campus" }),
-    client,
-    undefined,
-  );
+  expect(stubs.places).toHaveBeenCalledWith(expect.objectContaining({ query: "pharmacist campus" }), client, undefined);
 });
 
 it("builds cost refs that survive a missing student type and a query with separators", async () => {
@@ -337,9 +336,9 @@ it("shows refs passed as one string and says why records without cards aren't sh
 
   const none = await executeTool("show", { refs: ["f:12", "h:abc", "d:doc/7"] }, client);
   expect(none.result.not_shown).toEqual([
-    "f:12: food records have no card; give the details in the answer.",
-    "h:abc: person records have no card; give the details in the answer.",
-    "d:doc/7: page records have no card; give the details in the answer and cite the page.",
+    "f:12: food records have no card.",
+    "h:abc: person records have no card.",
+    "d:doc/7: page records have no card.",
   ]);
 });
 
@@ -358,9 +357,7 @@ it("shows at most 25 refs per call and names the rest in not_shown", async () =>
   expect(stubs.widget).toHaveBeenCalledTimes(25);
   const notShown = out.result.not_shown as string[];
   expect(notShown).toHaveLength(15);
-  expect(notShown[0]).toBe(
-    "c:CPSC 125#grades: show takes at most 25 refs per call; show it in another call if the student needs it.",
-  );
+  expect(notShown[0]).toBe("c:CPSC 125#grades: not shown; show takes at most 25 refs per call.");
 
   stubs.widget.mockClear();
   const many = await executeTool("show", { refs: Array.from({ length: 500 }, (_, i) => `e:${i}`) }, client);

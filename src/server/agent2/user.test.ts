@@ -125,8 +125,7 @@ describe("plan edits", () => {
     expect(out).toMatchObject({
       error: true,
       result: {
-        error:
-          "Too many changes (11): one edit_plan call takes at most 10. Split them: propose up to 10 now and the rest after the student answers.",
+        error: "Too many changes (11): one edit_plan call takes at most 10.",
       },
     });
   });
