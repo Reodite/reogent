@@ -4,8 +4,12 @@
 import type { SearchClient, ToolDef } from "@/src/server/core/types";
 import { modules } from "@/src/server/modules";
 import type { DocumentDoc } from "@/src/server/modules/documents";
+import { programWords } from "@/src/server/modules/tuition";
+import { canonicalSourceUrl } from "@/src/shared/citations/url";
 import { stripCampusSuffix } from "@/src/shared/course-code";
+import type { StudentProfile } from "@/src/shared/profile";
 import { Meilisearch } from "meilisearch";
+import { baseKeywords, keywordWords, queryWindows, rankCandidates, type RankingCandidate } from "./ranking";
 import { parseRef, ref, type Prefix } from "./refs";
 
 type Rec = Record<string, unknown>;
@@ -45,21 +49,24 @@ export async function run(name: string, input: Rec, search: SearchClient, signal
 
 const DROP =
   /^(id|lat|lon|latitude|longitude|map_url|photo|photos|aliases|_.*|.*_sha256|source_records?|source_record_id|source_id|retrieved_at|campus|timezone|api_url|upstream_id|format|warnings|producer|routing|extraction|alternate_urls|hours_id|branch_id|booking_lid|location_term_id|selectionKey|variant|depth)$/;
+const STRING_CHARS = 400;
+const EXCERPT_CHARS = 2_000;
 
-/** Drops ids, coordinates, nulls and markup; caps long strings and lists. */
-export function compact(value: unknown, depth = 0): unknown {
+/** Drops ids, coordinates, nulls and markup; caps long strings and lists. Page excerpts keep
+ * their surrounding context instead of the normal string cap. */
+export function compact(value: unknown, depth = 0, stringLimit = STRING_CHARS): unknown {
   if (value === null || value === undefined || value === "") return undefined;
   if (typeof value === "string") {
     const text = value
       .replace(/<[^>]+>/g, "")
       .replace(/\s+/g, " ")
       .trim();
-    return text.length > 400 ? `${text.slice(0, 400)}…` : text || undefined;
+    return text.length > stringLimit ? `${text.slice(0, stringLimit)}…` : text || undefined;
   }
   if (Array.isArray(value)) {
     const items = value
       .slice(0, 8)
-      .map((v) => compact(v, depth + 1))
+      .map((v) => compact(v, depth + 1, stringLimit))
       .filter((v) => v !== undefined);
     if (items.length === 0) return undefined;
     return value.length > 8 ? [...items, `+${value.length - 8} more`] : items;
@@ -69,7 +76,7 @@ export function compact(value: unknown, depth = 0): unknown {
     const out: Rec = {};
     for (const [k, v] of Object.entries(value as Rec)) {
       if (DROP.test(k)) continue;
-      const c = compact(v, depth + 1);
+      const c = compact(v, depth + 1, k === "excerpt" ? EXCERPT_CHARS : stringLimit);
       if (c !== undefined) out[k] = c;
     }
     return Object.keys(out).length ? out : undefined;
@@ -102,6 +109,23 @@ function courseSummary(c: Rec): Rec {
 
 const withRef = (prefix: Prefix, idKey: string) => (r: Rec) => ({ ref: ref(prefix, String(r[idKey])), ...r });
 
+const placeKey = (name: unknown) =>
+  String(name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+
+/** Adds supporting records whose names are not already present. */
+function additionalRecords(res: Rec, seen: Set<string>, prefix: "f" | "p" = "f"): Rec[] {
+  const out: Rec[] = [];
+  for (const item of (res.places as Rec[]) ?? []) {
+    const key = placeKey(item.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(withRef(prefix, "id")(item));
+  }
+  return out;
+}
+
 export const TYPES = [
   "course",
   "program",
@@ -132,6 +156,10 @@ export interface SearchInput {
   match?: "exact" | "meaning";
 }
 
+export interface SearchContext {
+  profile?: StudentProfile | null;
+}
+
 /** "subject:CPSC level:300 credits:3" → { subject: "CPSC", level: "300", credits: "3" } */
 export function parseFilter(filter = ""): Record<string, string> {
   const out: Record<string, string> = {};
@@ -153,6 +181,7 @@ type Searcher = (
   s: SearchClient,
   now: Date,
   signal?: AbortSignal,
+  context?: SearchContext,
 ) => Promise<Rec[]>;
 
 /** The calendar year on a date in Vancouver. */
@@ -198,6 +227,20 @@ export function parseCostId(id: string): CostId {
 /** find_courses returns at most this many courses, so course search can't page past it. */
 export const COURSE_CAP = 50;
 
+/** Picks the cost lookup kind from an explicit filter or a plain-language question. */
+function inferCostKind(query: string, filter: Record<string, string>, hasStudent: boolean): string {
+  if (filter.kind) return filter.kind;
+  const text = query.toLowerCase();
+  if (/\bper[ -](?:credit|unit)\b/.test(text)) return "tuition";
+  if (/\b(?:housing|residence)\b/.test(text)) return "housing";
+  if (/\b(?:living|rent|grocer(?:y|ies)|meal plan)\b/.test(text)) return "living";
+  if (/\b(?:student|ancillary) fees?\b/.test(text)) return "fees";
+  if (/\b(?:estimate|roughly|approx(?:imate(?:ly)?)?|first[ -]year|total)\b/.test(text)) return "estimate";
+  if (/\bfees?\b/.test(text)) return "fees";
+  if (/\btuition\b/.test(text)) return "tuition";
+  return hasStudent ? "tuition" : "estimate";
+}
+
 /** Library hours records read back through get as p:hours/<branch title>. */
 export const HOURS_ID = "hours/";
 
@@ -206,7 +249,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const res = await run(
       "find_courses",
       {
-        query: q.query,
+        query: keywords(q.query),
         subject: f.subject,
         level: num(f.level),
         credits: num(f.credits),
@@ -250,14 +293,36 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       signal,
     );
     const parking = f.category === "parking";
-    return ((res[parking ? "parking" : "places"] as Rec[]) ?? []).map(withRef(parking ? "z" : "p", "id"));
+    const results: Rec[] = ((res[parking ? "parking" : "places"] as Rec[]) ?? []).map(
+      withRef(parking ? "z" : "p", "id"),
+    );
+    if (parking || !q.query.trim() || (f.category && f.category !== "cafe" && f.category !== "restaurant")) {
+      return results;
+    }
+    const food = await run("find_food", { query: q.query, near_building: q.near, limit: 20 }, s, signal).catch(() => {
+      signal?.throwIfAborted();
+      return {} as Rec;
+    });
+    return [...results, ...additionalRecords(food, new Set(results.map((r) => placeKey(r.name))))];
   },
   async food(q, _f, s, _now, signal) {
     const res = await run("find_food", { query: q.query || undefined, near_building: q.near, limit: 20 }, s, signal);
-    return ((res.places as Rec[]) ?? []).map(withRef("f", "id"));
+    const foodResults: Rec[] = ((res.places as Rec[]) ?? []).map(withRef("f", "id"));
+    if (!q.query.trim()) return foodResults;
+    const places = await run("find_places", { query: q.query, near_building: q.near, limit: 20 }, s, signal).catch(
+      () => {
+        signal?.throwIfAborted();
+        return {} as Rec;
+      },
+    );
+    const placeResults: Rec[] = ((places.places as Rec[]) ?? []).map(withRef("p", "id"));
+    if (q.near) {
+      return [...placeResults, ...additionalRecords(res, new Set(placeResults.map((r) => placeKey(r.name))), "f")];
+    }
+    return [...foodResults, ...additionalRecords(places, new Set(foodResults.map((r) => placeKey(r.name))), "p")];
   },
-  async parking(q, f, s, now, signal) {
-    return SEARCHERS.place(q, { ...f, category: "parking" }, s, now, signal);
+  async parking(q, f, s, now, signal, context) {
+    return SEARCHERS.place(q, { ...f, category: "parking" }, s, now, signal, context);
   },
   async space(q, f, s, _now, signal) {
     const res = await run(
@@ -287,9 +352,21 @@ const SEARCHERS: Record<RecordType, Searcher> = {
   },
   async event(q, f, s, _now, signal) {
     const { from, to } = dateRange(q.date);
+    const filler = new Set(
+      "campus event events happening happen week weekend today tonight tomorrow upcoming list show any around nearby me my".split(
+        " ",
+      ),
+    );
+    const words = keywordWords(q.query).filter((word) => !filler.has(word));
     const res = await run(
       "find_events",
-      { query: q.query || undefined, from_date: from, to_date: to, category: f.category, limit: 30 },
+      {
+        query: words.length ? words.join(" ") : undefined,
+        from_date: from,
+        to_date: to,
+        category: f.category,
+        limit: 30,
+      },
       s,
       signal,
     );
@@ -302,27 +379,46 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const res = await run("get_key_dates", { query: q.query || undefined, kind: f.kind, limit: 20 }, s, signal);
     return ((res.dates as Rec[]) ?? []).map((d) => ({ ...withRef("k", "id")(d), url: d.source_url }));
   },
-  async cost(q, f, s, now, signal) {
-    const student = f.student ?? f.student_type;
-    const kind = f.kind ?? (student ? "tuition" : "estimate");
-    const year = num(f.year) ?? vancouverYear(now);
+  async cost(q, f, s, now, signal, context) {
+    const query = q.query;
+    const profile = context?.profile ?? undefined;
+    const student =
+      f.student ??
+      f.student_type ??
+      (/\binternational\b/i.test(query) ? "international" : /\bdomestic\b/i.test(query) ? "domestic" : undefined) ??
+      profile?.student_type;
+    const queryYear = /\b(20\d{2})\b/.exec(query)?.[1];
+    const profileYear =
+      profile?.year && Number.isFinite(Number(profile.year))
+        ? vancouverYear(now) - Number(profile.year) + 1
+        : undefined;
+    const year = num(f.year) ?? num(queryYear) ?? profileYear ?? vancouverYear(now);
+    const kind = inferCostKind(query, f, !!student);
+    // A named program in the question wins; otherwise a signed-in student's profile fills it in.
+    const programQuery = programWords(query).join(" ") || profile?.program?.trim() || query;
     const res = await run(
       "get_costs",
       {
         kind,
-        program_slug: kind === "tuition" ? q.query : undefined,
+        program_slug: kind === "tuition" ? programQuery : undefined,
         student_type: kind === "tuition" ? student : undefined,
         cohort_year: kind === "tuition" ? year : undefined,
-        program: kind === "estimate" ? q.query : undefined,
-        item: kind === "living" ? q.query || undefined : undefined,
-        query: kind === "fees" || kind === "housing" ? q.query : undefined,
+        program: kind === "estimate" ? programQuery : undefined,
+        item: kind === "living" ? query || undefined : undefined,
+        query: kind === "fees" || kind === "housing" ? query : undefined,
         fees_student_type: kind === "fees" ? student : undefined,
       },
       s,
       signal,
     );
-    const id = costId({ kind, query: q.query, student, year: kind === "tuition" ? year : undefined });
-    return [{ ref: ref("t", id), title: `${kind} ${q.query}`.trim(), ...res }];
+    const resolvedProgram = typeof res.program_slug === "string" ? res.program_slug : query;
+    const id = costId({
+      kind,
+      query: kind === "tuition" ? resolvedProgram : query,
+      student,
+      year: kind === "tuition" ? year : undefined,
+    });
+    return [{ ref: ref("t", id), title: `${kind} ${query}`.trim(), ...res }];
   },
   async hours(q, _f, s, _now, signal) {
     const res = await run("get_library_hours", { query: q.query || undefined, date: q.date, limit: 20 }, s, signal);
@@ -363,21 +459,21 @@ async function getHours(title: string, part: string | undefined, s: SearchClient
 }
 
 const PAGE_INDEXES = ["documents", "pages"] as const;
+const PAGE_FIELDS = ["original_id", "id", "title", "source_url", "url", "source_modified_at", "date", "content_sha256"];
+// The base pool lets reranking recover strong hits the engine ranks lower; focused probes recover
+// documents that a natural-language query drops or cannot prefix-match.
+const PAGE_BASE_LIMIT = 50;
+const PAGE_PROBE_COUNT = 4;
+const PAGE_PROBE_LIMIT = 20;
+const PAGE_CROP_WORDS = 100;
+const PAGE_FALLBACK_LIMIT = 3;
+const PAGE_MAX_CROPS = 3;
+const ENTITY_VARIANTS = 8;
+const ENTITY_VARIANT_LIMIT = 20;
 
-const STOP_WORDS = new Set(
-  `a about after all also am an and any are as at be been before but by can could did do does doing for from get
-  got had has have how i if in into is it its just me might more most much my need no not now of on or our out
-  over please should so some than that the their them then there these they this those to too up us was we were
-  what when where which while who why will with would you your yours i'm can't don't`.split(/\s+/),
-);
-
-/** Keeps the words that carry meaning. Common words make keyword search slow and noisy over long pages. */
+/** Keeps the meaningful words. Common words make keyword search slow and noisy over long pages. */
 export function keywords(query: string): string {
-  const kept = query
-    .replace(/[?!.,;:"]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w && !STOP_WORDS.has(w.toLowerCase()));
-  return kept.length ? kept.join(" ") : query;
+  return keywordWords(query).join(" ");
 }
 
 /** How far hybrid page search leans on meaning over keywords; any other match keeps the even split. */
@@ -385,79 +481,259 @@ export function semanticRatio(match: unknown): number {
   return match === "exact" ? 0.1 : match === "meaning" ? 0.9 : 0.5;
 }
 
-/** Keyword search over documents and pages, hybrid when MEILI_EMBEDDER names an embedder on both indexes. */
-async function searchPages(q: SearchInput, s: SearchClient, signal?: AbortSignal): Promise<Rec[]> {
-  const embedder = process.env.MEILI_EMBEDDER;
+interface SearchCandidate extends RankingCandidate {
+  key: string;
+  record: Rec;
+  crops?: string[];
+}
+
+function addCandidate(byKey: Map<string, SearchCandidate>, candidate: SearchCandidate): void {
+  const existing = byKey.get(candidate.key);
+  if (!existing) {
+    byKey.set(candidate.key, candidate);
+    return;
+  }
+  existing.engineScore = Math.max(existing.engineScore ?? 0, candidate.engineScore ?? 0);
+  if (candidate.engineRank !== undefined) {
+    existing.engineRank =
+      existing.engineRank === undefined ? candidate.engineRank : Math.min(existing.engineRank, candidate.engineRank);
+  }
+  if (candidate.body && !existing.body.includes(candidate.body)) {
+    existing.body = existing.body ? `${existing.body} ${candidate.body}` : candidate.body;
+  }
+  if (candidate.crops?.length) {
+    const crops = existing.crops ?? [];
+    for (const crop of candidate.crops) {
+      if (!crop.trim() || crops.some((old) => old === crop || old.includes(crop) || crop.includes(old))) continue;
+      if (crops.length < PAGE_MAX_CROPS) crops.push(crop);
+    }
+    existing.crops = crops;
+    if (crops.length) existing.record.excerpt = crops.join("\n\n");
+  }
+  if (candidate.dedupeKeys?.length) {
+    existing.dedupeKeys = [...new Set([...(existing.dedupeKeys ?? []), ...candidate.dedupeKeys])];
+  }
+}
+
+function pageCandidate(hit: Rec, engineRank?: number): SearchCandidate {
+  const formatted = (hit._formatted ?? {}) as Rec;
+  const raw = formatted.search_sections ?? formatted.text;
+  const crops = (typeof raw === "string" ? [raw] : Object.values((raw as Rec) ?? {}))
+    .map(String)
+    .map((text) => cleanMarkdown(text))
+    .filter((text) => text.trim());
+  const body = crops.join(" ");
+  const excerpt = crops.join("\n\n");
+  const title = String(hit.title ?? "");
+  const url = String(hit.source_url ?? hit.url ?? "");
+  const id = hit.original_id ? `doc/${hit.original_id}` : `page/${hit.id}`;
+  const dedupeKeys: string[] = [];
+  if (hit.content_sha256) dedupeKeys.push(`sha:${String(hit.content_sha256)}`);
+  const canonical = canonicalSourceUrl(url);
+  if (canonical) dedupeKeys.push(`url:${canonical}`);
+  if (body) {
+    const normTitle = title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    const normBody = body
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "")
+      .slice(0, 140);
+    dedupeKeys.push(`text:${normTitle}|${normBody}`);
+  }
+  return {
+    key: `d:${id}`,
+    title,
+    body,
+    crops,
+    engineScore: Number(hit._rankingScore ?? 0) || 0,
+    engineRank,
+    dedupeKeys,
+    record: {
+      ref: ref("d", id),
+      title: hit.title,
+      url,
+      updated: String(hit.source_modified_at ?? hit.date ?? "").slice(0, 10) || undefined,
+      excerpt: excerpt || undefined,
+    },
+  };
+}
+
+/** Keyword or hybrid page search over both page indexes, plus focused pair probes. */
+async function fetchPageCandidates(q: SearchInput, s: SearchClient, signal?: AbortSignal): Promise<SearchCandidate[]> {
   signal?.throwIfAborted();
-  const res = await s.multiSearch(
+  const embedder = process.env.MEILI_EMBEDDER;
+  const baseQuery = baseKeywords(q.query);
+  const base = s.multiSearch(
     {
-      federation: { limit: 20, offset: 0 },
+      federation: { limit: PAGE_BASE_LIMIT, offset: 0 },
       queries: PAGE_INDEXES.map((indexUid) => ({
         indexUid,
-        q: embedder ? q.query : keywords(q.query),
+        q: embedder ? q.query : baseQuery,
         attributesToCrop: indexUid === "documents" ? ["search_sections"] : ["text"],
-        cropLength: 40,
-        attributesToRetrieve: ["original_id", "id", "title", "source_url", "url", "source_modified_at", "date"],
+        cropLength: PAGE_CROP_WORDS,
+        attributesToRetrieve: PAGE_FIELDS,
+        showRankingScore: true,
         ...(embedder ? { hybrid: { embedder, semanticRatio: semanticRatio(q.match) } } : {}),
       })),
     },
     { signal },
   );
-  const seen = new Set<string>();
-  const out: Rec[] = [];
-  for (const hit of res.hits as Rec[]) {
-    const url = String(hit.source_url ?? hit.url ?? "");
-    if (seen.has(url)) continue;
-    seen.add(url);
-    const formatted = (hit._formatted ?? {}) as Rec;
-    const raw = formatted.search_sections ?? formatted.text;
-    const excerpt = (typeof raw === "string" ? [raw] : Object.values((raw as Rec) ?? {}))
-      .map(String)
-      .find((t) => t.trim());
-    const id = hit.original_id ? `doc/${hit.original_id}` : `page/${hit.id}`;
-    out.push({
-      ref: ref("d", id),
-      title: hit.title,
-      url,
-      updated: String(hit.source_modified_at ?? hit.date ?? "").slice(0, 10) || undefined,
-      excerpt: excerpt && cleanMarkdown(excerpt),
-    });
+  const probes = queryWindows(q.query, { lengths: [2], limit: PAGE_PROBE_COUNT + 1 })
+    .filter((window) => window.toLowerCase() !== baseQuery.toLowerCase())
+    .slice(0, PAGE_PROBE_COUNT);
+  const probeRequest = probes.length
+    ? s
+        .multiSearch(
+          {
+            queries: PAGE_INDEXES.flatMap((indexUid) =>
+              probes.map((probe) => ({
+                indexUid,
+                q: probe,
+                limit: PAGE_PROBE_LIMIT,
+                matchingStrategy: "all" as const,
+                showRankingScore: true,
+                attributesToCrop: indexUid === "documents" ? ["search_sections"] : ["text"],
+                cropLength: PAGE_CROP_WORDS,
+                attributesToRetrieve: PAGE_FIELDS,
+              })),
+            ),
+          },
+          { signal },
+        )
+        .then((result) => (result as unknown as { results?: Rec[] }).results ?? [])
+        .catch(() => {
+          // Probes are supplemental: a failed probe keeps the base pool, while an abort still fails the call.
+          signal?.throwIfAborted();
+          return [] as Rec[];
+        })
+    : Promise.resolve([] as Rec[]);
+  const [baseResult, probeResults] = await Promise.all([base, probeRequest]);
+  const byKey = new Map<string, SearchCandidate>();
+  for (const [rank, hit] of ((baseResult.hits ?? []) as Rec[]).entries()) {
+    addCandidate(byKey, pageCandidate(hit, rank));
   }
-  return out;
+  for (const result of probeResults) {
+    const indexUid = String(result.indexUid ?? "");
+    if (indexUid !== "documents" && indexUid !== "pages") continue;
+    for (const [rank, hit] of ((result.hits ?? []) as Rec[]).entries()) addCandidate(byKey, pageCandidate(hit, rank));
+  }
+  return [...byKey.values()];
 }
 
-/** Entity indexes searched alongside pages when no type is given, with how each hit becomes a record. */
-const ENTITIES: Record<string, (hit: Rec) => Rec> = {
-  courses: courseSummary,
-  admission_programs: (h) => ({ ref: ref("g", String(h.id)), name: h.name, summary: h.summary, url: h.url }),
-  buildings: (h) => ({ ref: ref("b", String(h.code)), code: h.code, name: h.name }),
-  poi: (h) => ({ ref: ref("p", String(h.id)), ...h }),
+/** Keyword or hybrid page search with duplicate collapse, function words removed from the query. */
+async function searchPages(q: SearchInput, s: SearchClient, signal?: AbortSignal): Promise<Rec[]> {
+  const candidates = await fetchPageCandidates(q, s, signal);
+  return rankCandidates(candidates, q.query).map((candidate) => candidate.record);
+}
+
+const rawText = (value: unknown): string => (typeof value === "string" ? value : "");
+const plainText = (value: unknown): string => String(plainCodes(rawText(value)) ?? "");
+
+interface EntityIndex {
+  record: (hit: Rec) => Rec;
+  title: (hit: Rec) => string;
+  body: (hit: Rec) => string;
+}
+
+/** Entity indexes searched alongside pages when no type is given. */
+const ENTITIES: Record<string, EntityIndex> = {
+  courses: {
+    record: courseSummary,
+    title: (hit) => `${plainText(hit.code)} ${rawText(hit.title)}`.trim(),
+    body: (hit) =>
+      [
+        plainText(hit.description),
+        plainText(hit.prerequisite),
+        plainText(hit.corequisite),
+        Array.isArray(hit.terms) ? hit.terms.join(" ") : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+  },
+  admission_programs: {
+    record: (hit) => ({ ref: ref("g", String(hit.id)), name: hit.name, summary: hit.summary, url: hit.url }),
+    title: (hit) =>
+      [rawText(hit.name), ...(Array.isArray(hit.degrees) ? hit.degrees.map(String) : [])].filter(Boolean).join(" "),
+    body: (hit) =>
+      [rawText(hit.summary), ...(Array.isArray(hit.interests) ? hit.interests.map(String) : [])]
+        .filter(Boolean)
+        .join(" "),
+  },
+  buildings: {
+    record: (hit) => ({ ref: ref("b", String(hit.code)), code: hit.code, name: hit.name }),
+    title: (hit) =>
+      [rawText(hit.code), rawText(hit.name), ...(Array.isArray(hit.aliases) ? hit.aliases.map(String) : [])]
+        .filter(Boolean)
+        .join(" "),
+    body: () => "",
+  },
+  poi: {
+    record: (hit) => ({ ref: ref("p", String(hit.id)), ...hit }),
+    title: (hit) => [rawText(hit.name), rawText(hit.abbreviation)].filter(Boolean).join(" "),
+    body: (hit) => [rawText(hit.service_type), rawText(hit.hours)].filter(Boolean).join(" "),
+  },
+  food: {
+    record: (hit) => ({ ref: ref("f", String(hit.id)), ...hit }),
+    title: (hit) => rawText(hit.name),
+    body: (hit) => rawText(hit.text),
+  },
 };
 
-/** One ranked list across pages and the entity indexes; weak entity matches are dropped. */
+/** Focused all-term probes across the entity indexes; multi-word and code-like windows rank first. */
+async function fetchEntityCandidates(
+  q: SearchInput,
+  s: SearchClient,
+  signal?: AbortSignal,
+): Promise<SearchCandidate[]> {
+  const variants = queryWindows(q.query, { limit: ENTITY_VARIANTS });
+  if (!variants.length) return [];
+  const queries = Object.keys(ENTITIES).flatMap((indexUid) =>
+    variants.map((variant) => ({
+      indexUid,
+      q: variant,
+      limit: ENTITY_VARIANT_LIMIT,
+      matchingStrategy: "all" as const,
+      showRankingScore: true,
+    })),
+  );
+  const response = (await s.multiSearch({ queries }, { signal })) as unknown as { results?: Rec[] };
+  const byKey = new Map<string, SearchCandidate>();
+  for (const result of response.results ?? []) {
+    const source = ENTITIES[String(result.indexUid ?? "")];
+    if (!source) continue;
+    for (const [rank, hit] of ((result.hits ?? []) as Rec[]).entries()) {
+      const record = source.record(hit);
+      const key = String(record.ref ?? "");
+      if (!key) continue;
+      addCandidate(byKey, {
+        key,
+        title: source.title(hit),
+        body: source.body(hit),
+        engineScore: Number(hit._rankingScore ?? 0) || 0,
+        engineRank: rank,
+        dedupeKeys: [key],
+        structured: true,
+        record,
+      });
+    }
+  }
+  return [...byKey.values()];
+}
+
+/** Pages and main entity indexes share one ranked list; duplicate mirrors keep one copy. */
 async function searchAll(q: SearchInput, s: SearchClient, signal?: AbortSignal): Promise<Rec[]> {
   signal?.throwIfAborted();
   const [pages, entities] = await Promise.all([
-    searchPages(q, s, signal).catch(() => [] as Rec[]),
-    s
-      .multiSearch(
-        {
-          federation: { limit: 10 },
-          queries: Object.keys(ENTITIES).map((indexUid) => ({
-            indexUid,
-            q: keywords(q.query),
-            rankingScoreThreshold: 0.85,
-          })),
-        },
-        { signal },
-      )
-      .then((r) => r.hits as Rec[])
-      .catch(() => [] as Rec[]),
+    fetchPageCandidates(q, s, signal).catch(() => [] as SearchCandidate[]),
+    fetchEntityCandidates(q, s, signal).catch(() => [] as SearchCandidate[]),
   ]);
   // Both halves stand in empty lists for failures; an abort is not an empty result.
   signal?.throwIfAborted();
-  const hits = entities.map((h) => ENTITIES[String((h._federation as Rec).indexUid)](h));
-  return [...hits.slice(0, 5), ...pages];
+  const byKey = new Map<string, SearchCandidate>();
+  for (const candidate of [...pages, ...entities]) addCandidate(byKey, candidate);
+  return rankCandidates([...byKey.values()], q.query).map((candidate) => candidate.record);
 }
 
 const MAX_OFFSET = 100;
@@ -478,6 +754,7 @@ export async function search(
   s: SearchClient,
   now: Date = new Date(),
   signal?: AbortSignal,
+  context?: SearchContext,
 ): Promise<Rec> {
   const limit = clampInt(q.limit, 5, 1, 20);
   const offset = clampInt(q.offset, 0, 0, MAX_OFFSET);
@@ -492,15 +769,24 @@ export async function search(
     };
   const filter = parseFilter(q.filter);
   let records: Rec[];
+  let relatedPages: Rec[] = [];
   if (q.type) {
     if (!Object.hasOwn(SEARCHERS, q.type))
       return { error: `Unknown type "${q.type}". Use one of: ${TYPES.join(", ")}.` };
     try {
-      records = await SEARCHERS[q.type]({ ...q, limit, offset }, filter, s, now, signal);
+      records = await SEARCHERS[q.type]({ ...q, limit, offset }, filter, s, now, signal, context);
     } catch (error) {
       // Dataset tools throw "No ... matched" for empty results; that is data, not a failure.
       if (error instanceof Error && /^No /.test(error.message)) records = [];
       else throw error;
+    }
+    if (q.type !== "page" && offset === 0 && q.query.trim()) {
+      relatedPages = await searchPages({ ...q, type: undefined }, s, signal)
+        .then((hits) => hits.slice(0, PAGE_FALLBACK_LIMIT))
+        .catch(() => {
+          signal?.throwIfAborted();
+          return [];
+        });
     }
   } else {
     // The untyped search runs over pages and a few entity indexes that take none of these,
@@ -519,10 +805,12 @@ export async function search(
   }
   const page = records.slice(offset, offset + limit).map((r) => compact(r) as Rec);
   const more = records.length > offset + limit;
+  const related = relatedPages.map((r) => compact(r) as Rec);
   // At the cap a full list may hide more matches that no offset reaches.
   const capped = q.type === "course" && !more && records.length >= COURSE_CAP;
   return {
     results: page,
+    ...(related.length ? { pages: related } : {}),
     ...(more ? { more: `offset ${offset + limit}` } : {}),
     ...(capped
       ? {
@@ -545,6 +833,8 @@ export function cleanMarkdown(text: string): string {
 }
 
 const PART_TOKENS = 800;
+/** A page is returned whole when all its parts fit in this many characters. */
+const PAGE_FULL_CHARS = 32_000;
 
 /** Splits markdown at headings into parts of roughly PART_TOKENS tokens. */
 export function splitParts(raw: string): { name: string; text: string }[] {
@@ -610,6 +900,37 @@ async function getPage(id: string, part: string | undefined, s: SearchClient, si
     updated = doc.date;
   }
   const parts = splitParts(markdown);
+  if (!part) {
+    const texts = parts.map((p) => p.text.trim()).filter(Boolean);
+    const whole = texts.join("\n\n");
+    if (whole.length <= PAGE_FULL_CHARS) {
+      return {
+        ref: ref("d", id),
+        title,
+        url,
+        ...(updated ? { updated: String(updated).slice(0, 10) } : {}),
+        text: whole,
+      };
+    }
+    const kept: string[] = [];
+    let size = 0;
+    for (const text of texts) {
+      const next = size + (kept.length ? 2 : 0) + text.length;
+      if (kept.length && next > PAGE_FULL_CHARS) break;
+      kept.push(text);
+      size = next;
+    }
+    return {
+      ref: ref("d", id),
+      title,
+      url,
+      ...(updated ? { updated: String(updated).slice(0, 10) } : {}),
+      part: `first ${kept.length} of ${parts.length} parts`,
+      text: kept.join("\n\n"),
+      parts: parts.map((p) => p.name),
+      note: "This page is longer than one result. Read another section with part.",
+    };
+  }
   const chosen = pickPart(parts, part);
   if (!chosen) throw new Error(`No part "${part}". Parts: ${parts.map((p) => p.name).join("; ")}`);
   return {

@@ -44,3 +44,12 @@ describe("systemPrompt's student records", () => {
     expect(systemPrompt(null, { plan: false, schedule: false })).toBe(SYSTEM_PROMPT);
   });
 });
+
+it("asks for batched lookups in two tool turns and no cards for pages", () => {
+  expect(SYSTEM_PROMPT).toContain("two tool turns per answer");
+  expect(SYSTEM_PROMPT).toContain("run every search the question needs together");
+  expect(SYSTEM_PROMPT).toContain("Set type when the question asks for a specific record type or dataset");
+  expect(SYSTEM_PROMPT).toContain("Call show with every structured ref your answer mentions");
+  expect(SYSTEM_PROMPT).toContain("never show cards");
+  expect(SYSTEM_PROMPT).toContain("Never call show for a page or document ref (d:)");
+});

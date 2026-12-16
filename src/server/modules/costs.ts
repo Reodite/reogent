@@ -1,7 +1,7 @@
 import { filterValue } from "@/src/server/core/filter";
 import type { DatasetModule } from "../core/types";
 import { getIndexFreshness } from "../freshness";
-import { lookupTuition, slugify, type TuitionDoc } from "./tuition";
+import { lookupTuition, programWords, rankProgramMatches, slugify, type TuitionDoc } from "./tuition";
 import { getHousingFees } from "./undergraduate";
 
 export interface CostEstimateDoc {
@@ -263,8 +263,16 @@ export const costs: DatasetModule = {
           }
           case "estimate": {
             if (!input.program) throw new Error("kind 'estimate' requires program");
-            const res = await search.index("program_cost_estimates").search(String(input.program), { limit: 1 });
-            const doc = res.hits[0] as unknown as CostEstimateDoc | undefined;
+            const query = String(input.program);
+            const terms = [...new Set(programWords(query))];
+            const collect = async (q: string) =>
+              (await search.index("program_cost_estimates").search(q, { limit: 20 }))
+                .hits as unknown as CostEstimateDoc[];
+            let docs = terms.length ? await collect(terms.join(" ")) : [];
+            if (docs.length === 0 && terms.length > 1)
+              docs = (await Promise.all(terms.map((term) => collect(term)))).flat();
+            if (docs.length === 0) docs = await collect(query);
+            const doc = rankProgramMatches(docs, query)[0];
             if (!doc) {
               throw new Error(
                 `No published cost estimate for "${input.program}" — UBC has no estimate for some programs`,

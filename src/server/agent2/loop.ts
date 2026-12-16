@@ -26,6 +26,10 @@ const HISTORY_STEP = 4;
 export const HISTORY_CUT_NOTE = "[Earlier messages in this chat were left out to save space.]";
 const TOOL_TIMEOUT_MS = 30_000;
 const CLEARED = CLEARED_TOOL_RESULT;
+const TOOL_TURN_NOTES = [
+  "Tool turn 1 finished. Use the second tool turn for get and show calls only, all together. Call show with every structured ref your answer mentions; search, get and walk_time never show cards. Do not run another search unless these results contain nothing relevant. Then answer with citations.",
+  "Two tool turns finished. Answer now from the results above, citing the ref for each fact. Make another lookup only if a required fact is still missing.",
+] as const;
 /** Citation numbers like "[1]" or "[2, 3]" in a stored answer. */
 const NUMBERED_CITATION = /[ \t]*\[\d+(?:\s*,\s*\d+)*\]/g;
 
@@ -242,7 +246,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
   const convo = toConverse(messages, contextNote(deps.now ?? new Date()), citations);
   // A signed-in student without a saved plan can still have edit_plan start one.
   const toolSpecs = records.plan ? [...TOOL_SPECS, EDIT_PLAN_SPEC] : TOOL_SPECS;
-  const student = { records, studyYear: deps.profile?.year, now: deps.now };
+  const student = { records, studyYear: deps.profile?.year, now: deps.now, profile: deps.profile ?? null };
   const toolCalls: ToolCall[] = [];
   let cited = 0;
 
@@ -331,7 +335,10 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
         },
       });
     }
-    convo.push({ role: "user", content: results });
+    convo.push({
+      role: "user",
+      content: [...results, { text: `[${step === 0 ? TOOL_TURN_NOTES[0] : TOOL_TURN_NOTES[1]}]` }],
+    });
     if (citations.cited.length > cited) {
       cited = citations.cited.length;
       yield { type: "citations", citations: [...citations.cited] };

@@ -704,6 +704,59 @@ describe("get_costs", () => {
     const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
     await expect(tool.execute({ kind: "fees" }, fakeSearch({}))).rejects.toThrow(/fees.*requires/);
   });
+
+  it("resolves a plain-language estimate question to the best matching program", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const out = (await tool.execute(
+      { kind: "estimate", program: "Roughly what does first year tuition for the Computer Science BA cost?" },
+      fakeSearch({
+        program_cost_estimates: [
+          {
+            id: "1",
+            program: "International Economics",
+            degrees: ["Bachelor of International Economics"],
+            matched_by: null,
+          },
+          { id: "2", program: "Computer Science (BSc)", degrees: ["Bachelor of Science"], matched_by: null },
+          { id: "3", program: "Computer Science (BA)", degrees: ["Bachelor of Arts"], matched_by: "exact name" },
+        ],
+      }),
+    )) as { program: string };
+    expect(out.program).toBe("Computer Science (BA)");
+  });
+
+  it("resolves a degree program phrase to its tuition program", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const out = (await tool.execute(
+      { kind: "tuition", program_slug: "Computer Science (BSc)", student_type: "domestic", cohort_year: 2026 },
+      fakeSearch({
+        tuition: [
+          {
+            id: "arts",
+            program: "Arts",
+            program_slug: "arts",
+            student_type: "domestic",
+            cohort_year: 2026,
+            cohort_rule: "exactly",
+            unit: "per_credit",
+            amount_cad: 120,
+          },
+          {
+            id: "science",
+            program: "Science",
+            program_slug: "science",
+            student_type: "domestic",
+            cohort_year: 2026,
+            cohort_rule: "exactly",
+            unit: "per_credit",
+            amount_cad: 150,
+          },
+        ],
+      }),
+    )) as { program: string; amount_cad: number };
+    expect(out.program).toBe("Science");
+    expect(out.amount_cad).toBe(150);
+  });
 });
 
 describe("find_places", () => {

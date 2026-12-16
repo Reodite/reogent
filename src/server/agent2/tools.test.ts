@@ -49,6 +49,7 @@ it("reads a tuition year from the clock the caller pins, not the system clock", 
 it("offers search a match option and tells the model to weight one", () => {
   const spec = TOOL_SPECS.find((t) => t.name === "search");
   expect(spec?.description).toContain("Pages match by keyword or meaning; set match to weight one.");
-  const props = (spec?.inputSchema.json as { properties: Record<string, { enum?: string[] }> }).properties;
+  if (!spec) throw new Error("search tool is missing");
+  const props = (spec.inputSchema.json as { properties: Record<string, { enum?: string[] }> }).properties;
   expect(props.match.enum).toEqual(["exact", "meaning"]);
 });

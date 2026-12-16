@@ -24,6 +24,39 @@ export function slugify(s: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+const PROGRAM_NOISE = new Set(
+  `a about an and approx approximately are as at bachelor bachelors be been by can cost costs course credit credits degree degrees do does doctor doctoral doctorate domestic estimate estimates fee fees first for fourth from how i in international is it living master masters meal me much my of on or our per plan program programs residence roughly second start started starting student students the third this to total tuition undergrad undergraduate unit units ubc vancouver was were what when where which who why will with year years you your`.split(
+    /\s+/,
+  ),
+);
+
+/** Meaningful lowercase words from a program name or cost question. */
+export function programWords(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(
+    (word) => word.length >= 2 && !/^\d+$/.test(word) && !PROGRAM_NOISE.has(word),
+  );
+}
+
+/** Orders program records by how many query words match their name and degrees; shorter names win ties. */
+export function rankProgramMatches<T extends object>(docs: readonly T[], query: string): T[] {
+  const terms = [...new Set(programWords(query))];
+  if (!docs.length) return [];
+  const scored = docs.map((doc, index) => {
+    const record = doc as Record<string, unknown>;
+    const name = String(record.program ?? record.name ?? "");
+    const degrees = Array.isArray(record.degrees) ? record.degrees.join(" ") : "";
+    const slug = String(record.program_slug ?? record.id ?? "").replace(/-/g, " ");
+    const words = new Set(programWords(`${name} ${degrees} ${slug}`));
+    const titleWords = programWords(name);
+    const matched = terms.filter((term) => words.has(term)).length;
+    const coverage = terms.length ? matched / terms.length : 0;
+    const exact = terms.length && terms.every((term) => titleWords.includes(term)) ? 0.5 : 0;
+    const extra = Math.max(0, titleWords.length - terms.length) * 0.02;
+    return { doc, index, score: coverage + exact - extra };
+  });
+  return scored.sort((a, b) => b.score - a.score || a.index - b.index).map((item) => item.doc);
+}
+
 /** Keep every row with a numeric amount, whatever the billing unit — flat-fee
  *  programs bill per_instalment (74% of the table), not per_credit. Derive
  *  `program_slug` (4.2). The ID extends the design's 4-part key with
@@ -111,11 +144,16 @@ export async function lookupTuition(
 
   let rows = await bySlug(slug);
   if (rows.length === 0) {
-    const fuzzy = await search.index("tuition").search(slug.replace(/-/g, " "), {
-      filter: `student_type = ${filterValue(studentType)}`,
-      limit: 1,
-    });
-    const best = fuzzy.hits[0] as unknown as TuitionDoc | undefined;
+    const terms = [...new Set(programWords(input.program_slug))];
+    const docs: TuitionDoc[] = [];
+    if (terms.length) {
+      const filter = `student_type = ${filterValue(studentType)}`;
+      const responses = await Promise.all(
+        terms.map((term) => search.index("tuition").search(term, { filter, limit: 20 })),
+      );
+      for (const response of responses) docs.push(...(response.hits as unknown as TuitionDoc[]));
+    }
+    const best = rankProgramMatches(docs, input.program_slug)[0];
     if (best) rows = await bySlug(best.program_slug);
   }
   const variants = new Map<string, TuitionDoc[]>();

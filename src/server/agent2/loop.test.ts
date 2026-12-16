@@ -37,13 +37,16 @@ it("runs every tool call in a step together, then answers with refs swapped for 
       yield { type: "tool_use", toolUseId: "b", name: "search", input: { query: "CPSC 121" } };
       yield { type: "stop", reason: "tool_use" };
     })
-    .mockImplementationOnce(async function* () {
+    .mockImplementationOnce(async function* (req) {
+      expect(req.messages.at(-1)?.content.at(-1)?.text).toContain("Tool turn 1 finished");
       yield { type: "tool_use", toolUseId: "c", name: "show", input: { refs: ["c:CPSC 121"] } };
       yield { type: "stop", reason: "tool_use" };
     })
     .mockImplementationOnce(async function* (req) {
-      const results = req.messages.at(-1)?.content.map((b) => b.toolResult?.toolUseId);
+      const content = req.messages.at(-1)?.content ?? [];
+      const results = content.flatMap((b) => (b.toolResult ? [b.toolResult.toolUseId] : []));
       expect(results).toEqual(["c"]);
+      expect(content.at(-1)?.text).toContain("Two tool turns finished");
       yield { type: "text", delta: "Take CPSC 121 [c:CPSC 121] after 110 [c:CPSC" };
       yield { type: "text", delta: " 110]." };
       yield { type: "stop", reason: "end_turn" };

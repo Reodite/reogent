@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { SearchClient } from "../core/types";
-import { cleanMarkdown, compact, keywords, parseFilter, search, semanticRatio, splitParts } from "./sources";
+import { cleanMarkdown, compact, get, keywords, parseFilter, search, semanticRatio, splitParts } from "./sources";
 
 it("drops ids, coordinates, nulls and markup", () => {
   expect(
@@ -28,6 +28,188 @@ it("splits a document at headings, merges small sections and names every part un
   expect(parts.every((p) => p.text.length <= 3200)).toBe(true);
 });
 
+it("returns the full matched context from every page section", async () => {
+  const part0 = `…${"a".repeat(350)}Commuting undergraduates may buy only a full academic year permit. ${"b".repeat(200)}`;
+  const part1 = "A second matching section about refunds.";
+  const client = {
+    multiSearch: async (request: { federation?: unknown }) =>
+      request.federation
+        ? {
+            hits: [
+              {
+                _federation: { indexUid: "documents" },
+                original_id: "doc-1",
+                title: "Parking permits",
+                source_url: "https://example.invalid/parking",
+                _rankingScore: 0.9,
+                _formatted: { search_sections: { part_0: part0, part_1: part1 } },
+              },
+            ],
+          }
+        : { results: [] },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "parking permit month", type: "page", limit: 1 }, client);
+  const [result] = out.results as { excerpt?: string }[];
+  expect(result.excerpt).toContain("full academic year permit");
+  expect(result.excerpt).toContain("second matching section");
+  expect(result.excerpt?.length).toBeGreaterThan(400);
+});
+
+it("ranks a page by every matched crop, not only the first", async () => {
+  const client = {
+    multiSearch: async (request: { federation?: unknown }) =>
+      request.federation
+        ? {
+            hits: [
+              {
+                _federation: { indexUid: "pages" },
+                id: "other",
+                title: "Campus news",
+                url: "https://example.invalid/other",
+                _rankingScore: 0.9,
+                _formatted: { text: "Unrelated campus news." },
+              },
+              {
+                _federation: { indexUid: "pages" },
+                id: "answer",
+                title: "Course notes",
+                url: "https://example.invalid/answer",
+                _rankingScore: 0.5,
+                _formatted: { text: { part_0: "Unrelated intro.", part_1: "Quantum mechanics notes." } },
+              },
+            ],
+          }
+        : { results: [] },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "quantum mechanics", type: "page" }, client);
+  expect((out.results as { ref: string }[])[0].ref).toBe("d:page/answer");
+});
+
+it("merges matching crops from probes into the same page excerpt", async () => {
+  const page = {
+    id: "help",
+    title: "Help & Support",
+    url: "https://example.invalid/help",
+    _rankingScore: 0.8,
+  };
+  const client = {
+    multiSearch: async (request: { federation?: unknown; queries?: { indexUid: string; q?: string }[] }) => {
+      if (request.federation) {
+        return {
+          hits: [
+            {
+              ...page,
+              _formatted: { text: { part_0: "Related around one vehicle." } },
+            },
+          ],
+        };
+      }
+      return {
+        results: (request.queries ?? []).map((query) => ({
+          indexUid: query.indexUid,
+          hits:
+            query.indexUid === "pages" && query.q === "parking permit"
+              ? [
+                  {
+                    ...page,
+                    _formatted: {
+                      text: { part_0: "Commuting undergraduates may buy only a full academic year permit." },
+                    },
+                  },
+                ]
+              : [],
+        })),
+      };
+    },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "parking permit one month", type: "page", limit: 1 }, client);
+  const [result] = out.results as { excerpt?: string }[];
+  expect(result.excerpt).toContain("Related around one vehicle");
+  expect(result.excerpt).toContain("full academic year permit");
+});
+
+it("adds related page matches beside a typed search result", async () => {
+  const client = {
+    index: (name: string) => ({
+      search: async () => ({
+        hits: name === "buildings" ? [{ code: "ICCS", name: "ICCS" }] : [],
+      }),
+      getSettings: async () => ({ pagination: { maxTotalHits: 1000 } }),
+    }),
+    multiSearch: async (request: { federation?: unknown }) =>
+      request.federation
+        ? {
+            hits: [
+              {
+                _federation: { indexUid: "pages" },
+                id: "iccs",
+                title: "ICCS building",
+                url: "https://example.invalid/iccs",
+                _rankingScore: 0.9,
+                _formatted: { text: "ICCS building information." },
+              },
+            ],
+          }
+        : { results: [] },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "ICCS", type: "building" }, client);
+  expect((out.results as { ref: string }[])[0].ref).toBe("b:ICCS");
+  expect((out.pages as { ref: string }[])[0].ref).toBe("d:page/iccs");
+});
+
+it("includes food outlets in untyped search probes", async () => {
+  const queried: string[] = [];
+  const client = {
+    multiSearch: async (request: { federation?: unknown; queries?: { indexUid: string; q?: string }[] }) => {
+      if (request.federation) return { hits: [] };
+      return {
+        results: (request.queries ?? []).map((q) => {
+          queried.push(q.indexUid);
+          return q.indexUid === "food" && q.q === "sushi"
+            ? {
+                indexUid: "food",
+                hits: [{ id: "7", name: "Honour Roll", text: "Fresh sushi and rolls.", _rankingScore: 0.8 }],
+              }
+            : { indexUid: q.indexUid, hits: [] };
+        }),
+      };
+    },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "sushi" }, client);
+  expect(queried).toContain("food");
+  expect(out.results as { ref: string }[]).toContainEqual(expect.objectContaining({ ref: "f:7" }));
+});
+
+it("returns a short multi-part page whole and lists parts when the page is longer", async () => {
+  const getDocument = vi.fn(async () => ({
+    title: "Guide",
+    url: "https://example.invalid/guide",
+    text: "# One\nfirst answer\n## Two\nsecond answer",
+  }));
+  const client = { index: () => ({ getDocument }) } as unknown as SearchClient;
+
+  const short = await get("d:page/guide", undefined, client);
+  expect(short).toMatchObject({ ref: "d:page/guide", title: "Guide" });
+  expect(short.text).toContain("first answer");
+  expect(short.text).toContain("second answer");
+  expect(short.parts).toBeUndefined();
+
+  const sections = Array.from({ length: 13 }, (_, i) => `# Section ${i}\n${"word ".repeat(550)}marker-${i}`);
+  getDocument.mockResolvedValue({ title: "Long", url: "https://example.invalid/long", text: sections.join("\n") });
+  const long = await get("d:page/long", undefined, client);
+  expect(long.text).toContain("Section 0");
+  expect(long.text).not.toContain("marker-12");
+  expect(long.parts).toContain("Section 12");
+  expect(String(long.note)).toContain("longer than one result");
+  const last = await get("d:page/long", "Section 12", client);
+  expect(last.text).toContain("marker-12");
+});
+
 it("strips markdown escapes, images and link targets from page text", () => {
   expect(
     cleanMarkdown(
@@ -39,6 +221,10 @@ it("strips markdown escapes, images and link targets from page text", () => {
 it("keeps only meaningful words for keyword page search", () => {
   expect(keywords("Is there somewhere on campus I can see a pharmacist?")).toBe("somewhere campus see pharmacist");
   expect(keywords("how do I")).toBe("how do I");
+  expect(keywords("drop-in help centre physics undergrads")).toBe("drop help centre physics undergrads");
+  expect(keywords("What's the class average in CPSC 110?")).toBe("class average CPSC 110");
+  expect(keywords("UBC Vancouver machine learning courses")).toBe("machine learning courses");
+  expect(keywords("Don't miss the U-Pass deadline")).toBe("miss U Pass deadline");
 });
 
 /** Records every Meilisearch request and answers with one page hit and one building hit. */
@@ -100,4 +286,108 @@ it("keeps page search keyword-only without an embedder, whatever match says", as
   await search({ query: "where can I see a pharmacist", type: "page", match: "meaning" }, client);
   const queries = (requests[0] as { queries: { hybrid?: unknown }[] }).queries;
   for (const q of queries) expect(q.hybrid).toBeUndefined();
+});
+
+it("reranks untyped results with focused entity probes and collapses duplicate pages", async () => {
+  const requests: unknown[] = [];
+  const client = {
+    multiSearch: async (request: {
+      federation?: unknown;
+      queries?: { indexUid: string; q?: string; matchingStrategy?: string }[];
+    }) => {
+      requests.push(request);
+      if (request.federation) {
+        return {
+          hits: [
+            {
+              _federation: { indexUid: "documents" },
+              original_id: "doc-1",
+              title: "Campus overview",
+              source_url: "https://example.invalid/overview",
+              content_sha256: "hash-a",
+              _rankingScore: 0.95,
+              _formatted: { search_sections: { part_0: "campus overview" } },
+            },
+            {
+              _federation: { indexUid: "pages" },
+              id: "legacy-1",
+              title: "Campus overview",
+              url: "https://example.invalid/overview",
+              _rankingScore: 0.94,
+              _formatted: { text: "campus overview" },
+            },
+          ],
+        };
+      }
+      return {
+        results: (request.queries ?? []).map((q) =>
+          q.indexUid === "courses" && q.q === "CPSC 221" && q.matchingStrategy === "all"
+            ? {
+                indexUid: "courses",
+                hits: [
+                  {
+                    code: "CPSC_V 221",
+                    title: "Basic Algorithms and Data Structures",
+                    description: "Algorithms and data structures",
+                    _rankingScore: 0.82,
+                  },
+                ],
+              }
+            : { indexUid: q.indexUid, hits: [] },
+        ),
+      };
+    },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "prerequisites CPSC 221" }, client);
+  const results = out.results as { ref: string }[];
+  expect(results[0].ref).toBe("c:CPSC 221");
+  expect(results.filter((result) => result.ref.startsWith("d:"))).toHaveLength(1);
+  const probes = requests
+    .map(
+      (request) =>
+        request as { federation?: unknown; queries?: { indexUid: string; q?: string; matchingStrategy?: string }[] },
+    )
+    .filter((request) => !request.federation && request.queries?.some((query) => query.indexUid === "courses"));
+  expect(probes).toHaveLength(1);
+  expect(probes[0].queries).toContainEqual(
+    expect.objectContaining({ indexUid: "courses", q: "CPSC 221", matchingStrategy: "all" }),
+  );
+});
+
+it("bounds the base page query and keeps base hits when a focused probe fails", async () => {
+  const requests: unknown[] = [];
+  const client = {
+    multiSearch: async (request: {
+      federation?: unknown;
+      queries?: { indexUid: string; q?: string; matchingStrategy?: string }[];
+    }) => {
+      requests.push(request);
+      if (request.federation) {
+        return {
+          hits: [
+            {
+              _federation: { indexUid: "pages" },
+              id: "page-1",
+              title: "Parking permits",
+              url: "https://example.invalid/parking",
+              _rankingScore: 0.9,
+              _formatted: { text: "campus parking permit rules" },
+            },
+          ],
+        };
+      }
+      if (request.queries?.every((query) => query.indexUid === "documents" || query.indexUid === "pages")) {
+        throw new Error("probe unavailable");
+      }
+      return { results: [] };
+    },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "What campus parking permit rules apply?" }, client);
+  expect((out.results as { ref: string }[])[0].ref).toBe("d:page/page-1");
+  const base = requests.find((request) => (request as { federation?: unknown }).federation) as {
+    queries: { q?: string }[];
+  };
+  expect(base.queries[0].q).toBe("campus parking permit rules");
 });
