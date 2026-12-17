@@ -11,6 +11,7 @@ const stubs = vi.hoisted(() => ({
   courses: vi.fn(),
   admission: vi.fn(),
   places: vi.fn(),
+  prereq: vi.fn(),
 }));
 
 vi.mock("@/src/server/modules", () => {
@@ -31,6 +32,7 @@ vi.mock("@/src/server/modules", () => {
           tool("find_courses", stubs.courses),
           tool("get_admission_requirements", stubs.admission),
           tool("find_places", stubs.places),
+          tool("get_prereq_tree", stubs.prereq),
         ],
       },
     ],
@@ -53,6 +55,7 @@ beforeEach(() => {
   stubs.costs.mockReset().mockResolvedValue({ total: 1 });
   stubs.widget.mockReset().mockResolvedValue({ ok: true });
   stubs.course.mockReset().mockResolvedValue({ code: "CPSC_V 110", title: "Computation", grade_avg: 75 });
+  stubs.prereq.mockReset().mockResolvedValue({ nodes: [] });
   // A catalogue of 100 courses, cut at the limit the way find_courses cuts at 50.
   stubs.courses.mockReset().mockImplementation(async (input: { limit: number }) => ({
     courses: Array.from({ length: Math.min(input.limit, 50) }, (_, i) => ({ code: `CPSC_V ${100 + i}`, title: "x" })),
@@ -161,29 +164,150 @@ it("adds focused single-word place probes when a multi-word query is dominated b
   expect(stubs.places).toHaveBeenCalledWith(expect.objectContaining({ query: "pharmacist" }), client, undefined);
 });
 
-it("builds cost refs that survive a missing student type and a query with separators", async () => {
+it("builds cost refs for both student types and survives query separators", async () => {
   const out = await executeTool(
     "search",
     { query: "Science | Arts, combined", type: "cost", filter: "kind:tuition year:2027" },
     client,
     { now: new Date("2026-12-05T20:00:00Z") },
   );
-  const ref = (out.result.results as { ref: string }[])[0].ref;
-  expect(ref).not.toContain("undefined");
-  expect(parseCostId(ref.slice(2))).toEqual({ kind: "tuition", query: "Science | Arts, combined", year: 2027 });
+  const results = out.result.results as { ref: string }[];
+  expect(results).toHaveLength(2);
+  expect(results.every((result) => !result.ref.includes("undefined"))).toBe(true);
+  expect(results.map((result) => parseCostId(result.ref.slice(2)))).toEqual([
+    { kind: "tuition", query: "Science | Arts, combined", student: "domestic", year: 2027 },
+    { kind: "tuition", query: "Science | Arts, combined", student: "international", year: 2027 },
+  ]);
 
-  // Without a student type there is no tuition card to show.
-  const shown = await executeTool("show", { refs: [ref] }, client);
-  expect(stubs.widget).not.toHaveBeenCalled();
-  expect(shown.result.shown).toBe(0);
-
-  const full = `t:${costId({ kind: "tuition", query: "Science | Arts", student: "international", year: 2026 })}`;
-  await executeTool("show", { refs: [full] }, client);
+  await executeTool("show", { refs: results.map((result) => result.ref) }, client);
   expect(stubs.widget).toHaveBeenCalledWith(
-    { type: "tuition", program_slug: "Science | Arts", student_type: "international", cohort_year: 2026 },
+    { type: "tuition", program_slug: "Science | Arts, combined", student_type: "domestic", cohort_year: 2027 },
     client,
     undefined,
   );
+  expect(stubs.widget).toHaveBeenCalledWith(
+    { type: "tuition", program_slug: "Science | Arts, combined", student_type: "international", cohort_year: 2027 },
+    client,
+    undefined,
+  );
+
+  // A tuition ref without a student type has no card to show.
+  const missingStudent = `t:${costId({ kind: "tuition", query: "Science | Arts", year: 2026 })}`;
+  stubs.widget.mockClear();
+  const shown = await executeTool("show", { refs: [missingStudent] }, client);
+  expect(stubs.widget).not.toHaveBeenCalled();
+  expect(shown.result.shown).toBe(0);
+});
+
+it("returns only the student types with tuition when no student type is stated", async () => {
+  stubs.costs.mockImplementation(async (input: { student_type?: string }) => ({
+    kind: "tuition",
+    found: input.student_type === "domestic",
+    amount_cad: 100,
+    student_type: input.student_type,
+  }));
+  const out = await executeTool("search", { query: "Bachelor of Arts tuition", type: "cost" }, client, {
+    now: new Date("2026-12-05T20:00:00Z"),
+  });
+  expect(stubs.costs).toHaveBeenCalledWith(expect.objectContaining({ student_type: "domestic" }), client, undefined);
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({ student_type: "international" }),
+    client,
+    undefined,
+  );
+  const results = out.result.results as { ref: string; found?: boolean }[];
+  expect(results).toHaveLength(1);
+  expect(parseCostId(results[0].ref.slice(2))).toEqual({
+    kind: "tuition",
+    query: "Bachelor of Arts tuition",
+    student: "domestic",
+    year: 2026,
+  });
+});
+
+it("marks a tuition record that uses the student profile", async () => {
+  stubs.costs.mockImplementation(async (input: { student_type?: string; cohort_year?: number }) => ({
+    kind: "tuition",
+    found: true,
+    program: "Science",
+    program_slug: "science",
+    student_type: input.student_type,
+    cohort_year: input.cohort_year,
+    amount_cad: 1719.01,
+  }));
+  const profile = {
+    preferred_name: "Max",
+    program: "Computer Science (BSc)",
+    year: 2,
+    student_type: "international" as const,
+    onboarding_completed: true,
+  };
+  const now = new Date("2026-12-05T20:00:00Z");
+
+  const out = await executeTool("search", { query: "tuition per credit", type: "cost" }, client, { now, profile });
+  expect((out.result.results as { cohort_year?: number; profile_used?: boolean }[])[0]).toMatchObject({
+    cohort_year: 2025,
+    profile_used: true,
+  });
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({ student_type: "international", cohort_year: 2025 }),
+    client,
+    undefined,
+  );
+
+  const explicit = await executeTool(
+    "search",
+    { query: "Bachelor of Arts", type: "cost", filter: "student:domestic year:2027" },
+    client,
+    { now, profile },
+  );
+  expect(
+    (explicit.result.results as { profile_used?: boolean }[]).every((result) => result.profile_used === undefined),
+  ).toBe(true);
+});
+
+it("does not treat a course code that restates the level filter as an exact course request", async () => {
+  stubs.courses.mockResolvedValue({
+    courses: [{ code: "CPSC_V 319", title: "Software Engineering Project", grade_avg: 87.8 }],
+  });
+  const searchAtLevel = (filter: string) =>
+    executeTool(
+      "search",
+      { query: "CPSC 300 average", type: "course", filter, sort: "grade_avg_desc", limit: 1 },
+      client,
+    );
+
+  for (const filter of ["subject:CPSC level:300", "level:300"]) {
+    const out = await searchAtLevel(filter);
+    expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["c:CPSC 319"]);
+    expect(String(out.result.note ?? "")).not.toContain("No exact course match");
+  }
+  expect(stubs.course).not.toHaveBeenCalled();
+
+  stubs.course.mockResolvedValue({ code: "CPSC_V 300", title: "Special Topics", grade_avg: 80 });
+  await executeTool("search", { query: "CPSC 300 average", type: "course", filter: "subject:CPSC" }, client);
+  expect(stubs.course).toHaveBeenCalledWith({ course_code: "CPSC 300" }, client, undefined);
+});
+
+it("returns no substitute course when every requested exact code is missing", async () => {
+  stubs.course.mockRejectedValue(new Error('No course found with code "CPSC 999"'));
+  stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 100", title: "Computational Thinking" }] });
+
+  const out = await executeTool("search", { query: "CPSC 999 room", type: "course" }, client);
+  expect(out.result.results).toEqual([]);
+  expect(out.result.note).toContain("No exact course match for CPSC 999.");
+});
+
+it("keeps found exact codes and reports missing ones without unrelated courses", async () => {
+  stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => {
+    if (course_code === "CPSC 110") return { code: "CPSC_V 110", title: "Computation", credits: 3 };
+    throw new Error(`No course found with code "${course_code}"`);
+  });
+  stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 210", title: "Software Construction" }] });
+
+  const out = await executeTool("search", { query: "CPSC 110 CPSC 999", type: "course" }, client);
+  expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["c:CPSC 110"]);
+  expect(out.result.note).toContain("No exact course match for CPSC 999.");
 });
 
 it("takes the tuition year in Vancouver time", async () => {
@@ -215,6 +339,53 @@ it("reads a part named after # in the ref, as show does", async () => {
   expect(out.result).toMatchObject({ ref: "c:CPSC 110", part: "grades", grade_avg: 75 });
 });
 
+it("lists only direct prerequisite and corequisite courses for a course", async () => {
+  stubs.prereq.mockResolvedValue({
+    nodes: [
+      { code: "CPSC 107", kind: "coreq", title: "Systematic Program Design" },
+      { code: "CPSC 110", kind: "coreq", title: "Computation" },
+      { code: "CPSC 103", kind: "course", depth: 2, title: "Introduction to Systematic Program Design" },
+    ],
+  });
+  stubs.course.mockResolvedValue({
+    code: "CPSC_V 121",
+    title: "Models of Computation",
+    prerequisite: "Principles of Mathematics 12 or Pre-calculus 12.",
+    corequisite: "One of CPSC 107, CPSC 110.",
+  });
+
+  const out = await executeTool("get", { ref: "c:CPSC 121", part: "prereqs" }, client);
+  expect(out.result.prerequisite_courses).toEqual([]);
+  expect(out.result.corequisite_courses).toEqual(["CPSC 107 Systematic Program Design", "CPSC 110 Computation"]);
+  expect(out.result.prerequisite_text).toContain("Principles of Mathematics 12");
+  expect(JSON.stringify(out.result)).not.toContain("CPSC 103");
+});
+
+it("lists every direct prerequisite option and omits transitive prerequisites", async () => {
+  stubs.prereq.mockResolvedValue({
+    nodes: [
+      { code: "CPSC 221", kind: "course", depth: 1, title: "Basic Algorithms and Data Structures" },
+      { code: "CPSC 210", kind: "course", depth: 2, title: "Software Construction" },
+      { code: "MATH 200", kind: "course", depth: 1, title: "Calculus III" },
+    ],
+  });
+  stubs.course.mockResolvedValue({
+    code: "CPSC_V 340",
+    title: "Machine Learning and Data Mining",
+    prerequisite: "All of (a) one of CPSC 221, DSCI 221 (b) one of MATH 200, MATH 217",
+    corequisite: null,
+  });
+
+  const out = await executeTool("get", { ref: "c:CPSC 340", part: "prereqs" }, client);
+  expect(out.result.prerequisite_courses).toEqual([
+    "CPSC 221 Basic Algorithms and Data Structures",
+    "DSCI 221",
+    "MATH 200 Calculus III",
+    "MATH 217",
+  ]);
+  expect(JSON.stringify(out.result)).not.toContain("CPSC 210");
+});
+
 it("ranks exact course codes first and keeps the facts resolved for each code", async () => {
   stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => ({
     code: course_code.replace(" ", "_V "),
@@ -229,6 +400,23 @@ it("ranks exact course codes first and keeps the facts resolved for each code", 
   const results = out.result.results as { ref: string; grade_avg?: number }[];
   expect(results.map((result) => result.ref)).toEqual(["c:CPSC 110", "c:MUSC 403"]);
   expect(results[0].grade_avg).toBe(72.93);
+});
+
+it("marks a course with no prerequisites in search results", async () => {
+  stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => ({
+    code: course_code.replace(" ", "_V "),
+    title: `Course ${course_code}`,
+    prerequisite: course_code === "CPSC 110" ? null : "CPSC 110",
+    corequisite: null,
+  }));
+  stubs.courses.mockResolvedValue({ courses: [] });
+
+  const out = await executeTool("search", { query: "CPSC 110 CPSC 121", type: "course" }, client);
+  const results = out.result.results as { ref: string; prerequisite?: string; no_prerequisites?: boolean }[];
+  expect(results.find((result) => result.ref === "c:CPSC 110")).toMatchObject({ no_prerequisites: true });
+  expect(results.find((result) => result.ref === "c:CPSC 110")?.prerequisite).toBeUndefined();
+  expect(results.find((result) => result.ref === "c:CPSC 121")).toMatchObject({ prerequisite: "CPSC 110" });
+  expect(results.find((result) => result.ref === "c:CPSC 121")?.no_prerequisites).toBeUndefined();
 });
 
 it("keeps session and record notes from an exact course lookup", async () => {

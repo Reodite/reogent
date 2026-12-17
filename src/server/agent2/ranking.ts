@@ -21,7 +21,7 @@ export const STOP_WORDS: ReadonlySet<string> = new Set(
   got had has have how i if in into is it its just me might more most much my need no not now of on or our out
   over please should so some than that the their them then there these they this those to too up us was we were
   what when where which while who why will with would you your yours i'm can't don't
-  ubc vancouver take taking still`.split(/\s+/),
+  ubc vancouver take taking still course courses`.split(/\s+/),
 );
 
 const TOKEN = /[\p{L}\p{N}]+/gu;
@@ -44,7 +44,9 @@ const DIGIT_TERM_BOOST = 2.4;
 const ACRONYM_TERM_BOOST = 1.8;
 const YEAR_TERM_BOOST = 1;
 const WHOLE_TITLE_BONUS = 0.3;
-const IDENTIFIER_MATCH_BONUS = 0.25;
+const IDENTIFIER_MATCH_BONUS = 0.5;
+const IDENTIFIER_BODY_WEIGHT = 1;
+const IDENTIFIER_PHRASE_BONUS = 0.45;
 const STRUCTURED_ENTITY_BONUS = 0.8;
 const YEAR_TOKEN = /^(?:19|20)\d{2}$/;
 
@@ -280,6 +282,7 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
   });
   const totalWeight = weights.reduce((sum, weight) => sum + weight, 0) || 1;
   const identifierWeight = identifierTerms.reduce((sum, index) => sum + weights[index] / totalWeight, 0);
+  const identifierSet = new Set(identifierTerms);
   const scored = prepared.map((item) => {
     let coverage = 0;
     let titleMatched = 0;
@@ -296,17 +299,27 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
     }
     let phraseTitle = 0;
     let phraseBody = 0;
+    let identifierPhrases = 0;
     for (let i = 0; i + 1 < termStems.length; i++) {
       const pairWeight = (weights[i] + weights[i + 1]) / totalWeight;
-      if (adjacentMatch(item.titleStems, termStems[i], termStems[i + 1])) phraseTitle += pairWeight;
-      else if (adjacentMatch(item.bodyStems, termStems[i], termStems[i + 1])) phraseBody += pairWeight;
+      const identifierPair = identifierSet.has(i) && identifierSet.has(i + 1);
+      if (adjacentMatch(item.titleStems, termStems[i], termStems[i + 1])) {
+        phraseTitle += pairWeight;
+        if (identifierPair) identifierPhrases += 1;
+      } else if (adjacentMatch(item.bodyStems, termStems[i], termStems[i + 1])) {
+        phraseBody += pairWeight;
+        if (identifierPair) identifierPhrases += IDENTIFIER_BODY_WEIGHT;
+      }
     }
     const titleFocus = item.titleStems.length ? titleMatched / Math.sqrt(item.titleStems.length) : 0;
-    const identifierMatched = identifierTerms.reduce(
-      (sum, index) => sum + (item.titleTokens.has(terms[index]) ? weights[index] / totalWeight : 0),
-      0,
-    );
+    const identifierMatched = identifierTerms.reduce((sum, index) => {
+      const weight = weights[index] / totalWeight;
+      if (item.titleTokens.has(terms[index])) return sum + weight;
+      if (item.bodyStems.includes(termStems[index])) return sum + weight * IDENTIFIER_BODY_WEIGHT;
+      return sum;
+    }, 0);
     const identifierBonus = identifierWeight > 0 ? IDENTIFIER_MATCH_BONUS * (identifierMatched / identifierWeight) : 0;
+    const identifierPhraseBonus = IDENTIFIER_PHRASE_BONUS * identifierPhrases;
     const wholeTitleBonus = item.titlePhrase && item.titlePhrase === queryPhrase ? WHOLE_TITLE_BONUS : 0;
     const entityMatch =
       identifierWeight > 0
@@ -327,6 +340,7 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
       ENGINE_WEIGHT * item.engine +
       rankPrior +
       identifierBonus +
+      identifierPhraseBonus +
       wholeTitleBonus +
       structuredBonus;
     return { candidate: item.candidate, score, engine: item.engine };

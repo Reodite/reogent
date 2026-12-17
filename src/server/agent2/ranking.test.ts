@@ -215,6 +215,25 @@ it("ranks a page matching the query across its body above an identifier-title pa
   expect(ranked[0].id).toBe("guide");
 });
 
+it("ranks a body with the exact identifier pair above a page matching scattered query words", () => {
+  const ranked = rankCandidates(
+    [
+      candidate(
+        "First Year Course Availability",
+        "Current prerequisites and availability for first year courses, including BIOL 101.",
+        { id: "scattered", engineScore: 1 },
+      ),
+      candidate(
+        "First Year Science Guide",
+        "CHEM 123 is no longer offered and has been replaced by CHEM 125 for students starting this year.",
+        { id: "exact", engineScore: 0.5 },
+      ),
+    ],
+    "CHEM 123 current availability prerequisites Science first year",
+  );
+  expect(ranked[0].id).toBe("exact");
+});
+
 it("does not give a structured bonus to a record matching only part of an identifier query", () => {
   const ranked = rankCandidates(
     [
@@ -243,10 +262,10 @@ it("weights a course number above a calendar year", () => {
 });
 
 it("caps the engine base query to leading words in their original order", () => {
-  expect(baseKeywords("What machine learning courses can I take at UBC?")).toBe("machine learning courses");
+  expect(baseKeywords("What machine learning courses can I take at UBC?")).toBe("machine learning");
   expect(baseKeywords("What's the class average in CPSC 110?")).toBe("class average CPSC 110");
   expect(baseKeywords("What high school courses do I need from BC to get into Computer Science BSc?")).toBe(
-    "high school courses BC",
+    "high school BC Computer",
   );
   expect(baseKeywords("When is drop-in advising for Computer Science undergraduates?")).toBe(
     "drop advising Computer Science",
@@ -255,6 +274,12 @@ it("caps the engine base query to leading words in their original order", () => 
 
 it("drops conversational filler such as still from query terms", () => {
   expect(queryTerms("Can I still take PHYS 101 this year Science")).toEqual(["phys", "101", "year", "science"]);
+  expect(queryTerms("machine learning courses in computer science")).toEqual([
+    "machine",
+    "learning",
+    "computer",
+    "science",
+  ]);
 });
 
 it("builds focused query windows without stop words and caps them", () => {

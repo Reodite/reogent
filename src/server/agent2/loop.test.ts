@@ -41,8 +41,13 @@ it("runs every tool call in a step together, then answers with refs swapped for 
       const note = req.messages.at(-1)?.content.at(-1)?.text ?? "";
       expect(note).toContain("Batch all needed get and show calls together next");
       expect(note).toContain("including these returned refs: c:CPSC 110, c:CPSC 121");
+      expect(note).toContain("promising pages in pages");
       expect(note).toContain("never repeat a query with another type");
-      expect(note).toContain('If no result matches and related pages do not answer, say "I don\'t know"');
+      expect(note).toContain("or if a result has an error or missing-match note that a corrected query can fix");
+      expect(note).toContain(
+        'If these results do not answer the question and related pages do not answer it, say "I don\'t know"',
+      );
+      expect(note).toContain("show no record that does not answer it");
       expect(note).not.toMatch(/Tool turn \d|Two tool turns|second tool turn/i);
       yield { type: "tool_use", toolUseId: "c", name: "show", input: { refs: ["c:CPSC 121"] } };
       yield { type: "stop", reason: "tool_use" };
@@ -80,17 +85,17 @@ it("runs every tool call in a step together, then answers with refs swapped for 
   expect(streamed.endsWith("Take CPSC 121 [1] after 110 [2].")).toBe(true);
 });
 
-it("shows a dedicated part view when a turn gets that part and shows the plain ref", async () => {
+it("keeps plain show refs as normal cards after a part get", async () => {
   tools.executeTool.mockReset();
   llm.converseStream.mockReset();
   const calls: { name: string; input: unknown }[] = [];
   tools.executeTool.mockImplementation(async (name: string, input: Record<string, unknown>) => {
     calls.push({ name, input });
-    return { result: name === "show" ? { shown: 1 } : { ref: "c:CPSC 110", part: "grades" } };
+    return { result: name === "show" ? { shown: 2 } : { ref: "c:CPSC 110", part: "prereqs" } };
   });
   llm.converseStream
     .mockImplementationOnce(async function* () {
-      yield { type: "tool_use", toolUseId: "a", name: "get", input: { ref: "c:CPSC 110", part: "grades" } };
+      yield { type: "tool_use", toolUseId: "a", name: "get", input: { ref: "c:CPSC 110", part: "prereqs" } };
       yield { type: "tool_use", toolUseId: "b", name: "show", input: { refs: ["c:CPSC 110", "c:CPSC 121"] } };
       yield { type: "stop", reason: "tool_use" };
     })
@@ -101,8 +106,8 @@ it("shows a dedicated part view when a turn gets that part and shows the plain r
 
   const events = await run("question");
   expect(calls).toEqual([
-    { name: "get", input: { ref: "c:CPSC 110", part: "grades" } },
-    { name: "show", input: { refs: ["c:CPSC 110#grades", "c:CPSC 121"] } },
+    { name: "get", input: { ref: "c:CPSC 110", part: "prereqs" } },
+    { name: "show", input: { refs: ["c:CPSC 110", "c:CPSC 121"] } },
   ]);
   expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
 });

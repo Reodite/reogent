@@ -176,7 +176,7 @@ it("retries a typed search without free text while keeping filters and sort", as
     client,
   );
   expect(calls.map(({ index, query }) => ({ index, query }))).toEqual([
-    { index: "course_sessions", query: "300 level CPSC course highest average" },
+    { index: "course_sessions", query: "300 level CPSC highest average" },
     { index: "course_sessions", query: "" },
   ]);
   for (const call of calls) {
@@ -212,7 +212,7 @@ it("does not use an empty query for page, unconstrained, or unsupported filter s
     multiSearch: async () => ({ hits: [], results: [] }),
   } as unknown as SearchClient;
   await search({ query: "no such course", type: "course" }, typedClient);
-  expect(typedQueries).toEqual(["such course"]);
+  expect(typedQueries).toEqual(["such"]);
 
   await search({ query: "no such person", type: "person", filter: "subject:CPSC" }, typedClient);
   expect(typedQueries).toHaveLength(2);
@@ -362,7 +362,7 @@ it("keeps only meaningful words for keyword page search", () => {
   expect(keywords("how do I")).toBe("how do I");
   expect(keywords("drop-in help centre physics undergrads")).toBe("drop help centre physics undergrads");
   expect(keywords("What's the class average in CPSC 110?")).toBe("class average CPSC 110");
-  expect(keywords("UBC Vancouver machine learning courses")).toBe("machine learning courses");
+  expect(keywords("UBC Vancouver machine learning courses")).toBe("machine learning");
   expect(keywords("Don't miss the U-Pass deadline")).toBe("miss U Pass deadline");
 });
 
@@ -554,4 +554,34 @@ it("searches programs with focused query windows and ranks name matches first", 
   );
   expect(queries).toContain("Computer Science BSc");
   expect((out.results as { ref: string }[])[0].ref).toBe("g:623");
+});
+
+it("drops program hits that share no meaningful word with the query", async () => {
+  const client = {
+    index: () => ({
+      search: async () => ({
+        hits: [
+          {
+            id: 1,
+            name: "Anthropology",
+            summary: "Explore societies",
+            degrees: ["Bachelor of Arts"],
+            url: "",
+          },
+          {
+            id: 2,
+            name: "Computer Science",
+            summary: "Computing",
+            degrees: ["Bachelor of Science"],
+            url: "",
+          },
+        ],
+      }),
+    }),
+    multiSearch: async () => ({ hits: [], results: [] }),
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "Bachelor of Wizardry tuition", type: "program" }, client);
+  expect(out.results).toEqual([]);
+  expect(out.note).toContain("No matches.");
 });

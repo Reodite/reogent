@@ -68,6 +68,8 @@ export function extractCourseCodes(text: string): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(V_CODE_RE)) {
     if (isOkanagan(m[0])) continue;
+    const rest = text.slice((m.index ?? 0) + m[0].length);
+    if (/^\s*(?:[-–—]\s*)?level\b/i.test(rest)) continue;
     const code = `${m[1].toUpperCase()} ${m[2].toUpperCase()}`;
     if (!seen.has(code)) {
       seen.add(code);
