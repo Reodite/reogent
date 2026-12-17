@@ -155,14 +155,14 @@ describe("source retrieval and attribution", () => {
   });
 
   it("searches broadly and checks more than the first page before reporting missing evidence", () => {
-    expect(SYSTEM_PROMPT).toContain("start with a broad search without source, subcategory or hostname filters");
+    expect(SYSTEM_PROMPT).toContain("start with a broad search without source or hostname filters");
     expect(SYSTEM_PROMPT).toContain("If the user explicitly names a website, pass it as hostname");
     expect(SYSTEM_PROMPT).toContain("Do not stop at a relevant snippet");
     expect(SYSTEM_PROMPT).toContain("If the user asks according to a named website, search with that hostname");
     expect(SYSTEM_PROMPT).toContain("Do not expand labels from memory");
     expect(SYSTEM_PROMPT).toContain("Search with two to five distinctive topic keywords");
-    expect(SYSTEM_PROMPT).toContain("all document topics and official hosts");
-    expect(SYSTEM_PROMPT).toContain("No default audience, date, category or hostname cutoff applies");
+    expect(SYSTEM_PROMPT).toContain("all UBC host documents and legacy pages");
+    expect(SYSTEM_PROMPT).toContain("No default audience, date or hostname cutoff applies");
     expect(SYSTEM_PROMPT).toContain("including research, opportunities and institutional news");
     expect(SYSTEM_PROMPT).toContain("an archived announcement does not establish a current opportunity");
     expect(SYSTEM_PROMPT).toContain("relax filters, rephrase the query or paginate with next_offset");

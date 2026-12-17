@@ -215,12 +215,13 @@ describe("extractors preserve valid source URLs", () => {
 
   it("keeps document search and full reads on the same assigned citation", () => {
     const document = {
-      original_id: "prose:workday:registration",
+      original_id: "documents:workday.students.ubc.ca:0123456789abcdef01234567",
       title: "Registration guide",
       category: "documents",
-      subcategory: "workday",
-      source_id: "workday",
+      format: "markdown",
+      hostname: "workday.students.ubc.ca",
       source_url: "https://workday.students.ubc.ca/registration?view=student",
+      campus: "vancouver",
       retrieved_at: "2026-09-01T12:00:00Z",
       source_modified_at: "2026-08-01T12:00:00Z",
       content_sha256: "a".repeat(64),
@@ -248,25 +249,25 @@ describe("extractors preserve valid source URLs", () => {
       detail: {
         original_id: document.original_id,
         category: "documents",
-        subcategory: "workday",
-        source_id: "workday",
+        hostname: document.hostname,
         retrieved_at: document.retrieved_at,
         source_modified_at: document.source_modified_at,
         content_sha256: document.content_sha256,
       },
     });
+    expect(citations[1].detail).not.toHaveProperty("subcategory");
+    expect(citations[1].detail).not.toHaveProperty("source_id");
   });
 
-  it("retains host categories and dates without merging query-selected document views", () => {
+  it("retains host names and dates without merging query-selected document views", () => {
     const document = {
-      original_id: `documents:official-web:${"b".repeat(24)}`,
+      original_id: `documents:it.ubc.ca:${"b".repeat(24)}`,
       title: "Support guide",
       category: "documents",
-      subcategory: "support",
-      document_category: "support",
+      format: "markdown",
       hostname: "it.ubc.ca",
-      source_id: "it.ubc.ca",
       source_url: "https://it.ubc.ca/guide?view=student",
+      campus: "vancouver",
       retrieved_at: "2026-09-01T12:00:00Z",
       source_modified_at: "2024-01-01T00:00:00Z",
     };
@@ -277,11 +278,12 @@ describe("extractors preserve valid source URLs", () => {
     expect(allocateCitations(seeds)).toHaveLength(2);
     expect(seeds[0].detail).toMatchObject({
       hostname: "it.ubc.ca",
-      document_category: "support",
-      subcategory: "support",
       source_modified_at: document.source_modified_at,
       retrieved_at: document.retrieved_at,
     });
+    expect(seeds[0].detail).not.toHaveProperty("subcategory");
+    expect(seeds[0].detail).not.toHaveProperty("source_id");
+    expect(seeds[0].detail).not.toHaveProperty("document_category");
     expect(extract("get_document")({ error: "Document not found" }, {})).toEqual([]);
     expect(extract("get_document")(undefined, {})).toEqual([]);
   });

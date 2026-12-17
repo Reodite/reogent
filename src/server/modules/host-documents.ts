@@ -1,293 +1,236 @@
 import { createHash } from "node:crypto";
 import type { DataReader } from "../core/types";
 import { array, record } from "../core/validate";
+import { publisherTimestamp, timestamp } from "./undergraduate";
 
-const CATEGORIES = ["support", "academics", "opportunities", "research", "news", "stories"] as const;
-const MAX_DOCUMENT_BYTES = 1024 * 1024;
+const HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const MARKDOWN_ID = /^[a-f0-9]{64}\.md$/;
+const SOURCE_RECORD_PATH = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/;
 
-type Row = Record<string, unknown>;
-
-/** A categorized host document with its unchanged source, extraction and routing evidence. */
+/** A validated host document with the body read from its standalone Markdown file. */
 export interface HostDocument {
-  format_version: 3 | 4;
   id: string;
-  hostname: string;
-  category: (typeof CATEGORIES)[number];
-  title: string;
+  host: string;
   source_url: string;
-  retrieved_at: string;
-  source_modified_at: string | null;
-  snapshot_sha256: string;
-  input_sha256: string;
-  body_sha256: string;
+  title: string;
   content_sha256: string;
-  content_markdown: string;
+  markdown_id: string;
+  campus: "vancouver" | "okanagan" | null;
+  source_modified_at: string | null;
+  retrieved_at: string;
+  source_records: { path: string; id: string | number | null }[];
+  links: { text: string; url: string }[];
   warnings: string[];
   alternate_urls: string[];
-  producer: {
-    inputs_sha256: string;
-    runtime: { node: string; icu: string; unicode: string; platform: string; arch: string };
-  };
-  routing: { rule_id: string; policy_sha256: string };
-  extraction?: {
-    source_bytes_sha256: string;
-    source_bytes: number;
-    profile_sha256: string;
-  } & (
-    | { format: "pdf"; pages: number }
-    | {
-        format: "markdown";
-        termination: "observed-pid-absence" | "identity-matched-unreaped-zombie";
-        title_origin: { kind: "markdown-body" } | { kind: "advertisement"; witness_index: number };
-        witnesses: {
-          source_url: string;
-          snapshot_sha256: string;
-          target_url: string;
-          channel: "html-head" | "http-link";
-          title: string | null;
-        }[];
-      }
-  );
-}
-
-function text(value: unknown, label: string): string {
-  if (typeof value !== "string" || !value.trim() || !value.isWellFormed() || /[\p{Cc}\p{Cf}\uFFFD<>]/u.test(value)) {
-    throw new Error(`Invalid ${label} text`);
-  }
-  return value;
-}
-
-function count(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`${label} must be a positive safe integer`);
-  }
-  return value;
-}
-
-function digest(value: unknown, label: string): void {
-  if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) {
-    throw new Error(`Invalid ${label} SHA256`);
-  }
+  content_markdown: string;
 }
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function timestamp(value: unknown, label: string): void {
-  if (
-    typeof value !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) ||
-    !Number.isFinite(Date.parse(value)) ||
-    new Date(value).toISOString() !== (value.includes(".") ? value : value.replace("Z", ".000Z"))
-  ) {
-    throw new Error(`Invalid ${label} timestamp`);
-  }
+function text(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value.isWellFormed()) throw new Error(`Invalid ${label}`);
+  return value;
 }
 
-function sourceUrl(value: unknown, hostname: string): string {
-  const source = text(value, "source URL");
-  const url = new URL(source);
+function nonEmpty(value: unknown, label: string): string {
+  const result = text(value, label);
+  if (!result.trim()) throw new Error(`Empty ${label}`);
+  return result;
+}
+
+function hostname(value: unknown, label: string): string {
+  const result = text(value, label);
+  if (result.length > 253 || !HOSTNAME.test(result)) throw new Error(`Invalid ${label}: ${result}`);
+  return result;
+}
+
+function ubcUrl(value: unknown, label: string): string {
+  const source = text(value, label);
+  let url: URL;
+  try {
+    url = new URL(source);
+  } catch {
+    throw new Error(`Invalid ${label}: ${source}`);
+  }
   if (
     url.protocol !== "https:" ||
-    url.host !== hostname ||
+    (url.hostname !== "ubc.ca" && !url.hostname.endsWith(".ubc.ca")) ||
     url.username ||
     url.password ||
+    url.port ||
     url.hash ||
-    url.href !== source ||
-    /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(source)
+    url.href !== source
   ) {
-    throw new Error(`Invalid exact-host HTTPS source URL: ${source}`);
+    throw new Error(`Invalid ${label}: ${source}`);
   }
   return source;
 }
 
-function category(value: unknown): HostDocument["category"] {
-  if (typeof value !== "string" || !CATEGORIES.includes(value as HostDocument["category"])) {
-    throw new Error(`Invalid document category: ${String(value)}`);
+function count(value: unknown, label: string, minimum: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum) {
+    throw new Error(`${label} must be an integer of at least ${minimum}`);
   }
-  return value as HostDocument["category"];
+  return value;
 }
 
-function readRegistry(value: unknown) {
-  const hosts = new Set<string>();
-  const roots = new Set<string>();
-  return array(value, "official-hosts.json").flatMap((entry) => {
-    const host = record(entry, "host registry entry");
-    const hostname = text(host.hostname, "hostname");
-    if (
-      hostname.length > 253 ||
-      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(hostname)
-    ) {
-      throw new Error(`Invalid hostname: ${hostname}`);
+function documentId(host: string, sourceUrl: string): string {
+  return `documents:${host}:${sha256(`${host}\n${sourceUrl}`).slice(0, 24)}`;
+}
+
+function parseSourceRecords(value: unknown): HostDocument["source_records"] {
+  return array(value, "source_records").map((entry) => {
+    const reference = record(entry, "source_records entry");
+    const path = text(reference.path, "source_records.path");
+    if (!SOURCE_RECORD_PATH.test(path) || path.split("/").includes("..")) {
+      throw new Error("source_records.path must stay relative to the data root");
     }
-    if (hosts.has(hostname)) throw new Error(`Duplicate hostname: ${hostname}`);
-    hosts.add(hostname);
-    const documentCount = count(host.document_count, `${hostname} document_count`);
-    const directories = array(host.document_roots, `${hostname} document_roots`).map((entry) => {
-      const root = record(entry, "document root");
-      const rootCategory = category(root.category);
-      const expectedPath = `data/documents/${rootCategory}/${hostname}`;
-      if (root.path !== expectedPath) throw new Error(`Invalid document root path for ${hostname}`);
-      if (roots.has(expectedPath)) throw new Error(`Duplicate document root: ${expectedPath}`);
-      roots.add(expectedPath);
-      return {
-        hostname,
-        category: rootCategory,
-        path: expectedPath.slice("data/".length),
-        count: count(root.document_count, `${expectedPath} document_count`),
-      };
-    });
-    if (directories.reduce((sum, root) => sum + root.count, 0) !== documentCount) {
-      throw new Error(`Host document count mismatch: ${hostname}`);
+    const id = reference.id;
+    if (id !== null && typeof id !== "string" && !(typeof id === "number" && Number.isSafeInteger(id))) {
+      throw new Error("source_records.id must be a string, integer or null");
     }
-    return directories;
+    return { path, id };
   });
 }
 
-function validateExtraction(metadata: Row, body: string, hostname: string): void {
-  if (!Object.hasOwn(metadata, "extraction")) {
-    if (metadata.format_version !== 3) throw new Error("Unsupported document format version");
-    return;
+function parseLinks(value: unknown): HostDocument["links"] {
+  return array(value, "links").map((entry) => {
+    const link = record(entry, "links entry");
+    const destination = text(link.url, "links.url");
+    let parsed: URL;
+    try {
+      parsed = new URL(destination);
+    } catch {
+      throw new Error("Unsafe document link destination");
+    }
+    if (!["http:", "https:", "mailto:", "tel:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+      throw new Error("Unsafe document link destination");
+    }
+    return { text: text(link.text, "links.text"), url: destination };
+  });
+}
+
+function parseAlternateUrls(value: unknown, sourceUrl: string): string[] {
+  const urls = array(value, "alternate_urls").map((entry) => ubcUrl(entry, "alternate URL"));
+  if (new Set(urls).size !== urls.length) throw new Error("Duplicate alternate URL");
+  if (urls.includes(sourceUrl)) throw new Error("Source URL cannot also be an alternate URL");
+  return urls;
+}
+
+function parseRow(raw: unknown, host: string): Omit<HostDocument, "content_markdown"> {
+  const row = record(raw, "document row");
+  if (text(row.host, "host") !== host) throw new Error(`Article host mismatch: ${host}`);
+  const source_url = ubcUrl(row.source_url, "source_url");
+  const id = text(row.id, "id");
+  if (id !== documentId(host, source_url)) throw new Error(`Document id does not match host and URL: ${id}`);
+  const title = nonEmpty(row.title, "title");
+  const content_sha256 = text(row.content_sha256, "content_sha256");
+  if (!/^[a-f0-9]{64}$/.test(content_sha256)) throw new Error(`Invalid content SHA256: ${id}`);
+  const markdown_id = text(row.markdown_id, "markdown_id");
+  if (!MARKDOWN_ID.test(markdown_id) || markdown_id !== `${sha256(id)}.md`) {
+    throw new Error(`Document markdown_id mismatch: ${id}`);
   }
-  const extraction = record(metadata.extraction, "extraction");
-  digest(extraction.source_bytes_sha256, "extraction source bytes");
-  digest(extraction.profile_sha256, "extraction profile");
-  count(extraction.source_bytes, "extraction source_bytes");
-  if (extraction.format === "pdf") {
-    if (metadata.format_version !== 3) throw new Error("Unsupported PDF document format version");
-    count(extraction.pages, "extraction pages");
-  } else if (extraction.format === "markdown") {
-    if (metadata.format_version !== 4) throw new Error("Unsupported Markdown document format version");
+  const campus =
+    row.campus === null ? null : row.campus === "vancouver" || row.campus === "okanagan" ? row.campus : null;
+  if (campus === null && row.campus !== null) throw new Error(`Invalid campus: ${id}`);
+  const source_modified_at =
+    row.source_modified_at === null ? null : publisherTimestamp(row.source_modified_at, "source_modified_at");
+  const retrieved_at = timestamp(row.retrieved_at, "retrieved_at");
+  return {
+    id,
+    host,
+    source_url,
+    title,
+    content_sha256,
+    markdown_id,
+    campus,
+    source_modified_at,
+    retrieved_at,
+    source_records: parseSourceRecords(row.source_records),
+    links: parseLinks(row.links),
+    warnings: array(row.warnings, "warnings").map((entry) => text(entry, "warnings entry")),
+    alternate_urls: parseAlternateUrls(row.alternate_urls, source_url),
+  };
+}
+
+interface HostIndexEntry {
+  host: string;
+  articles: number;
+}
+
+async function readIndex(store: DataReader): Promise<HostIndexEntry[]> {
+  const index = record(await store.getJson("documents-index.json"), "documents-index.json");
+  if (index.format !== "documents-index-v1") throw new Error("Unsupported documents index format");
+  const hosts = new Set<string>();
+  return array(index.hosts, "documents-index.json hosts").map((raw) => {
+    const entry = record(raw, "documents index host");
+    const host = hostname(entry.host, "document host");
+    if (hosts.has(host)) throw new Error(`Duplicate document host: ${host}`);
+    hosts.add(host);
     if (
-      extraction.source_bytes !== Buffer.byteLength(body, "utf8") ||
-      extraction.source_bytes_sha256 !== metadata.body_sha256
+      entry.folder !== `documents/${host}` ||
+      entry.articles_path !== `documents/${host}/articles.json` ||
+      entry.markdown_path !== `documents/${host}/markdown`
     ) {
-      throw new Error("Markdown extraction bytes differ from the body");
+      throw new Error(`Invalid document paths for ${host}`);
     }
-    if (
-      extraction.termination !== "observed-pid-absence" &&
-      extraction.termination !== "identity-matched-unreaped-zombie"
-    ) {
-      throw new Error("Invalid Markdown termination evidence");
-    }
-    const witnesses = array(extraction.witnesses, "extraction witnesses");
-    if (!witnesses.length) throw new Error("Missing Markdown witnesses");
-    for (const value of witnesses) {
-      const witness = record(value, "Markdown witness");
-      sourceUrl(witness.source_url, hostname);
-      sourceUrl(witness.target_url, hostname);
-      digest(witness.snapshot_sha256, "witness snapshot");
-      if (witness.target_url !== metadata.source_url || witness.source_url === witness.target_url) {
-        throw new Error("Markdown witness URL mismatch");
-      }
-      if (witness.channel !== "html-head" && witness.channel !== "http-link") {
-        throw new Error("Invalid Markdown witness channel");
-      }
-      if (witness.title !== null && witness.title !== "") text(witness.title, "witness title");
-    }
-    const origin = record(extraction.title_origin, "Markdown title origin");
-    if (origin.kind === "advertisement") {
-      if (
-        typeof origin.witness_index !== "number" ||
-        !Number.isSafeInteger(origin.witness_index) ||
-        origin.witness_index < 0 ||
-        origin.witness_index >= witnesses.length ||
-        record(witnesses[origin.witness_index], "title witness").title !== metadata.title
-      ) {
-        throw new Error("Invalid Markdown title witness");
-      }
-    } else if (origin.kind !== "markdown-body") {
-      throw new Error("Invalid Markdown title origin");
-    }
+    return { host, articles: count(entry.articles, `${host} article count`, 0) };
+  });
+}
+
+async function readArticleRows(store: DataReader, host: string, expectedCount: number): Promise<unknown[]> {
+  const key = `documents/${host}/articles.json`;
+  const value = await store.getJson(key);
+  let rows: unknown[];
+  if (Array.isArray(value)) {
+    rows = value;
   } else {
-    throw new Error("Unsupported document extraction format");
-  }
-}
-
-function parseDocument(
-  serialized: string,
-  expected: { hostname: string; category: HostDocument["category"]; filename: string },
-): HostDocument {
-  if (typeof serialized !== "string" || !serialized.isWellFormed() || serialized.includes("\uFFFD")) {
-    throw new Error("Invalid UTF-8 document");
-  }
-  if (Buffer.byteLength(serialized, "utf8") > MAX_DOCUMENT_BYTES) throw new Error("Document exceeds 1 MiB");
-  if (!serialized.startsWith("---\n")) throw new Error("Missing document frontmatter");
-  const end = serialized.indexOf("\n---\n", 4);
-  if (end < 0) throw new Error("Missing document frontmatter delimiter");
-  const frontmatter = serialized.slice(4, end);
-  const metadata = record(JSON.parse(frontmatter), "document metadata");
-  if (JSON.stringify(metadata, null, 2) !== frontmatter || Object.hasOwn(metadata, "content_markdown")) {
-    throw new Error("Noncanonical document frontmatter");
-  }
-  if (metadata.hostname !== expected.hostname || category(metadata.category) !== expected.category) {
-    throw new Error("Document hostname/category mismatch");
-  }
-  const title = text(metadata.title, "title");
-  const source = sourceUrl(metadata.source_url, expected.hostname);
-  if (metadata.id !== `documents:official-web:${sha256(source).slice(0, 24)}`) {
-    throw new Error("Document ID does not match source URL");
-  }
-  if (expected.filename !== `${sha256(metadata.id)}.md`) throw new Error("Document filename mismatch");
-  timestamp(metadata.retrieved_at, "retrieved_at");
-  if (metadata.source_modified_at !== null) timestamp(metadata.source_modified_at, "source_modified_at");
-  for (const field of ["snapshot_sha256", "input_sha256", "body_sha256", "content_sha256"]) {
-    digest(metadata[field], field);
-  }
-  const body = serialized.slice(end + 5);
-  if (!body.trim() || /(?![\t\r\n])\p{Cc}/u.test(body)) throw new Error("Invalid Markdown body");
-  if (sha256(body) !== metadata.body_sha256 || sha256(`${title}\n${body}`) !== metadata.content_sha256) {
-    throw new Error("Document body/content digest mismatch");
-  }
-  for (const field of ["warnings", "alternate_urls"]) {
-    const values = array(metadata[field], field).map((value) => text(value, field));
-    if (new Set(values).size !== values.length) throw new Error(`Duplicate ${field}`);
-    if (field === "alternate_urls") {
-      for (const value of values) {
-        sourceUrl(value, expected.hostname);
-        if (value === source) throw new Error("Source URL cannot also be an alternate URL");
+    const pointer = record(value, key);
+    const parts = count(pointer.parts, `${key} parts`, 1);
+    const items = count(pointer.items, `${key} items`, 0);
+    const chunks = array(pointer.chunks, `${key} chunks`);
+    if (chunks.length !== parts) throw new Error(`Document pointer chunk count mismatch: ${key}`);
+    rows = [];
+    for (let index = 0; index < chunks.length; index++) {
+      const name = text(chunks[index], `${key} chunk name`);
+      const expectedName = `articles.${String(index + 1).padStart(3, "0")}.json`;
+      const expectedPath = `documents/${host}/${expectedName}`;
+      if (name !== expectedName && name !== expectedPath) throw new Error(`Unexpected document chunk: ${name}`);
+      const chunkKey = name === expectedName ? expectedPath : name;
+      const chunk = record(await store.getJson(chunkKey), chunkKey);
+      if (chunk.part !== index + 1 || chunk.parts !== parts) {
+        throw new Error(`Document chunk part mismatch: ${chunkKey}`);
       }
+      rows.push(...array(chunk.items, `${chunkKey} items`));
     }
+    if (rows.length !== items) throw new Error(`Document pointer item count mismatch: ${key}`);
   }
-  const producer = record(metadata.producer, "producer");
-  digest(producer.inputs_sha256, "producer inputs");
-  const runtime = record(producer.runtime, "producer runtime");
-  for (const field of ["node", "icu", "unicode", "platform", "arch"]) text(runtime[field], `runtime ${field}`);
-  const routing = record(metadata.routing, "routing");
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(text(routing.rule_id, "routing rule_id"))) {
-    throw new Error("Invalid routing rule_id");
-  }
-  digest(routing.policy_sha256, "routing policy");
-  validateExtraction(metadata, body, expected.hostname);
-  return { ...metadata, content_markdown: body } as unknown as HostDocument;
+  if (rows.length !== expectedCount) throw new Error(`Document count mismatch: ${key}`);
+  return rows;
 }
 
-/** Reads declared roots and rejects malformed, missing, duplicate or incomplete host documents. */
+/** Reads every host folder listed by the root index and validates each row and Markdown body. */
 export async function* readHostDocuments(store: DataReader): AsyncGenerator<HostDocument> {
-  const roots = readRegistry(await store.getJson("official-hosts.json"));
   const ids = new Set<string>();
-  for (const root of roots) {
-    const filenames = array(await store.list(root.path), `${root.path} entries`);
-    if (filenames.length !== root.count) throw new Error(`Root document count mismatch: ${root.path}`);
-    const seen = new Set<string>();
-    for (const filename of filenames) {
-      if (typeof filename !== "string" || !/^[a-f0-9]{64}\.md$/.test(filename)) {
-        throw new Error(`Unexpected document entry in ${root.path}: ${String(filename)}`);
-      }
-      if (seen.has(filename)) throw new Error(`Duplicate document filename: ${root.path}/${filename}`);
-      seen.add(filename);
-      const key = `${root.path}/${filename}`;
+  for (const host of await readIndex(store)) {
+    const rows = await readArticleRows(store, host.host, host.articles);
+    for (const raw of rows) {
+      const row = parseRow(raw, host.host);
+      if (ids.has(row.id)) throw new Error(`Duplicate document ID: ${row.id}`);
+      const markdownKey = `documents/${host.host}/markdown/${row.markdown_id}`;
+      let content: string;
       try {
-        const document = parseDocument(await store.getText(key), { ...root, filename });
-        if (ids.has(document.id)) throw new Error(`Duplicate document ID: ${document.id}`);
-        ids.add(document.id);
-        yield document;
+        content = await store.getText(markdownKey);
       } catch (cause) {
-        throw new Error(`Invalid host document ${key}: ${cause instanceof Error ? cause.message : String(cause)}`, {
-          cause,
-        });
+        throw new Error(`Missing document Markdown: ${markdownKey}`, { cause });
       }
+      if (!content.trim()) throw new Error(`Empty document Markdown: ${row.id}`);
+      if (sha256(`${row.title}\n${content}`) !== row.content_sha256) {
+        throw new Error(`Document content hash mismatch: ${row.id}`);
+      }
+      ids.add(row.id);
+      yield { ...row, content_markdown: content };
     }
   }
 }
