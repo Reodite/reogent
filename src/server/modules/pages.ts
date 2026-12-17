@@ -16,29 +16,19 @@ export interface PageDoc {
 /** Source metadata and query-centered excerpts from either search index. */
 export type PageResult = Omit<PageDoc, "text"> & Partial<DocumentSummary> & { snippets: string[] };
 
-const SOURCE_TOPICS = new Map([
-  ["calendar", "academic-calendar"],
-  ["facilities", "campus-facilities"],
-]);
 const SUMMARY_FIELDS = [
   "original_id",
   "category",
-  "subcategory",
   "format",
-  "source_id",
-  "upstream_id",
   "title",
   "content_sha256",
   "source_url",
-  "api_url",
   "campus",
-  "audience",
   "source_modified_at",
   "retrieved_at",
   "source_records",
   "warnings",
   "hostname",
-  "document_category",
   "alternate_urls",
 ] satisfies (keyof DocumentSummary)[];
 
@@ -63,7 +53,6 @@ export function deduplicatePages(hits: PageResult[]): PageResult[] {
       if (
         hit.source_record &&
         documents.some((doc) => {
-          if (doc.hostname) return false;
           const documentUrl = canonicalSourceUrl(doc.source_url);
           // A shared record may expose multiple query-selected views.
           if (url && documentUrl && new URL(url).search !== new URL(documentUrl).search) return false;
@@ -179,7 +168,7 @@ export const pages: DatasetModule = {
       spec: {
         name: "search_ubc_pages",
         description:
-          "Search all indexed document topics, official UBC hosts and legacy pages together, ranked by relevance. No audience, date, category or host restriction applies by default. Returns metadata and short matching excerpts, not full documents. After finding a relevant document, call get_document with its complete original_id before answering. Snippets select documents; they do not replace reading their conditions. Use hostname when the user explicitly names a website; otherwise start without filters. Use next_offset for more results and relax filters or rephrase before reporting missing evidence. Use dedicated structured tools such as get_costs for facts they provide. Cite returned source URLs.",
+          "Search all indexed UBC host documents and legacy pages together, ranked by relevance. No host restriction applies by default. Returns metadata and short matching excerpts, not full documents. After finding a relevant document, call get_document with its complete original_id before answering. Snippets select documents; they do not replace reading their conditions. Use hostname when the user explicitly names a website; otherwise start without filters. Use next_offset for more results and relax filters or rephrase before reporting missing evidence. Use dedicated structured tools such as get_costs for facts they provide. Cite returned source URLs.",
         inputSchema: {
           json: {
             type: "object",
@@ -192,12 +181,7 @@ export const pages: DatasetModule = {
               source: {
                 type: "string",
                 description:
-                  'Optional source filter: "calendar", "admissions", "student-services", "facilities", "recreation", "food", "news", or "reports"',
-              },
-              subcategory: {
-                type: "string",
-                description:
-                  "Optional document topic or host document category, preferably copied from a result. Examples: workday, academic-calendar, support, academics. Use only one of source, subcategory or hostname.",
+                  'Optional legacy page source filter: "calendar", "admissions", "student-services", "facilities", "recreation", "food", "news", or "reports"',
               },
               hostname: {
                 type: "string",
@@ -218,12 +202,12 @@ export const pages: DatasetModule = {
       async execute(input, search) {
         if (typeof input.query !== "string" || (!input.query.trim() && typeof input.hostname !== "string"))
           throw new Error("Page search requires keywords, or an empty query with hostname to browse a source");
-        for (const key of ["source", "subcategory", "hostname"] as const) {
+        for (const key of ["source", "hostname"] as const) {
           if (input[key] !== undefined && (typeof input[key] !== "string" || !input[key].trim()))
             throw new Error(`${key} must be a nonempty string`);
         }
-        if ([input.source, input.subcategory, input.hostname].filter((value) => value !== undefined).length > 1)
-          throw new Error("Choose only one of source, subcategory or hostname");
+        if ([input.source, input.hostname].filter((value) => value !== undefined).length > 1)
+          throw new Error("Choose only one of source or hostname");
         const requested = input.limit === undefined ? 5 : input.limit;
         if (typeof requested !== "number" || !Number.isSafeInteger(requested) || requested < 1)
           throw new Error("limit must be a positive safe integer");
@@ -238,47 +222,42 @@ export const pages: DatasetModule = {
           throw new Error("offset and offset + limit must be nonnegative safe integers");
         const query = input.query.trim();
         const source = (input.source as string | undefined)?.trim();
-        const subcategory = (input.subcategory as string | undefined)?.trim();
         const hostname = (input.hostname as string | undefined)?.trim();
-        const topic = subcategory ?? (source ? (SOURCE_TOPICS.get(source) ?? source) : undefined);
-        const legacySource = subcategory
-          ? ["calendar", ...WP_SOURCES.map(([name]) => name), "reports"].find(
-              (name) => (SOURCE_TOPICS.get(name) ?? name) === subcategory,
-            )
-          : source;
-        const documentFilter = hostname
-          ? `hostname = ${JSON.stringify(hostname)}`
-          : topic
-            ? `subcategory = ${JSON.stringify(topic)}`
-            : undefined;
         const request: FederatedMultiSearchParams = {
           federation: { limit, offset },
           queries: [
-            {
-              indexUid: "documents",
-              q: query,
-              ...(documentFilter ? { filter: documentFilter } : {}),
-              attributesToRetrieve: SUMMARY_FIELDS,
-              attributesToCrop: ["search_sections"],
-              attributesToHighlight: ["search_sections"],
-              cropLength: 50,
-              highlightPreTag: "<mark>",
-              highlightPostTag: "</mark>",
-            },
+            ...(source
+              ? []
+              : [
+                  {
+                    indexUid: "documents" as const,
+                    q: query,
+                    ...(hostname ? { filter: `hostname = ${JSON.stringify(hostname)}` } : {}),
+                    attributesToRetrieve: SUMMARY_FIELDS,
+                    attributesToCrop: ["search_sections"],
+                    attributesToHighlight: ["search_sections"],
+                    cropLength: 50,
+                    highlightPreTag: "<mark>",
+                    highlightPostTag: "</mark>",
+                  },
+                ]),
+            ...(hostname
+              ? []
+              : [
+                  {
+                    indexUid: "pages" as const,
+                    q: query,
+                    ...(source ? { filter: `source = ${JSON.stringify(source)}` } : {}),
+                    attributesToRetrieve: ["source", "title", "url", "date", "source_record"],
+                    attributesToCrop: ["text"],
+                    attributesToHighlight: ["text"],
+                    cropLength: 50,
+                    highlightPreTag: "<mark>",
+                    highlightPostTag: "</mark>",
+                  },
+                ]),
           ],
         };
-        if (!hostname && (!subcategory || legacySource))
-          request.queries.push({
-            indexUid: "pages",
-            q: query,
-            ...(legacySource ? { filter: `source = ${JSON.stringify(legacySource)}` } : {}),
-            attributesToRetrieve: ["source", "title", "url", "date", "source_record"],
-            attributesToCrop: ["text"],
-            attributesToHighlight: ["text"],
-            cropLength: 50,
-            highlightPreTag: "<mark>",
-            highlightPostTag: "</mark>",
-          });
         let result = await search.multiSearch<FederatedMultiSearchParams, DocumentDoc | PageDoc>(request);
         let effectiveQuery = query;
         if (hostname && query && offset === 0 && result.hits.length === 0) {
@@ -297,7 +276,7 @@ export const pages: DatasetModule = {
             return {
               ...metadata,
               title: doc.title,
-              source: doc.source_id,
+              source: doc.hostname,
               url: doc.source_url,
               date: doc.source_modified_at,
               snippets: snippets(doc._formatted?.search_sections),

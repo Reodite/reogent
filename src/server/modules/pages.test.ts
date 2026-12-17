@@ -4,18 +4,20 @@ import { describe, expect, it, vi } from "vitest";
 import { deduplicatePages, pages, transformPage, type PageResult } from "./pages";
 
 const article = {
-  original_id: "prose:academic-calendar:7",
+  original_id: "documents:vancouver.calendar.ubc.ca:83c1442e26201dea71acadce",
   category: "documents",
-  subcategory: "academic-calendar",
-  source_id: "calendar",
+  format: "markdown",
+  hostname: "vancouver.calendar.ubc.ca",
   title: "Example policy",
   source_url: "https://vancouver.calendar.ubc.ca/policy",
+  campus: "vancouver",
   source_modified_at: "2026-08-01T12:00:00Z",
   retrieved_at: "2026-09-01T12:00:00Z",
   content_sha256: "a".repeat(64),
   source_records: [{ path: "academic-calendar/vancouver/pages.json", id: "7" }],
   warnings: ["Preserve the source's conditions"],
   links: [{ text: "Full article navigation", url: "https://example.ubc.ca/deep-link" }],
+  alternate_urls: ["https://vancouver.calendar.ubc.ca/old-policy"],
   content_markdown: "Full body must not leave search",
   _formatted: { search_sections: { part_0: "…The <mark>policy</mark> applies to the stated period…" } },
 };
@@ -47,18 +49,15 @@ type Result = {
 const tool = pages.tools[0];
 
 describe("federated page search", () => {
-  it("searches all topics, hosts and legacy sources in one globally ranked request", async () => {
+  it("searches all hosts and legacy sources in one globally ranked request", async () => {
     const host = {
       ...article,
-      original_id: `documents:official-web:${"b".repeat(24)}`,
-      subcategory: "news",
-      source_id: "news.ubc.ca",
+      original_id: `documents:news.ubc.ca:${"b".repeat(24)}`,
       hostname: "news.ubc.ca",
-      document_category: "news",
-      audience: "faculty",
       source_url: "https://news.ubc.ca/2018/policy",
-      source_modified_at: "2018-01-01",
       alternate_urls: ["https://news.ubc.ca/?p=12"],
+      campus: null,
+      source_modified_at: "2018-01-01T00:00:00Z",
     };
     const f = fixture([legacy, host, article]);
     const result = (await tool.execute({ query: " policy " }, f.client)) as Result;
@@ -76,9 +75,11 @@ describe("federated page search", () => {
     }
     expect(result.pages.map((page) => page.url)).toEqual([legacy.url, host.source_url, article.source_url]);
     expect(result.pages[1]).toMatchObject({
+      source: "news.ubc.ca",
       hostname: "news.ubc.ca",
-      audience: "faculty",
-      source_modified_at: "2018-01-01",
+      url: host.source_url,
+      campus: null,
+      source_modified_at: "2018-01-01T00:00:00Z",
       alternate_urls: host.alternate_urls,
     });
     expect(result.corpus).toEqual([
@@ -94,13 +95,16 @@ describe("federated page search", () => {
     expect(documentQuery.attributesToRetrieve).toEqual(
       expect.arrayContaining([
         "original_id",
+        "format",
         "source_url",
+        "campus",
         "source_modified_at",
         "retrieved_at",
         "source_records",
         "warnings",
         "content_sha256",
         "hostname",
+        "alternate_urls",
       ]),
     );
     expect(documentQuery.attributesToRetrieve).not.toContain("content_markdown");
@@ -116,10 +120,13 @@ describe("federated page search", () => {
     expect(pageQuery).toMatchObject({ attributesToCrop: ["text"], cropLength: 50 });
     expect(result.pages[0]).toMatchObject({
       original_id: article.original_id,
+      source: article.hostname,
       content_sha256: article.content_sha256,
       snippets: [article._formatted.search_sections.part_0],
       source_records: article.source_records,
       warnings: article.warnings,
+      campus: article.campus,
+      alternate_urls: article.alternate_urls,
     });
     expect(JSON.stringify(result)).not.toContain("Full body");
     expect(JSON.stringify(result)).not.toContain("Full legacy body");
@@ -156,35 +163,32 @@ describe("federated page search", () => {
     expect(result.pages[0].snippets).toEqual(["…The <mark>policy</mark> near the end applies…"]);
   });
 
-  it.each([
-    ["calendar", "academic-calendar"],
-    ["facilities", "campus-facilities"],
-    ["student-services", "student-services"],
-    ["__proto__", "__proto__"],
-    ["constructor", "constructor"],
-  ])("preserves source alias %s across both indices", async (source, topic) => {
+  it.each(["calendar", "student-services", "reports", "__proto__", "constructor"])(
+    "queries only legacy pages for source filter %s",
+    async (source) => {
+      const f = fixture();
+      await tool.execute({ query: "policy", source }, f.client);
+      expect(f.multiSearch.mock.calls[0][0].queries).toEqual([
+        expect.objectContaining({ indexUid: "pages", q: "policy", filter: `source = ${JSON.stringify(source)}` }),
+      ]);
+    },
+  );
+
+  it("queries only unified host documents for an explicit hostname", async () => {
     const f = fixture();
-    await tool.execute({ query: "policy", source }, f.client);
-    expect(f.multiSearch.mock.calls[0][0].queries.map((query: { filter: string }) => query.filter)).toEqual([
-      `subcategory = ${JSON.stringify(topic)}`,
-      `source = ${JSON.stringify(source)}`,
+    await tool.execute({ query: "policy", hostname: "news.ubc.ca" }, f.client);
+    expect(f.multiSearch.mock.calls[0][0].queries).toEqual([
+      expect.objectContaining({ indexUid: "documents", q: "policy", filter: 'hostname = "news.ubc.ca"' }),
     ]);
   });
 
-  it("maps a legacy-compatible topic back to its source", async () => {
-    const f = fixture();
-    await tool.execute({ query: "policy", subcategory: "academic-calendar" }, f.client);
-    expect(f.multiSearch.mock.calls[0][0].queries[1].filter).toBe('source = "calendar"');
-  });
-
-  it.each(["source", "subcategory", "hostname"])("escapes the optional %s filter", async (key) => {
+  it.each(["source", "hostname"])("escapes the optional %s filter", async (key) => {
     const f = fixture();
     const value = 'a\\b" OR hostname = "news.ubc.ca';
     await tool.execute({ query: "policy", [key]: value }, f.client);
     const queries = f.multiSearch.mock.calls[0][0].queries;
-    expect(queries[0].filter).toBe(`${key === "hostname" ? "hostname" : "subcategory"} = ${JSON.stringify(value)}`);
-    if (key === "source") expect(queries[1].filter).toBe(`source = ${JSON.stringify(value)}`);
-    else expect(queries).toHaveLength(1);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].filter).toBe(`${key} = ${JSON.stringify(value)}`);
   });
 
   it("paginates using raw federation count rather than the deduplicated count", async () => {
@@ -216,11 +220,9 @@ describe("federated page search", () => {
     { query: 1 },
     { query: "policy", source: [] },
     { query: "policy", source: "" },
-    { query: "policy", subcategory: null },
     { query: "policy", hostname: 5 },
-    { query: "policy", source: "calendar", subcategory: "academic-calendar" },
+    { query: "policy", hostname: "" },
     { query: "policy", hostname: "it.ubc.ca", source: "calendar" },
-    { query: "policy", hostname: "it.ubc.ca", subcategory: "support" },
     ...[0, -1, 1.5, "5", null, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1].map((limit) => ({ query: "policy", limit })),
     ...[-1, 1.5, "0", null, Infinity, NaN, Number.MAX_SAFE_INTEGER].map((offset) => ({ query: "policy", offset })),
   ])("rejects invalid input before searching: %j", async (input) => {
@@ -285,9 +287,8 @@ describe("federated page search", () => {
 describe("page identity and provenance", () => {
   const normalized: PageResult = {
     ...article,
-    category: "documents",
     url: article.source_url,
-    source: "calendar",
+    source: article.hostname,
     date: null,
     snippets: [],
   };
@@ -308,15 +309,18 @@ describe("page identity and provenance", () => {
     const host = {
       ...normalized,
       hostname: "news.ubc.ca",
+      source: "news.ubc.ca",
       url: "https://news.ubc.ca/2024/policy",
       source_url: "https://news.ubc.ca/2024/policy",
+      source_records: [{ path: "campus-services/news.json", id: "12" }],
     };
     const later = {
       ...host,
-      original_id: "documents:official-web:later",
+      original_id: `documents:news.ubc.ca:${"c".repeat(24)}`,
       url: "https://news.ubc.ca/2025/policy",
       source_url: "https://news.ubc.ca/2025/policy",
-      date: "2025-01-01",
+      source_modified_at: "2025-01-01T00:00:00Z",
+      date: "2025-01-01T00:00:00Z",
     };
     const queryA = {
       ...host,

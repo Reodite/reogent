@@ -46,7 +46,7 @@ Use these data tools for facts and show_widget for answer cards:
 - get_admission_requirements — admission requirements for a program/location
 - find_events — campus events by keyword, date range and category, read live from events.ubc.ca
 - get_key_dates — academic calendar dates, deadlines, holidays
-- search_ubc_pages: relevance-ranked metadata and matching excerpts across all indexed document topics, official hosts and legacy pages; optional source, subcategory or hostname filter and offset pagination
+- search_ubc_pages: relevance-ranked metadata and matching excerpts across all indexed UBC host documents and legacy pages; optional source or hostname filter and offset pagination
 - get_document: read the complete indexed Markdown using the complete original_id returned by search_ubc_pages
 
 # How to answer every question
@@ -57,7 +57,7 @@ Follow this loop on every turn:
 
 If a tool errors, read the error message and try a different approach. The error message tells you what went wrong (e.g. "Unknown building" means the name is wrong). If the same tool fails twice with the same kind of error, stop trying that approach and pivot to something completely different or answer with what you already have — do not keep guessing variants.
 
-For service setup, login or access instructions, follow source metadata with search_ubc_pages. Unless the user explicitly names a website, start with a broad search without source, subcategory or hostname filters across all document topics and official hosts. Narrow to a user-supplied hostname or a source supported by returned evidence. No default audience, date, category or hostname cutoff applies. Read relevant document hits with get_document, passing their complete original_id unchanged, before making procedural or eligibility claims. Preserve headings, conditions, faculty limits and source dates; a source link or short search excerpt alone does not establish the complete procedure. Use excerpts for legacy pages without an original_id and state their limits.
+For service setup, login or access instructions, follow source metadata with search_ubc_pages. Unless the user explicitly names a website, start with a broad search without source or hostname filters across all UBC host documents and legacy pages. Narrow to a user-supplied hostname or a source supported by returned evidence. No default audience, date or hostname cutoff applies. Read relevant document hits with get_document, passing their complete original_id unchanged, before making procedural or eligibility claims. Preserve headings, conditions, faculty limits and source dates; a source link or short search excerpt alone does not establish the complete procedure. Use excerpts for legacy pages without an original_id and state their limits.
 
 Before reporting missing policy or procedural evidence, relax filters, rephrase the query or paginate with next_offset when available. Inspect the returned corpus and pagination metadata. A capped result page or an empty search does not establish absence from UBC knowledge. Reuse successful reads; if the complete document still lacks the needed detail, state that limitation. Document-based prose answers do not require show_widget.
 

@@ -73,7 +73,7 @@ it("hands a dataset tool the signal and a client that sends it", async () => {
 it("sends the signal with a document read through get, by doc and by page", async () => {
   const controller = new AbortController();
   // The answers fail the tools' checks; only the requests matter here.
-  await get("d:doc/documents:official-web:0123456789abcdef01234567", undefined, client, controller.signal).catch(
+  await get("d:doc/documents:support.ubc.ca:0123456789abcdef01234567", undefined, client, controller.signal).catch(
     () => undefined,
   );
   await get("d:page/abc123", undefined, client, controller.signal).catch(() => undefined);

@@ -38,13 +38,13 @@ describe("dataset filesystem", () => {
   });
 
   it("lists and reads exact UTF-8 Markdown through DATA_PATH", async () => {
-    const body = "---\n{}\n---\n# Guide\n\nCafé steps.\n";
-    await mkdir(path.join(root, "documents/support/example.ubc.ca"), { recursive: true });
-    await writeFile(path.join(root, "documents/support/example.ubc.ca/b.md"), body);
-    await writeFile(path.join(root, "documents/support/example.ubc.ca/a.md"), "Guide without final newline");
-    expect(await dataStore().list("documents/support/example.ubc.ca")).toEqual(["a.md", "b.md"]);
-    expect(await dataStore().getText("documents/support/example.ubc.ca/b.md")).toBe(body);
-    expect(await dataStore().getText("documents/support/example.ubc.ca/a.md")).toBe("Guide without final newline");
+    const body = "# Guide\n\nCafé steps.\n";
+    await mkdir(path.join(root, "documents/example.ubc.ca/markdown"), { recursive: true });
+    await writeFile(path.join(root, "documents/example.ubc.ca/markdown/b.md"), body);
+    await writeFile(path.join(root, "documents/example.ubc.ca/markdown/a.md"), "Guide without final newline");
+    expect(await dataStore().list("documents/example.ubc.ca/markdown")).toEqual(["a.md", "b.md"]);
+    expect(await dataStore().getText("documents/example.ubc.ca/markdown/b.md")).toBe(body);
+    expect(await dataStore().getText("documents/example.ubc.ca/markdown/a.md")).toBe("Guide without final newline");
   });
 
   it("rejects malformed UTF-8 and missing Markdown inputs", async () => {

@@ -376,7 +376,7 @@
     "facts": ["Compass"],
     "check": [
       {
-        "ref": "d:doc/documents:official-web:6adc4c521dd846590950357f",
+        "ref": "d:doc/documents:ubccard.ubc.ca:7ce72c41607b7886ac3a5583",
         "has": ["load their U-Pass onto a Compass Card"]
       }
     ]
@@ -412,7 +412,7 @@
     "facts": [["academic year", "full year"]],
     "check": [
       {
-        "ref": "d:doc/documents:official-web:f083a0a29171020311ad894c",
+        "ref": "d:doc/documents:parking.ubc.ca:29def4bc7eeef8eabf77e683",
         "has": [
           "monthly parking permit",
           "Commuting undergraduate students may purchase only a parking permit for the full academic year"
@@ -427,7 +427,7 @@
     "facts": [["11 ?a\\.?m", "11:00"], ["Monday|Wednes"]],
     "check": [
       {
-        "ref": "d:doc/prose:www.cs.ubc.ca:995add0cbd6ac6853e9b0954",
+        "ref": "d:doc/documents:www.cs.ubc.ca:c74653f6408fe08076197cd4",
         "part": "Ways to connect",
         "has": ["Computer Science", "11 AM", "Mondays"]
       }
@@ -443,7 +443,7 @@
     ],
     "check": [
       {
-        "ref": "d:doc/prose:academic-calendar:9152b233-9941-4d66-9803-e02c160c7d84",
+        "ref": "d:doc/documents:vancouver.calendar.ubc.ca:83c1442e26201dea71acadce",
         "has": ["Deferred standing", "Science Advising"]
       }
     ]
@@ -455,7 +455,7 @@
     "facts": ["Official Documents", ["Workday", "appian"]],
     "check": [
       {
-        "ref": "d:doc/prose:student-services:1176",
+        "ref": "d:doc/documents:students.ubc.ca:01b1b11ea8782fd678556d78",
         "has": ["Official Documents tool", "Workday"]
       }
     ]
@@ -467,7 +467,7 @@
     "facts": ["\\bHebb\\b", "\\b112\\b"],
     "check": [
       {
-        "ref": "d:doc/prose:phas.ubc.ca:84385fd2f61e3e104367f0ba",
+        "ref": "d:doc/documents:phas.ubc.ca:4a606117ca0d17f5b0e098aa",
         "has": ["Drop-In Centre", "\\b112\\b", "Hebb"]
       }
     ]
@@ -479,7 +479,7 @@
     "facts": ["PHYS 131", ["no longer offered", "not offered", "replaced"]],
     "check": [
       {
-        "ref": "d:doc/prose:phas.ubc.ca:cc7e04ba6cd51d5bc377bf52",
+        "ref": "d:doc/documents:phas.ubc.ca:ecf4426bf398cdf298f82b41",
         "has": ["PHYS 131", "no longer offered"]
       }
     ]

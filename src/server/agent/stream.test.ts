@@ -203,7 +203,7 @@ it.each(["cited", "uncited", "read-error", "refusal", "widget"])(
   async (mode) => {
     vi.useFakeTimers();
     const article = {
-      original_id: "prose:workday:steps",
+      original_id: "documents:workday.students.ubc.ca:0123456789abcdef01234567",
       title: "Guide",
       source_url: "https://example.ubc.ca/steps",
       content_markdown: "Confirm your selection. Conditions apply.",
@@ -222,7 +222,7 @@ it.each(["cited", "uncited", "read-error", "refusal", "widget"])(
             pages: [
               {
                 ...article,
-                original_id: "prose:workday:unrelated",
+                original_id: "documents:workday.students.ubc.ca:fedcba9876543210fedcba98",
                 source_url: "https://example.ubc.ca/other",
                 url: "https://example.ubc.ca/other",
                 content_markdown: undefined,
@@ -299,34 +299,31 @@ it.each(["cited", "uncited", "read-error", "refusal", "widget"])(
   },
 );
 
-it.each(["prose:workday:registration", `documents:official-web:${"b".repeat(24)}`])(
+it.each([
+  ["documents:workday.students.ubc.ca:0123456789abcdef01234567", "workday.students.ubc.ca"],
+  ["documents:vancouver.calendar.ubc.ca:83c1442e26201dea71acadce", "vancouver.calendar.ubc.ca"],
+] as const)(
   "reads indexed Markdown and preserves follow-up marker [2] for %s without a widget",
-  async (original_id) => {
+  async (original_id, hostname) => {
     vi.useFakeTimers();
     const title = "Registration guide";
     const content_markdown = "# Registration\n\n1. Confirm your selection.\n\nKeep the stated faculty conditions.";
     const article: DocumentDoc = {
       original_id,
       category: "documents",
-      subcategory: "workday",
       format: "markdown",
-      source_id: "workday",
-      upstream_id: "registration",
+      hostname,
       title,
       content_markdown,
       content_sha256: createHash("sha256").update(`${title}\n${content_markdown}`).digest("hex"),
-      source_url: "https://workday.students.ubc.ca/registration?view=student",
-      api_url: null,
+      source_url: `https://${hostname}/registration?view=student`,
       campus: "vancouver",
-      audience: "students",
       source_modified_at: "2026-08-01T12:00:00Z",
       retrieved_at: "2026-09-01T12:00:00Z",
       source_records: [],
       links: [],
       warnings: [],
-      ...(original_id.startsWith("documents:")
-        ? { hostname: "workday.students.ubc.ca", document_category: "support", subcategory: "support" }
-        : {}),
+      alternate_urls: [],
     };
     const stored = { id: sanitizeMeiliId(original_id), ...article };
     const getDocument = vi.fn().mockResolvedValue(stored);
@@ -378,9 +375,13 @@ it.each(["prose:workday:registration", `documents:official-web:${"b".repeat(24)}
     ]);
     expect(done?.citations[1].detail).toMatchObject({
       original_id,
-      subcategory: article.subcategory,
+      category: "documents",
+      hostname: article.hostname,
       retrieved_at: article.retrieved_at,
+      source_modified_at: article.source_modified_at,
     });
+    expect(done?.citations[1].detail).not.toHaveProperty("subcategory");
+    expect(done?.citations[1].detail).not.toHaveProperty("source_id");
     expect(stored).not.toHaveProperty("source_citations");
   },
 );
