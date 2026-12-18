@@ -25,7 +25,7 @@ export function slugify(s: string): string {
 }
 
 const PROGRAM_NOISE = new Set(
-  `a about an and approx approximately are as at bachelor bachelors be been by can cost costs course credit credits degree degrees do does doctor doctoral doctorate domestic estimate estimates fee fees first for fourth from how i in international is it living master masters meal me much my of on or our per plan program programs residence roughly second start started starting student students the third this to total tuition undergrad undergraduate unit units ubc vancouver was were what when where which who why will with year years you your`.split(
+  `a about an and approx approximately are as at bachelor bachelors be been by can cost costs course credit credits degree degrees do does doctor doctoral doctorate estimate estimates fee fees first for fourth from how i in is it living master masters meal me much my of on or our per plan program programs residence roughly second start started starting student students the third this to total tuition undergrad undergraduate unit units ubc vancouver was were what when where which who why will with year years you your`.split(
     /\s+/,
   ),
 );
@@ -37,10 +37,16 @@ export function programWords(text: string): string[] {
   );
 }
 
-/** Orders program records by how many query words match their name and degrees; shorter names win ties. */
-export function rankProgramMatches<T extends object>(docs: readonly T[], query: string): T[] {
+/** Orders program records by query-word coverage and name match. Drops records that match no query word; with `minCoverage`, drops records below that coverage and returns nothing when the query has no meaningful words. */
+export function rankProgramMatches<T extends object>(
+  docs: readonly T[],
+  query: string,
+  options: { minCoverage?: number } = {},
+): T[] {
   const terms = [...new Set(programWords(query))];
   if (!docs.length) return [];
+  if (!terms.length) return options.minCoverage !== undefined ? [] : [...docs];
+  const minCoverage = options.minCoverage ?? 0;
   const scored = docs.map((doc, index) => {
     const record = doc as Record<string, unknown>;
     const name = String(record.program ?? record.name ?? "");
@@ -49,12 +55,15 @@ export function rankProgramMatches<T extends object>(docs: readonly T[], query: 
     const words = new Set(programWords(`${name} ${degrees} ${slug}`));
     const titleWords = programWords(name);
     const matched = terms.filter((term) => words.has(term)).length;
-    const coverage = terms.length ? matched / terms.length : 0;
-    const exact = terms.length && terms.every((term) => titleWords.includes(term)) ? 0.5 : 0;
+    const coverage = matched / terms.length;
+    const exact = terms.every((term) => titleWords.includes(term)) ? 0.5 : 0;
     const extra = Math.max(0, titleWords.length - terms.length) * 0.02;
-    return { doc, index, score: coverage + exact - extra };
+    return { doc, index, score: coverage + exact - extra, coverage, matched };
   });
-  return scored.sort((a, b) => b.score - a.score || a.index - b.index).map((item) => item.doc);
+  return scored
+    .filter((item) => item.matched > 0 && item.coverage >= minCoverage)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((item) => item.doc);
 }
 
 /** Keep every row with a numeric amount, whatever the billing unit — flat-fee
@@ -153,7 +162,7 @@ export async function lookupTuition(
       );
       for (const response of responses) docs.push(...(response.hits as unknown as TuitionDoc[]));
     }
-    const best = rankProgramMatches(docs, input.program_slug)[0];
+    const best = rankProgramMatches(docs, input.program_slug, { minCoverage: 1 })[0];
     if (best) rows = await bySlug(best.program_slug);
   }
   const variants = new Map<string, TuitionDoc[]>();
@@ -164,7 +173,7 @@ export async function lookupTuition(
   const resolved = [...variants.values()].map((group) => pickCohortRow(group, cohortYear)).filter((r) => r !== null);
   if (resolved.length === 0) {
     throw new Error(
-      `No tuition found for program "${input.program_slug}" (${studentType}, cohort ${cohortYear}). Try kind "estimate" for cost estimates, or a different program name (e.g. "Science" instead of "Computer Science").`,
+      `No tuition found for program "${input.program_slug}" (${studentType}, cohort ${cohortYear}). Try kind "estimate" for cost estimates, or check the program name.`,
     );
   }
   const primary =

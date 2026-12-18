@@ -112,25 +112,23 @@ it("keeps plain show refs as normal cards after a part get", async () => {
   expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
 });
 
-it("keeps running tool turns past the old fixed step ceiling", async () => {
+it("stops after ten model steps with an error when the model keeps calling tools", async () => {
   tools.executeTool.mockReset();
   llm.converseStream.mockReset();
   tools.executeTool.mockResolvedValue({ result: { results: [] } });
   let turns = 0;
   llm.converseStream.mockImplementation(async function* () {
     turns++;
-    if (turns <= 45) {
-      yield { type: "tool_use", toolUseId: `t${turns}`, name: "search", input: { query: `q${turns}` } };
-      yield { type: "stop", reason: "tool_use" };
-      return;
-    }
-    yield { type: "text", delta: "Answer." };
-    yield { type: "stop", reason: "end_turn" };
+    yield { type: "tool_use", toolUseId: `t${turns}`, name: "search", input: { query: `q${turns}` } };
+    yield { type: "stop", reason: "tool_use" };
   });
 
   const events = await run("question");
-  expect(turns).toBe(46);
-  expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
+  expect(turns).toBe(10);
+  expect(events.at(-1)).toMatchObject({
+    type: "error",
+    message: "This question needed too many lookups. Please ask a narrower question.",
+  });
 });
 
 it("lists showable refs in turn state but leaves not-found records out", async () => {
@@ -249,7 +247,7 @@ it("keeps the tool results it sends back to the model within a bounded budget", 
   tools.executeTool.mockImplementation(async () => ({ result: { excerpt: "x".repeat(30_000) } }));
   llm.converseStream.mockImplementation(async function* (req) {
     sizes.push(JSON.stringify(req.messages).length);
-    if (sizes.length <= 12) {
+    if (sizes.length <= 9) {
       yield { type: "tool_use", toolUseId: `t${sizes.length}`, name: "get", input: { ref: "d:doc/1" } };
       return;
     }
@@ -258,7 +256,7 @@ it("keeps the tool results it sends back to the model within a bounded budget", 
 
   const events = await run("q");
   expect(events.at(-1)?.type).toBe("done");
-  // 12 results of 30k characters; a turn that keeps them all sends roughly 360k.
+  // Nine results of 30k characters; a turn that keeps them all sends roughly 270k.
   expect(Math.max(...sizes)).toBeLessThan(200_000);
 });
 

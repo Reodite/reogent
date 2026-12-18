@@ -156,8 +156,8 @@ function stem(token: string): string {
   let word = token;
   if (word.endsWith("ies") && word.length > 4) word = `${word.slice(0, -3)}y`;
   else if (word.endsWith("sses") && word.length > 4) word = word.slice(0, -2);
-  else // Four-letter consonant-only tokens like PHYS are subject codes, not plurals.
-  if (
+  else if (
+    // Four-letter consonant-only tokens like PHYS are subject codes, not plurals.
     word.endsWith("s") &&
     !word.endsWith("ss") &&
     !word.endsWith("us") &&
@@ -346,15 +346,5 @@ export function rankCandidates<T extends RankingCandidate>(candidates: readonly 
     return { candidate: item.candidate, score, engine: item.engine };
   });
   scored.sort((a, b) => b.score - a.score || b.engine - a.engine);
-  const seen = new Set<string>();
-  const ranked: T[] = [];
-  for (const { candidate } of scored) {
-    const keys = candidate.dedupeKeys;
-    if (keys?.length) {
-      if (keys.some((key) => seen.has(key))) continue;
-      for (const key of keys) seen.add(key);
-    }
-    ranked.push(candidate);
-  }
-  return ranked;
+  return uniqueInOrder(scored.map((item) => item.candidate));
 }

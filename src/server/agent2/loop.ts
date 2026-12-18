@@ -1,5 +1,5 @@
 // A plain tool loop: call the model, run every tool it asks for in parallel, repeat
-// until it answers. The host chat deadline ends long turns; the loop has no step cap.
+// until it answers or reaches the step ceiling. The host chat deadline also ends long turns.
 
 import type { StreamEvent } from "@/src/server/agent/stream";
 import type { ChatMessage, ContentBlock, ConverseMessage, SearchClient, ToolCall } from "@/src/server/core/types";
@@ -11,6 +11,8 @@ import { CitationMap, CitationStream, recordsIn } from "./refs";
 import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS, type Student, type ToolOutcome } from "./tools";
 import type { StudentRecords } from "./user";
 
+/** Limits runaway tool loops; normal turns use far fewer steps. */
+const MAX_STEPS = 10;
 /** Tool results kept verbatim, newest first, before older ones are cleared. Applies to
  * replayed history and, before each model call, to the whole conversation. */
 const RESULT_CHARS = 80_000;
@@ -260,7 +262,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
   const toolCalls: ToolCall[] = [];
   let cited = 0;
 
-  for (let step = 0; ; step++) {
+  for (let step = 0; step < MAX_STEPS; step++) {
     signal?.throwIfAborted();
     if (step > 0) yield { type: "turn_start" };
 
@@ -380,4 +382,5 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
       return;
     }
   }
+  yield { type: "error", message: "This question needed too many lookups. Please ask a narrower question." };
 }

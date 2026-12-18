@@ -34,7 +34,9 @@ function nextPlanTerm(plan: Rec, studyYear: number | undefined, now: Date): Rec 
   const years = Array.isArray(plan.years) ? (plan.years as Rec[]) : [];
   const currentOrder = PLAN_TERMS.indexOf(currentSeason(now));
   for (let i = studyYear - 1; i < years.length; i++) {
-    for (const term of (years[i].terms as Rec[] | undefined) ?? []) {
+    const terms = Array.isArray(years[i]?.terms) ? (years[i].terms as Rec[]) : [];
+    for (const term of terms) {
+      if (!term || typeof term !== "object") continue;
       const season = String(term.season) as Season;
       const order = PLAN_TERMS.indexOf(season);
       if (order < 0 || term.kind === "coop") continue;
@@ -43,8 +45,7 @@ function nextPlanTerm(plan: Rec, studyYear: number | undefined, now: Date): Rec 
       return { year, term: season, label: `Year ${year}, ${SEASONS[season]}` };
     }
   }
-  const year = studyYear + 1;
-  return { year, term: "w1", label: `Year ${year}, ${SEASONS.w1}` };
+  return undefined;
 }
 
 /** A saved degree plan as one line per term. */
@@ -53,7 +54,7 @@ export function compactPlan(plan: unknown): Rec {
   const years = Array.isArray(p.years) ? (p.years as Rec[]) : [];
   const terms: string[] = [];
   for (const year of years) {
-    for (const term of (year.terms as Rec[] | undefined) ?? []) {
+    for (const term of (year?.terms as Rec[] | undefined) ?? []) {
       const label = `${year.label}, ${SEASONS[String(term.season)] ?? term.season}`;
       const codes = ((term.blocks as Rec[] | undefined) ?? []).map((b) => String(b.code));
       if (term.kind === "coop") terms.push(`${label}: co-op`);

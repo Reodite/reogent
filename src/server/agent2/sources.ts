@@ -356,6 +356,27 @@ function sortExactCourses(courses: Rec[], sort: string | undefined): Rec[] {
   });
 }
 
+// A student-type word needs a student or cost context, so program names like "International Economics" keep their wording.
+const STUDENT_TYPE_MENTION =
+  /\b(?:international|domestic)\b(?=\s+(?:students?|undergrad(?:uate)?s?|tuition|fees?|rates?|cohorts?|applicants?)\b)|\b(?:domestic|international)\s*(?:and|or|\/|vs\.?|versus)\s*(?:international|domestic)\b(?=\s+(?:students?|undergrad(?:uate)?s?|tuition|fees?|rates?)\b)/gi;
+
+/** Reads the student type a cost question states and masks that wording before matching a program name. */
+function studentTypeInQuery(query: string): {
+  stated?: "international" | "domestic";
+  both: boolean;
+  programText: string;
+} {
+  const types = new Set<"international" | "domestic">();
+  const programText = query.replace(STUDENT_TYPE_MENTION, (mention) => {
+    for (const match of mention.matchAll(/\b(international|domestic)\b/gi)) {
+      types.add(match[1].toLowerCase() as "international" | "domestic");
+    }
+    return " ";
+  });
+  const stated = types.size === 1 ? [...types][0] : undefined;
+  return { stated, both: types.size > 1, programText };
+}
+
 /** Picks the cost lookup kind from an explicit filter or a plain-language question. */
 function inferCostKind(query: string, filter: Record<string, string>, hasStudent: boolean): string {
   if (filter.kind) return filter.kind;
@@ -455,9 +476,15 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         }),
       ),
     );
+    const degree = f.degree?.trim().toLowerCase();
+    const matchesDegree = (program: Rec) =>
+      !degree ||
+      (Array.isArray(program.degrees) &&
+        program.degrees.some((value) => String(value).trim().toLowerCase() === degree));
     const byId = new Map<string, Rec>();
     for (const res of batches) {
       for (const program of (res.programs as Rec[]) ?? []) {
+        if (!matchesDegree(program)) continue;
         const item = { ref: ref("g", String(program.id)), ...program };
         if (!byId.has(String(item.ref))) byId.set(String(item.ref), item);
       }
@@ -503,6 +530,8 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     return [{ ref: ref("b", String(res.code)), ...res, ...(matchedAlias ? { matched_alias: matchedAlias } : {}) }];
   },
   async place(q, f, s, _now, signal) {
+    const parking = f.category === "parking";
+    const field = parking ? "parking" : "places";
     const runPlaces = (query: string) =>
       run(
         "find_places",
@@ -533,7 +562,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const collect = (batches: readonly Rec[], into: Map<string, Rec>): void => {
       for (const batch of batches) {
         if (String(batch.note ?? "").startsWith("No match for ")) continue;
-        for (const place of (batch.places as Rec[]) ?? []) {
+        for (const place of (batch[field] as Rec[]) ?? []) {
           const id = String(place.id ?? place.name ?? "");
           if (id && !into.has(id)) into.set(id, place);
         }
@@ -551,7 +580,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         variants.map((text) =>
           runPlaces(text).catch((error: unknown) => {
             signal?.throwIfAborted();
-            if (error instanceof Error && /^No /.test(error.message)) return { places: [] } as Rec;
+            if (error instanceof Error && /^No /.test(error.message)) return { [field]: [] } as Rec;
             throw error;
           }),
         ),
@@ -559,7 +588,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       const byId = new Map<string, Rec>();
       collect(batches, byId);
       if (byId.size) {
-        res = { ...res, places: rankedPlaces(byId.values()), note: undefined };
+        res = { ...res, [field]: rankedPlaces(byId.values()), note: undefined };
       }
     }
     if (!ranVariants && q.query.trim() && keywordWords(q.query).length > 1) {
@@ -568,13 +597,13 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         probes.map((text) =>
           runPlaces(text).catch((error: unknown) => {
             signal?.throwIfAborted();
-            if (error instanceof Error && /^No /.test(error.message)) return { places: [] } as Rec;
+            if (error instanceof Error && /^No /.test(error.message)) return { [field]: [] } as Rec;
             throw error;
           }),
         ),
       );
       const byId = new Map<string, Rec>();
-      const base = ((res.places as Rec[]) ?? []).filter((place) => {
+      const base = ((res[field] as Rec[]) ?? []).filter((place) => {
         const id = String(place.id ?? place.name ?? "");
         if (!id || byId.has(id)) return false;
         byId.set(id, place);
@@ -583,15 +612,12 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       const before = byId.size;
       collect(batches, byId);
       if (byId.size > before) {
-        res = { ...res, places: rankedPlaces(byId.values()), note: undefined };
+        res = { ...res, [field]: rankedPlaces(byId.values()), note: undefined };
       } else if (base.length) {
-        res = { ...res, places: base };
+        res = { ...res, [field]: base };
       }
     }
-    const parking = f.category === "parking";
-    const results: Rec[] = ((res[parking ? "parking" : "places"] as Rec[]) ?? []).map(
-      withRef(parking ? "z" : "p", "id"),
-    );
+    const results: Rec[] = ((res[field] as Rec[]) ?? []).map(withRef(parking ? "z" : "p", "id"));
     if (parking || !q.query.trim() || (f.category && f.category !== "cafe" && f.category !== "restaurant")) {
       return results;
     }
@@ -678,11 +704,9 @@ const SEARCHERS: Record<RecordType, Searcher> = {
   async cost(q, f, s, now, signal, context) {
     const query = q.query;
     const profile = context?.profile ?? undefined;
-    const statedStudent =
-      f.student ??
-      f.student_type ??
-      (/\binternational\b/i.test(query) ? "international" : /\bdomestic\b/i.test(query) ? "domestic" : undefined);
-    const student = statedStudent ?? profile?.student_type;
+    const asked = studentTypeInQuery(query);
+    const filterStudent = f.student ?? f.student_type;
+    const student = filterStudent ?? (asked.both ? undefined : (asked.stated ?? profile?.student_type));
     const queryYear = /\b(20\d{2})\b/.exec(query)?.[1];
     const profileYear =
       profile?.year && Number.isFinite(Number(profile.year))
@@ -691,12 +715,18 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const statedYear = num(f.year) ?? num(queryYear);
     const year = statedYear ?? profileYear ?? vancouverYear(now);
     const kind = inferCostKind(query, f, !!student);
-    const profileUsed =
-      !!profile &&
-      ((statedStudent === undefined && profile.student_type !== undefined) ||
-        (kind === "tuition" && statedYear === undefined && profileYear !== undefined));
+    const profileProgram = profile?.program?.trim() || undefined;
+    const namedProgram = programWords(asked.programText).join(" ");
     // A named program in the question wins; otherwise a signed-in student's profile fills it in.
-    const programQuery = programWords(query).join(" ") || profile?.program?.trim() || query;
+    const programQuery = namedProgram || profileProgram || asked.programText.trim();
+    const profileUsed =
+      ((kind === "tuition" || kind === "fees") &&
+        !filterStudent &&
+        !asked.both &&
+        asked.stated === undefined &&
+        profile?.student_type !== undefined) ||
+      (kind === "tuition" && statedYear === undefined && profileYear !== undefined) ||
+      ((kind === "tuition" || kind === "estimate") && !namedProgram && profileProgram !== undefined);
     const lookup = async (studentType: string | undefined): Promise<Rec> => {
       const res = await run(
         "get_costs",

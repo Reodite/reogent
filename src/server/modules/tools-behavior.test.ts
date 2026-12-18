@@ -591,7 +591,7 @@ describe("get_costs", () => {
     expect(out.requested_program_slug).toBe("bogus");
   });
 
-  it("falls back to the closest program when tuition has no exact match", async () => {
+  it("returns no match when a tuition program name only partly matches another program", async () => {
     const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
     const out = (await tool.execute(
       { kind: "tuition", program_slug: "computer-science", student_type: "domestic", cohort_year: 2026 },
@@ -608,10 +608,52 @@ describe("get_costs", () => {
           },
         ],
       }),
-    )) as { kind: string; program: string; amount_cad: number };
-    expect(out.kind).toBe("tuition");
-    expect(out.program).toBe("Science");
-    expect(out.amount_cad).toBe(150);
+    )) as { kind: string; found?: boolean; amount_cad?: number; requested_program_slug?: string };
+    expect(out).toMatchObject({ kind: "tuition", found: false, requested_program_slug: "computer-science" });
+    expect(out.amount_cad).toBeUndefined();
+  });
+
+  it("rejects zero-overlap and mixed program names instead of substituting another program", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const tuition = fakeSearch({
+      tuition: [
+        {
+          id: "cs",
+          program: "Computer Science",
+          program_slug: "computer-science",
+          student_type: "domestic",
+          cohort_year: 2026,
+          cohort_rule: "exactly",
+          unit: "per_credit",
+          amount_cad: 150,
+        },
+      ],
+    });
+    for (const name of ["wizardry", "Computer Science and Wizardry"]) {
+      const out = (await tool.execute(
+        { kind: "tuition", program_slug: name, student_type: "domestic", cohort_year: 2026 },
+        tuition,
+      )) as { kind: string; found?: boolean; amount_cad?: number };
+      expect(out.kind).toBe("tuition");
+      expect(out.found).toBe(false);
+      expect(out.amount_cad).toBeUndefined();
+    }
+
+    const estimates = fakeSearch({
+      program_cost_estimates: [
+        {
+          id: "2",
+          program: "Computer Science (BSc)",
+          degrees: ["Bachelor of Science"],
+          matched_by: null,
+        },
+      ],
+    });
+    for (const name of ["wizardry", "Computer Science and Wizardry"]) {
+      await expect(tool.execute({ kind: "estimate", program: name }, estimates)).rejects.toThrow(
+        /No published cost estimate/,
+      );
+    }
   });
 
   it("routes kind estimate and returns match_confidence", async () => {
@@ -728,7 +770,7 @@ describe("get_costs", () => {
   it("resolves a degree program phrase to its tuition program", async () => {
     const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
     const out = (await tool.execute(
-      { kind: "tuition", program_slug: "Computer Science (BSc)", student_type: "domestic", cohort_year: 2026 },
+      { kind: "tuition", program_slug: "Bachelor of Science", student_type: "domestic", cohort_year: 2026 },
       fakeSearch({
         tuition: [
           {
@@ -835,15 +877,16 @@ describe("find_programs", () => {
     expect(out.programs.map((p) => p.name)).toEqual(["CS"]);
   });
 
-  it("keeps a degree filter on a miss instead of returning other degrees", async () => {
+  it("retries without the degree filter when no program has the requested degree", async () => {
     const tool = admissions.tools.find((t) => t.spec.name === "find_programs")!;
     const search = fakeSearch({
       admission_programs: [{ id: 1, name: "CS", summary: "s", degrees: ["Bachelor of Science"], url: "" }],
     });
-    await expect(tool.execute({ query: "cs", degree: "Bachelor of Arts" }, search)).rejects.toThrow(
-      "No UBC programs matched",
-    );
-    expect(search.searchCalls()).toHaveLength(1);
+    const out = (await tool.execute({ query: "cs", degree: "Engineering" }, search)) as {
+      programs: { name: string }[];
+    };
+    expect(out.programs.map((p) => p.name)).toEqual(["CS"]);
+    expect(search.searchCalls()).toHaveLength(2);
   });
 });
 

@@ -1,7 +1,6 @@
-import { filterValue } from "@/src/server/core/filter";
 import type { DatasetModule } from "../core/types";
 import { getIndexFreshness } from "../freshness";
-import { lookupTuition, programWords, rankProgramMatches, slugify, type TuitionDoc } from "./tuition";
+import { lookupTuition, programWords, rankProgramMatches, slugify } from "./tuition";
 import { getHousingFees } from "./undergraduate";
 
 export interface CostEstimateDoc {
@@ -218,40 +217,13 @@ export const costs: DatasetModule = {
                   {
                     program_slug: String(input.program_slug),
                     student_type: String(input.student_type),
-                    cohort_year: Number(input.cohort_year),
+                    cohort_year: cohortYear,
                   },
                   search,
                 )),
               };
-            } catch {
-              // No exact tuition row. Search per-token: Meilisearch ANDs query
-              // terms, so "bachelor of arts" won't match "Arts" (no "bachelor"
-              // token). Fall back by trying each word individually.
-              const words = String(input.program_slug)
-                .replace(/-/g, " ")
-                .split(/\s+/)
-                .filter((w) => w.length >= 3);
-              let best: TuitionDoc | undefined;
-              for (const word of words) {
-                const res = await search.index("tuition").search(word, {
-                  filter: `student_type = ${filterValue(studentType)}`,
-                  limit: 1,
-                });
-                best = res.hits[0] as unknown as TuitionDoc | undefined;
-                if (best) break;
-              }
-              if (best) {
-                const result = await lookupTuition(
-                  { program_slug: best.program_slug, student_type: studentType, cohort_year: cohortYear },
-                  search,
-                );
-                return {
-                  ...result,
-                  note: `Closest match for "${input.program_slug}"`,
-                  ...(ratesAsOf ? { rates_as_of: ratesAsOf } : {}),
-                };
-              }
-              // No programs at all for this student type.
+            } catch (error) {
+              if (!(error instanceof Error) || !/^No tuition found\b/.test(error.message)) throw error;
               return {
                 kind: "tuition",
                 found: false,
@@ -272,7 +244,7 @@ export const costs: DatasetModule = {
             if (docs.length === 0 && terms.length > 1)
               docs = (await Promise.all(terms.map((term) => collect(term)))).flat();
             if (docs.length === 0) docs = await collect(query);
-            const doc = rankProgramMatches(docs, query)[0];
+            const doc = rankProgramMatches(docs, query, { minCoverage: 1 })[0];
             if (!doc) {
               throw new Error(
                 `No published cost estimate for "${input.program}" — UBC has no estimate for some programs`,

@@ -164,6 +164,40 @@ it("adds focused single-word place probes when a multi-word query is dominated b
   expect(stubs.places).toHaveBeenCalledWith(expect.objectContaining({ query: "pharmacist" }), client, undefined);
 });
 
+it("reranks parking fallback variants and clears the stale no-match note", async () => {
+  stubs.places.mockImplementation(async (input: { query?: string; category?: string }) => {
+    if (input.category !== "parking") return {};
+    if (input.query === "Rose Garden Parkade") {
+      return {
+        parking: [{ id: "fallback", name: "Fallback Lot" }],
+        note: 'No match for "Rose Garden Parkade"; showing all matching places sorted by distance.',
+      };
+    }
+    return { parking: [{ id: "rose", name: "Rose Garden Parkade" }] };
+  });
+
+  const out = await executeTool("search", { query: "Rose Garden Parkade", type: "parking" }, client);
+  const results = out.result.results as { ref?: string; name?: string; note?: string }[];
+  expect(results.map((result) => result.name)).toEqual(["Rose Garden Parkade"]);
+  expect(results[0].ref).toBe("z:rose");
+  expect(results[0].note).toBeUndefined();
+});
+
+it("collects single-word parking probe hits from the parking field", async () => {
+  stubs.places.mockImplementation(async (input: { query?: string; category?: string }) => {
+    if (input.category !== "parking") return {};
+    if (input.query === "EV charger lot") {
+      return { parking: [{ id: "base", name: "Base Lot" }] };
+    }
+    return { parking: [{ id: "target", name: "EV Lot" }] };
+  });
+
+  const out = await executeTool("search", { query: "EV charger lot", type: "parking" }, client);
+  const names = (out.result.results as { name?: string }[]).map((result) => result.name);
+  expect(names).toContain("EV Lot");
+  expect(names).toContain("Base Lot");
+});
+
 it("builds cost refs for both student types and survives query separators", async () => {
   const out = await executeTool(
     "search",
@@ -276,6 +310,97 @@ it("marks a tuition record that uses the student profile", async () => {
   ).toBe(true);
 });
 
+it("keeps a program name with International separate from a stated student type", async () => {
+  stubs.costs.mockResolvedValue({
+    kind: "tuition",
+    found: true,
+    program: "International Economics",
+    program_slug: "international-economics",
+    amount_cad: 330.71,
+  });
+  const now = new Date("2026-12-05T20:00:00Z");
+  const profile = { preferred_name: "Max", student_type: "domestic" as const, onboarding_completed: true };
+
+  const signedIn = await executeTool(
+    "search",
+    { query: "What is tuition for Bachelor of International Economics?", type: "cost" },
+    client,
+    { now, profile },
+  );
+  expect(signedIn.result.results).toHaveLength(1);
+  expect(stubs.costs).toHaveBeenCalledTimes(1);
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "tuition",
+      program_slug: "international economics",
+      student_type: "domestic",
+    }),
+    client,
+    undefined,
+  );
+
+  stubs.costs.mockClear();
+  const anonymous = await executeTool(
+    "search",
+    { query: "What is tuition for Bachelor of International Economics?", type: "cost" },
+    client,
+    { now },
+  );
+  expect(anonymous.result.results).toHaveLength(2);
+  expect(stubs.costs.mock.calls.map(([input]) => (input as { student_type?: string }).student_type).sort()).toEqual([
+    "domestic",
+    "international",
+  ]);
+  for (const [input] of stubs.costs.mock.calls) {
+    expect(input).toEqual(expect.objectContaining({ program_slug: "international economics" }));
+  }
+
+  stubs.costs.mockClear();
+  const explicit = await executeTool(
+    "search",
+    { query: "tuition for international students in Bachelor of International Economics", type: "cost" },
+    client,
+    { now, profile },
+  );
+  expect(explicit.result.results).toHaveLength(1);
+  expect(stubs.costs).toHaveBeenCalledTimes(1);
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "tuition",
+      program_slug: "international economics",
+      student_type: "international",
+    }),
+    client,
+    undefined,
+  );
+});
+
+it("marks profile_used only when a cost record uses profile data", async () => {
+  const now = new Date("2026-12-05T20:00:00Z");
+  const profile = { preferred_name: "Max", student_type: "international" as const, onboarding_completed: true };
+
+  stubs.costs.mockResolvedValue({ kind: "living", living_costs: [{ item: "meal plan", amount_cad: 500 }] });
+  const living = await executeTool("search", { query: "meal plan cost", type: "cost" }, client, { now, profile });
+  const livingInput = stubs.costs.mock.calls[0][0] as { kind?: string; student_type?: string };
+  expect(livingInput).toMatchObject({ kind: "living" });
+  expect(livingInput.student_type).toBeUndefined();
+  expect((living.result.results as { profile_used?: boolean }[])[0].profile_used).toBeUndefined();
+
+  stubs.costs.mockClear();
+  stubs.costs.mockResolvedValue({ kind: "estimate", program: "Computer Science (BA)", amount_cad: 10_000 });
+  const estimateProfile = { preferred_name: "Max", program: "Computer Science (BA)", onboarding_completed: true };
+  const estimate = await executeTool("search", { query: "roughly first year cost", type: "cost" }, client, {
+    now,
+    profile: estimateProfile,
+  });
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "estimate", program: "Computer Science (BA)" }),
+    client,
+    undefined,
+  );
+  expect((estimate.result.results as { profile_used?: boolean }[])[0].profile_used).toBe(true);
+});
+
 it("uses the academic year start for the profile cohort before September", async () => {
   stubs.costs.mockImplementation(async (input: { student_type?: string; cohort_year?: number }) => ({
     kind: "tuition",
@@ -326,6 +451,19 @@ it("does not treat a course code that restates the level filter as an exact cour
   stubs.course.mockResolvedValue({ code: "CPSC_V 300", title: "Special Topics", grade_avg: 80 });
   await executeTool("search", { query: "CPSC 300 average", type: "course", filter: "subject:CPSC" }, client);
   expect(stubs.course).toHaveBeenCalledWith({ course_code: "CPSC 300" }, client, undefined);
+});
+
+it("looks up a course code named before a level phrase", async () => {
+  stubs.course.mockResolvedValue({ code: "CPSC_V 110", title: "Computation" });
+  stubs.courses.mockResolvedValue({ courses: [] });
+
+  const out = await executeTool(
+    "search",
+    { query: "What is the level of CPSC 110 level 100?", type: "course" },
+    client,
+  );
+  expect(stubs.course).toHaveBeenCalledWith({ course_code: "CPSC 110" }, client, undefined);
+  expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["c:CPSC 110"]);
 });
 
 it("returns no substitute course when every requested exact code is missing", async () => {
