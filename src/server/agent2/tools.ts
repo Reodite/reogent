@@ -184,7 +184,8 @@ export async function renderCards(
       continue;
     }
     const { prefix, id } = parsed;
-    const partView = part ? DEDICATED_PART_VIEWS[prefix]?.[part] : undefined;
+    const prefixViews = Object.hasOwn(DEDICATED_PART_VIEWS, prefix) ? DEDICATED_PART_VIEWS[prefix] : undefined;
+    const partView = part && prefixViews && Object.hasOwn(prefixViews, part) ? prefixViews[part] : undefined;
     if (partView) cardInputs.push(partView(id));
     else if (prefix === "r") {
       const [from, to] = id.split(">");

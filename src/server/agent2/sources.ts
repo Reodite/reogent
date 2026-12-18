@@ -218,6 +218,13 @@ function dateRange(date?: string): { from?: string; to?: string } {
   return { from, to: to || from };
 }
 
+/** Search records plus requested course codes that were missing or failed the filters. */
+interface SearcherOutput {
+  records: Rec[];
+  missingCourses?: string[];
+  filteredCourses?: string[];
+}
+
 type Searcher = (
   q: SearchInput,
   f: Record<string, string>,
@@ -225,11 +232,18 @@ type Searcher = (
   now: Date,
   signal?: AbortSignal,
   context?: SearchContext,
-) => Promise<Rec[]>;
+) => Promise<Rec[] | SearcherOutput>;
 
 /** The calendar year on a date in Vancouver. */
 export function vancouverYear(now: Date): number {
   return Number(now.toLocaleString("en-CA", { timeZone: "America/Vancouver", year: "numeric" }));
+}
+
+// The academic year starts in September in Vancouver.
+function academicStartYear(now: Date): number {
+  const month = Number(now.toLocaleString("en-CA", { timeZone: "America/Vancouver", month: "numeric" }));
+  const year = vancouverYear(now);
+  return month < 9 ? year - 1 : year;
 }
 
 /** Characters that would break a ref's fields or a citation marker. */
@@ -351,8 +365,8 @@ function inferCostKind(query: string, filter: Record<string, string>, hasStudent
   if (/\b(?:living|rent|grocer(?:y|ies)|meal plan)\b/.test(text)) return "living";
   if (/\b(?:student|ancillary) fees?\b/.test(text)) return "fees";
   if (/\b(?:estimate|roughly|approx(?:imate(?:ly)?)?|first[ -]year|total)\b/.test(text)) return "estimate";
-  if (/\bfees?\b/.test(text)) return "fees";
   if (/\btuition\b/.test(text)) return "tuition";
+  if (/\bfees?\b/.test(text)) return "fees";
   return hasStudent ? "tuition" : "estimate";
 }
 
@@ -390,27 +404,42 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       },
     );
     if (!codes.length) return ordinaryPromise;
-    const exactPromise = Promise.all(
-      codes.map((code) =>
-        run("get_course", { course_code: code, ...(f.session ? { session: f.session } : {}) }, s, signal).catch(
-          (error: unknown) => {
+    const [ordinary, fetched] = await Promise.all([
+      ordinaryPromise,
+      Promise.all(
+        codes.map(async (code) => {
+          try {
+            const course = await run(
+              "get_course",
+              { course_code: code, ...(f.session ? { session: f.session } : {}) },
+              s,
+              signal,
+            );
+            return { code, course };
+          } catch (error: unknown) {
             signal?.throwIfAborted();
-            if (error instanceof Error && /^No course found/.test(error.message)) return null;
+            if (error instanceof Error && /^No course found/.test(error.message)) return { code, course: null };
             throw error;
-          },
-        ),
+          }
+        }),
       ),
-    );
-    const [ordinary, fetched] = await Promise.all([ordinaryPromise, exactPromise]);
-    const filtered = await Promise.all(
-      fetched.map(async (course) => (course && (await matchesCourseFilters(course, f, s)) ? course : null)),
+    ]);
+    const checked = await Promise.all(
+      fetched.map(async (item) => ({
+        ...item,
+        keep: item.course !== null && (await matchesCourseFilters(item.course, f, s)),
+      })),
     );
     const exact = sortExactCourses(
-      filtered.filter((course): course is Rec => !!course),
+      checked.flatMap((item): Rec[] => (item.keep && item.course ? [item.course] : [])),
       q.sort,
     ).map(courseSummary);
     const seen = new Set(exact.map((course) => String(course.ref)));
-    return [...exact, ...ordinary.filter((course) => !seen.has(String(course.ref)))];
+    return {
+      records: [...exact, ...ordinary.filter((course) => !seen.has(String(course.ref)))],
+      missingCourses: checked.filter((item) => item.course === null).map((item) => item.code),
+      filteredCourses: checked.filter((item) => item.course !== null && !item.keep).map((item) => item.code),
+    };
   },
   async program(q, f, s, _now, signal) {
     const windows = queryWindows(q.query, { lengths: [2, 3], limit: 4 }).filter(
@@ -657,7 +686,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const queryYear = /\b(20\d{2})\b/.exec(query)?.[1];
     const profileYear =
       profile?.year && Number.isFinite(Number(profile.year))
-        ? vancouverYear(now) - Number(profile.year) + 1
+        ? academicStartYear(now) - Number(profile.year) + 1
         : undefined;
     const statedYear = num(f.year) ?? num(queryYear);
     const year = statedYear ?? profileYear ?? vancouverYear(now);
@@ -1041,12 +1070,13 @@ export async function search(
   signal?: AbortSignal,
   context?: SearchContext,
 ): Promise<Rec> {
+  if (typeof q.query !== "string") return { error: "query must be text." };
   const wrong = (["type", "filter", "near", "date", "sort"] as const).filter(
     (k) => q[k] !== undefined && q[k] !== null && typeof q[k] !== "string",
   );
   if (wrong.length) return { error: `${wrong.join(", ")} must be text.` };
   const filter = parseFilter(q.filter);
-  const requestedCourses = q.type === "course" ? requestedCourseCodes(q.query ?? "", filter) : [];
+  const requestedCourses = q.type === "course" ? requestedCourseCodes(q.query, filter) : [];
   const exactCodes = requestedCourses.length;
   const exactLimit = exactCodes > 5 ? Math.min(exactCodes, 20) : 5;
   const limit = Math.max(clampInt(q.limit, exactLimit, 1, 20), exactCodes > 5 ? exactLimit : 1);
@@ -1059,22 +1089,28 @@ export async function search(
   let records: Rec[];
   let relatedPages: Rec[] = [];
   let usedFallback = false;
+  let missingCourses: string[] = [];
+  let filteredCourses: string[] = [];
   if (q.type) {
     if (!Object.hasOwn(SEARCHERS, q.type)) return { error: `Unknown type "${q.type}". Types: ${TYPES.join(", ")}.` };
     const type = q.type;
-    const runTyped = async (query: string): Promise<Rec[]> => {
+    const runTyped = async (query: string): Promise<SearcherOutput> => {
       try {
-        return await SEARCHERS[type]({ ...q, query, limit, offset }, filter, s, now, signal, context);
+        const result = await SEARCHERS[type]({ ...q, query, limit, offset }, filter, s, now, signal, context);
+        return Array.isArray(result) ? { records: result } : result;
       } catch (error) {
         // Dataset tools throw "No ... matched" for empty results; that is data, not a failure.
-        if (error instanceof Error && /^No /.test(error.message)) return [];
+        if (error instanceof Error && /^No /.test(error.message)) return { records: [] };
         throw error;
       }
     };
-    records = await runTyped(q.query);
+    const first = await runTyped(q.query);
+    records = first.records;
+    missingCourses = first.missingCourses ?? [];
+    filteredCourses = first.filteredCourses ?? [];
     if (records.length === 0 && hasStructuredSearch(q, filter)) {
       usedFallback = true;
-      records = await runTyped("");
+      records = (await runTyped("")).records;
     }
     if (!usedFallback && q.type !== "page" && offset === 0 && q.query.trim()) {
       relatedPages = await searchPages({ ...q, type: undefined }, s, signal)
@@ -1096,24 +1132,12 @@ export async function search(
     if (unused.length) return { error: `${unused.join(", ")} only work with a type.` };
     records = await searchAll(q, s, signal);
   }
-  let missingCourses: string[] = [];
-  if (q.type === "course" && requestedCourses.length && !usedFallback) {
+  if (missingCourses.length) {
     const requested = new Set(requestedCourses);
-    const found = new Set<string>();
-    for (const record of records) {
+    records = records.filter((record) => {
       const parsed = parseRef(String(record.ref ?? ""));
-      if (parsed?.prefix === "c") {
-        const code = parsed.id.toUpperCase();
-        if (requested.has(code)) found.add(code);
-      }
-    }
-    missingCourses = requestedCourses.filter((code) => !found.has(code));
-    if (missingCourses.length) {
-      records = records.filter((record) => {
-        const parsed = parseRef(String(record.ref ?? ""));
-        return parsed?.prefix === "c" && requested.has(parsed.id.toUpperCase());
-      });
-    }
+      return parsed?.prefix === "c" && requested.has(parsed.id.toUpperCase());
+    });
   }
   const page = records.slice(offset, offset + limit).map((r) => compact(r) as Rec);
   const more = records.length > offset + limit;
@@ -1126,13 +1150,17 @@ export async function search(
   ].filter(Boolean);
   const missingLabel =
     missingCourses.slice(0, 5).join(", ") + (missingCourses.length > 5 ? ` and ${missingCourses.length - 5} more` : "");
+  const filteredLabel =
+    filteredCourses.slice(0, 5).join(", ") +
+    (filteredCourses.length > 5 ? ` and ${filteredCourses.length - 5} more` : "");
   const notes = [
     usedFallback && page.length > 0
       ? `No records matched the query words; results use only the ${fallbackConstraints.join(" and ") || "filters"}.`
       : undefined,
     capped ? `Course search stops at the first ${COURSE_CAP} matches; there may be more.` : undefined,
     missingCourses.length ? `No exact course match for ${missingLabel}.` : undefined,
-    page.length === 0 && !missingCourses.length ? "No matches." : undefined,
+    filteredCourses.length ? `${filteredLabel} did not match the search filters.` : undefined,
+    page.length === 0 && !missingCourses.length && !filteredCourses.length ? "No matches." : undefined,
     related.length ? "Related pages matched too." : undefined,
   ].filter((note): note is string => !!note);
   return {
@@ -1276,12 +1304,21 @@ async function getPage(id: string, part: string | undefined, s: SearchClient, si
 
 async function getCourse(code: string, part: string | undefined, s: SearchClient, signal?: AbortSignal): Promise<Rec> {
   if (part === "prereqs") {
-    const [tree, c] = await Promise.all([
+    const [treeResult, courseResult] = await Promise.allSettled([
       run("get_prereq_tree", { course_code: code }, s, signal),
       run("get_course", { course_code: code }, s, signal),
     ]);
+    signal?.throwIfAborted();
+    if (treeResult.status === "rejected" && courseResult.status === "rejected") throw treeResult.reason;
+    const tree = treeResult.status === "fulfilled" ? treeResult.value : undefined;
+    const c = courseResult.status === "fulfilled" ? courseResult.value : undefined;
+    const nodes = (tree?.nodes as Rec[] | undefined) ?? [];
+    if (!c && (!tree || tree.found === false || nodes.length === 0)) {
+      if (courseResult.status === "rejected") throw courseResult.reason;
+      throw new Error(`No course found with code "${code}"`);
+    }
     const titles = new Map(
-      ((tree.nodes as Rec[]) ?? [])
+      nodes
         .filter((node) => typeof node.code === "string")
         .map((node) => [String(node.code), node.title ? `${node.code} ${node.title}` : String(node.code)]),
     );
@@ -1289,12 +1326,16 @@ async function getCourse(code: string, part: string | undefined, s: SearchClient
       const codes = new Set(extractCourseCodes(text ?? ""));
       return [...codes].map((code) => titles.get(code) ?? code).slice(0, 40);
     };
-    const prerequisite = plainCodes(c.prerequisite) as string | undefined;
-    const corequisite = plainCodes(c.corequisite) as string | undefined;
+    const prerequisite = plainCodes(c?.prerequisite) as string | undefined;
+    const corequisite = plainCodes(c?.corequisite) as string | undefined;
+    const directFromTree = nodes
+      .filter((node) => node.kind === "course" && node.depth === 1 && typeof node.code === "string")
+      .map((node) => titles.get(String(node.code)) ?? String(node.code))
+      .slice(0, 40);
     return {
       ref: ref("c", code),
       part,
-      prerequisite_courses: direct(prerequisite),
+      prerequisite_courses: c ? direct(prerequisite) : directFromTree,
       ...(corequisite ? { corequisite_courses: direct(corequisite) } : {}),
       ...(prerequisite ? { prerequisite_text: prerequisite } : {}),
       ...(corequisite ? { corequisite_text: corequisite } : {}),

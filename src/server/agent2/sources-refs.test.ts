@@ -225,6 +225,16 @@ it("returns only the student types with tuition when no student type is stated",
   });
 });
 
+it("treats a tuition fees question as tuition", async () => {
+  await executeTool(
+    "search",
+    { query: "what are tuition fees for computer science", type: "cost", filter: "student:domestic" },
+    client,
+    { now: new Date("2026-12-05T20:00:00Z") },
+  );
+  expect(stubs.costs).toHaveBeenCalledWith(expect.objectContaining({ kind: "tuition" }), client, undefined);
+});
+
 it("marks a tuition record that uses the student profile", async () => {
   stubs.costs.mockImplementation(async (input: { student_type?: string; cohort_year?: number }) => ({
     kind: "tuition",
@@ -264,6 +274,35 @@ it("marks a tuition record that uses the student profile", async () => {
   expect(
     (explicit.result.results as { profile_used?: boolean }[]).every((result) => result.profile_used === undefined),
   ).toBe(true);
+});
+
+it("uses the academic year start for the profile cohort before September", async () => {
+  stubs.costs.mockImplementation(async (input: { student_type?: string; cohort_year?: number }) => ({
+    kind: "tuition",
+    found: true,
+    program: "Science",
+    program_slug: "science",
+    student_type: input.student_type,
+    cohort_year: input.cohort_year,
+    amount_cad: 1719.01,
+  }));
+  const profile = {
+    preferred_name: "Max",
+    program: "Computer Science (BSc)",
+    year: 2,
+    student_type: "international" as const,
+    onboarding_completed: true,
+  };
+  const out = await executeTool("search", { query: "tuition per credit", type: "cost" }, client, {
+    now: new Date("2027-03-15T20:00:00Z"),
+    profile,
+  });
+  expect((out.result.results as { cohort_year?: number }[])[0]).toMatchObject({ cohort_year: 2025 });
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({ student_type: "international", cohort_year: 2025 }),
+    client,
+    undefined,
+  );
 });
 
 it("does not treat a course code that restates the level filter as an exact course request", async () => {
@@ -308,6 +347,16 @@ it("keeps found exact codes and reports missing ones without unrelated courses",
   const out = await executeTool("search", { query: "CPSC 110 CPSC 999", type: "course" }, client);
   expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["c:CPSC 110"]);
   expect(out.result.note).toContain("No exact course match for CPSC 999.");
+});
+
+it("reports a course that fails the filter without treating it as missing", async () => {
+  stubs.course.mockResolvedValue({ code: "CPSC_V 110", title: "Computation", credits: 4 });
+  stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 210", title: "Software Construction", credits: 3 }] });
+
+  const out = await executeTool("search", { query: "CPSC 110", type: "course", filter: "credits:3" }, client);
+  expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["c:CPSC 210"]);
+  expect(String(out.result.note)).toContain("CPSC 110 did not match the search filters.");
+  expect(String(out.result.note)).not.toContain("No exact course match");
 });
 
 it("takes the tuition year in Vancouver time", async () => {
@@ -384,6 +433,47 @@ it("lists every direct prerequisite option and omits transitive prerequisites", 
     "MATH 217",
   ]);
   expect(JSON.stringify(out.result)).not.toContain("CPSC 210");
+});
+
+it("returns direct prerequisites from the tree when the course record fails", async () => {
+  stubs.prereq.mockResolvedValue({
+    found: true,
+    nodes: [
+      { code: "CPSC 340", kind: "course", depth: 0, title: "Machine Learning" },
+      { code: "CPSC 221", kind: "course", depth: 1, title: "Basic Algorithms and Data Structures" },
+      { code: "CPSC 210", kind: "course", depth: 2, title: "Software Construction" },
+    ],
+  });
+  stubs.course.mockRejectedValue(new Error("course lookup failed"));
+
+  const out = await executeTool("get", { ref: "c:CPSC 340", part: "prereqs" }, client);
+  expect(out.error).toBeUndefined();
+  expect(out.result.prerequisite_courses).toEqual(["CPSC 221 Basic Algorithms and Data Structures"]);
+  expect(JSON.stringify(out.result)).not.toContain("CPSC 210");
+});
+
+it("returns course prerequisite text when the prereq tree fails", async () => {
+  stubs.prereq.mockRejectedValue(new Error("prereq lookup failed"));
+  stubs.course.mockResolvedValue({
+    code: "CPSC_V 340",
+    title: "Machine Learning",
+    prerequisite: "One of CPSC 221 or MATH 200",
+    corequisite: null,
+  });
+
+  const out = await executeTool("get", { ref: "c:CPSC 340", part: "prereqs" }, client);
+  expect(out.error).toBeUndefined();
+  expect(out.result.prerequisite_courses).toEqual(["CPSC 221", "MATH 200"]);
+  expect(out.result.prerequisite_text).toBe("One of CPSC 221 or MATH 200");
+});
+
+it("reports an error when both prereq lookups fail", async () => {
+  stubs.prereq.mockRejectedValue(new Error("tree unavailable"));
+  stubs.course.mockRejectedValue(new Error("course unavailable"));
+
+  const out = await executeTool("get", { ref: "c:CPSC 340", part: "prereqs" }, client);
+  expect(out.error).toBe(true);
+  expect(String(out.result.error)).toContain("tree unavailable");
 });
 
 it("ranks exact course codes first and keeps the facts resolved for each code", async () => {
@@ -568,6 +658,20 @@ it("shows refs passed as one string and says why records without cards aren't sh
     "h:abc: person records have no card.",
     "d:doc/7: page records have no card.",
   ]);
+});
+
+it("shows built-in property names as plain cards, not dedicated views", async () => {
+  for (const [ref, expected] of [
+    ["c:CPSC 110#toString", { type: "course", course: "CPSC 110" }],
+    ["c:CPSC 110#constructor", { type: "course", course: "CPSC 110" }],
+    ["b:ICCS#__proto__", { type: "building", buildings: ["ICCS"] }],
+    ["b:ICCS#hasOwnProperty", { type: "building", buildings: ["ICCS"] }],
+  ] as const) {
+    stubs.widget.mockClear();
+    const out = await executeTool("show", { refs: [ref] }, client);
+    expect(out.error, ref).toBe(false);
+    expect(stubs.widget).toHaveBeenCalledWith(expected, client, undefined);
+  }
 });
 
 it("lists edit_plan among the tools for a signed-in student", async () => {

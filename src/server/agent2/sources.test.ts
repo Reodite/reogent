@@ -20,6 +20,11 @@ it("parses key:value filters, with quoted values", () => {
   });
 });
 
+it("answers a non-string query with an error instead of throwing", async () => {
+  const out = await search({ query: 42 as unknown as string }, {} as SearchClient);
+  expect(out).toEqual({ error: "query must be text." });
+});
+
 it("splits a document at headings, merges small sections and names every part uniquely", () => {
   const long = "x".repeat(5000);
   const parts = splitParts(`# Intro\nshort\n## Eligibility\nshort too\n## Process\n${long}\n## Process\nend`);
