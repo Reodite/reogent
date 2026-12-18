@@ -312,7 +312,7 @@ export const spaces: DatasetModule = {
       spec: {
         name: "find_study_spaces",
         description:
-          "Find places to study at UBC. kind 'informal' (default) describes study areas and classrooms by building, keywords, space type, and capacity; it does not report occupancy. kind 'bookable' reads UBC Library room bookings (LibCal) live and returns rooms with free stretches on a date; pass room for one room's full timeline that day. Use find_building to resolve building names first. If filtering by building fails, retry with query instead of building.",
+          "Find places to study at UBC. kind 'informal' (default) describes study areas and classrooms by building, keywords, space type, and capacity; it does not report occupancy. kind 'bookable' reads UBC Library room bookings (LibCal) live and returns rooms with free stretches on a date; pass room for one room's full timeline that day. Use find_building to resolve building names first. Keep any stated building constraint when retrying after no matches.",
         inputSchema: {
           json: {
             type: "object",
@@ -365,10 +365,9 @@ export const spaces: DatasetModule = {
             limit: Math.min(Number(input.limit) || 10, 30),
           });
 
-        // Room metadata can omit building aliases or keywords. Retry without each
-        // while preserving the capacity and space-type filters.
+        // Room metadata can omit keywords, so retry without the query while
+        // preserving the building, capacity and space-type filters.
         let result = await attempt([...filters, ...buildingFilters], text);
-        if (result.hits.length === 0 && buildingFilters.length > 0) result = await attempt(filters, text);
         if (result.hits.length === 0 && text) result = await attempt([...filters, ...buildingFilters], "");
         if (result.hits.length === 0) throw new Error("No study spaces matched those filters");
         return { kind: "informal", spaces: result.hits as unknown as StudySpaceDoc[] };

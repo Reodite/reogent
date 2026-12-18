@@ -37,6 +37,86 @@ export function programWords(text: string): string[] {
   );
 }
 
+const DEGREE_LEVELS: Record<string, string> = {
+  bachelor: "bachelor",
+  bachelors: "bachelor",
+  master: "master",
+  masters: "master",
+  doctor: "doctor",
+  doctoral: "doctor",
+  doctorate: "doctor",
+  phd: "doctor",
+};
+
+const DEGREE_ABBREVIATIONS: Record<string, readonly string[]> = {
+  ba: ["bachelor", "arts"],
+  bsc: ["bachelor", "science"],
+  beng: ["bachelor", "engineering"],
+  bcom: ["bachelor", "commerce"],
+  bfa: ["bachelor", "fine", "arts"],
+  bmus: ["bachelor", "music"],
+  bsn: ["bachelor", "science", "nursing"],
+  ma: ["master", "arts"],
+  msc: ["master", "science"],
+  meng: ["master", "engineering"],
+  mba: ["master", "business", "administration"],
+};
+
+const DEGREE_NOISE = new Set([
+  "of",
+  "in",
+  "the",
+  "a",
+  "an",
+  "and",
+  "for",
+  "with",
+  "degree",
+  "degrees",
+  "program",
+  "programs",
+]);
+
+/** Meaningful program words for search, keeping degree-level words that programWords removes. */
+export function programPhrase(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(
+    (word) => word.length >= 2 && !/^\d+$/.test(word) && (!PROGRAM_NOISE.has(word) || !!DEGREE_LEVELS[word]),
+  );
+}
+
+/** Degree-level words and up to two qualifier words after "of", or common degree abbreviations. */
+function degreeWords(text: string): string[] {
+  const tokens =
+    text
+      .toLowerCase()
+      .replace(/['’]s\b/g, "s")
+      .match(/[a-z0-9]+/g) ?? [];
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const abbreviation = DEGREE_ABBREVIATIONS[tokens[i]];
+    if (abbreviation) {
+      out.push(...abbreviation);
+      continue;
+    }
+    const level = DEGREE_LEVELS[tokens[i]];
+    if (!level) continue;
+    out.push(level);
+    let j = i + 1;
+    if (tokens[j] === "of") j++;
+    let qualifiers = 0;
+    while (j < tokens.length && qualifiers < 2) {
+      const token = tokens[j];
+      if (token === "in" || DEGREE_LEVELS[token]) break;
+      if (!DEGREE_NOISE.has(token)) {
+        out.push(token);
+        qualifiers++;
+      }
+      j++;
+    }
+  }
+  return [...new Set(out)];
+}
+
 /** Orders program records by query-word coverage and name match. Drops records that match no query word; with `minCoverage`, drops records below that coverage and returns nothing when the query has no meaningful words. */
 export function rankProgramMatches<T extends object>(
   docs: readonly T[],
@@ -47,18 +127,36 @@ export function rankProgramMatches<T extends object>(
   if (!docs.length) return [];
   if (!terms.length) return options.minCoverage !== undefined ? [] : [...docs];
   const minCoverage = options.minCoverage ?? 0;
+  const queryDegrees = degreeWords(query);
   const scored = docs.map((doc, index) => {
     const record = doc as Record<string, unknown>;
     const name = String(record.program ?? record.name ?? "");
-    const degrees = Array.isArray(record.degrees) ? record.degrees.join(" ") : "";
+    const degrees = Array.isArray(record.degrees) ? record.degrees.join(" ") : String(record.degrees ?? "");
     const slug = String(record.program_slug ?? record.id ?? "").replace(/-/g, " ");
-    const words = new Set(programWords(`${name} ${degrees} ${slug}`));
+    const summary = String(record.summary ?? "");
+    const interests = Array.isArray(record.interests) ? record.interests.join(" ") : "";
+    const words = new Set(programWords(`${name} ${degrees} ${slug} ${summary} ${interests}`));
+    const degreeSet = new Set(degreeWords(degrees || name));
+    const wordList = [...words];
+    const aliases = new Set(wordList.flatMap((word) => DEGREE_ABBREVIATIONS[word] ?? []));
+    const matchesWord = (term: string) =>
+      words.has(term) ||
+      degreeSet.has(term) ||
+      aliases.has(term) ||
+      (term.length >= 4 &&
+        wordList.some((word) => word.length >= 4 && (word.startsWith(term) || term.startsWith(word))));
+    const matchesQuery = (term: string) => {
+      const expansion = DEGREE_ABBREVIATIONS[term];
+      return matchesWord(term) || (!!expansion && expansion.every(matchesWord));
+    };
     const titleWords = programWords(name);
-    const matched = terms.filter((term) => words.has(term)).length;
+    const matched = terms.filter(matchesQuery).length;
     const coverage = matched / terms.length;
     const exact = terms.every((term) => titleWords.includes(term)) ? 0.5 : 0;
     const extra = Math.max(0, titleWords.length - terms.length) * 0.02;
-    return { doc, index, score: coverage + exact - extra, coverage, matched };
+    const degreeScore =
+      queryDegrees.length > 0 ? queryDegrees.filter((word) => degreeSet.has(word)).length / queryDegrees.length : 0;
+    return { doc, index, score: coverage + exact - extra + degreeScore * 0.2, coverage, matched };
   });
   return scored
     .filter((item) => item.matched > 0 && item.coverage >= minCoverage)

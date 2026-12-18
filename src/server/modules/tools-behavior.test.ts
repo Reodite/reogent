@@ -687,6 +687,21 @@ describe("get_costs", () => {
     expect(fees.fees.length).toBe(1);
   });
 
+  it("keeps the student filter for fees while including general fees", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const search = fakeSearch({
+      student_fees: [
+        { id: "intl", item: "U-Pass", student_type: "international", amount: 180 },
+        { id: "dom", item: "U-Pass domestic", student_type: "domestic", amount: 90 },
+        { id: "general", item: "U-Pass general", student_type: null, amount: 150 },
+      ],
+    });
+    const out = (await tool.execute({ kind: "fees", query: "U-Pass", fees_student_type: "international" }, search)) as {
+      fees: { id: string }[];
+    };
+    expect(out.fees.map((fee) => fee.id).sort()).toEqual(["general", "intl"]);
+  });
+
   it("routes housing fees without changing cents, unknown amounts, or source conditions", async () => {
     const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
     const table = {
@@ -826,6 +841,27 @@ describe("find_places", () => {
     expect(out.places?.length).toBe(1);
     expect(search.calls().poi ?? 0).toBe(1);
   });
+
+  it("keeps both the keyword fallback note and the nearby approximation note", async () => {
+    const tool = places.tools.find((t) => t.spec.name === "find_places")!;
+    const poi = Array.from({ length: 500 }, (_, i) => ({
+      id: `p${i}`,
+      name: i === 0 ? "Fallback Place" : `Place ${i}`,
+      lat: 49.26,
+      lon: -123.25,
+    }));
+    const search = fakeSearch({
+      poi,
+      buildings: [{ id: "ICCS", code: "ICCS", name: "ICICS", aliases: [], lat: 49.26, lon: -123.25 }],
+    });
+    const out = (await tool.execute({ query: "zzzz", near_building: "ICCS", limit: 1 }, search)) as {
+      note?: string;
+      places?: unknown[];
+    };
+    expect(out.places).toHaveLength(1);
+    expect(String(out.note)).toContain('No match for "zzzz"');
+    expect(String(out.note)).toContain("Many matches exist");
+  });
 });
 
 describe("find_study_spaces", () => {
@@ -841,6 +877,15 @@ describe("find_study_spaces", () => {
     };
     expect(out.kind).toBe("informal");
     expect(out.spaces.length).toBe(1);
+  });
+
+  it("keeps building constraints instead of falling back to another building", async () => {
+    const tool = spaces.tools.find((t) => t.spec.name === "find_study_spaces")!;
+    const search = fakeSearch({
+      buildings: [{ id: "IKB", code: "IKB", name: "Irving K. Barber Learning Centre", aliases: ["IKB"] }],
+      study_spaces: [{ id: "s1", title: "AERL 120", building_code: "AERL", capacity: 30 }],
+    });
+    await expect(tool.execute({ query: "AERL", building: "IKB" }, search)).rejects.toThrow(/No study spaces matched/);
   });
 
   it("ingests only learning-space descriptions", () => {
@@ -1048,6 +1093,15 @@ describe("find_building", () => {
   it("throws when a building is unknown", async () => {
     const tool = buildings.tools.find((t) => t.spec.name === "find_building")!;
     await expect(tool.execute({ query: "ZZZZ" }, fakeSearch({ buildings: [] }))).rejects.toThrow(/Unknown building/);
+  });
+
+  it("rejects an empty query instead of returning the first building", async () => {
+    const tool = buildings.tools.find((t) => t.spec.name === "find_building")!;
+    const search = fakeSearch({
+      buildings: [{ id: "ICCS", code: "ICCS", name: "ICICS", aliases: [], lat: 49.26, lon: -123.25 }],
+    });
+    await expect(tool.execute({ query: "   " }, search)).rejects.toThrow(/Missing building name or code/);
+    expect(search.searchCalls()).toHaveLength(0);
   });
 
   it("ignores a leading article when resolving a building name", async () => {

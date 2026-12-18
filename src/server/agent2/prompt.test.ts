@@ -97,7 +97,7 @@ it("keeps search and tool-use guidance in the tool descriptions", () => {
     "Search results already hold the stored facts for buildings, places, food, parking, study spaces, people, key dates, costs, events and library hours; walk_time results are complete for routes. Do not call get for those records.",
     "Call get only when you need more than search returned: full page text, a course part (sections, grades or prereqs), program details or admission requirements, or another library-hours date.",
     "Include key facts and numbers in the answer text as well as cards and charts.",
-    "If the student has a saved plan or timetable, get u:plan or u:schedule first, before any search, then batch follow-up lookups together.",
+    "If the question is about the student's saved plan, timetable, progress or plan changes, get u:plan, u:progress or u:schedule, and batch it with independent lookups in one turn.",
     "For a program, pass the full province, country or curriculum as part.",
     "If an excerpt lacks a fact, get a promising ref, not the first result.",
     "A page without a part returns its whole text when it fits in one result; a long page lists its parts.",
@@ -114,6 +114,18 @@ it("keeps search and tool-use guidance in the tool descriptions", () => {
   ]) {
     expect(TOOL_TEXT).toContain(rule);
   }
+  expect(TOOL_TEXT).not.toContain("get u:plan or u:schedule first, before any search");
+});
+
+it("documents accepted search filters and the date rules for each type", () => {
+  for (const text of [
+    "Accepted keys by type",
+    "program degree (use the full degree name in quotes)",
+    "cost kind, student or student_type, year",
+    "hours and room availability accept one YYYY-MM-DD date",
+    "Other keys or unsupported values fail.",
+  ])
+    expect(TOOL_TEXT).toContain(text);
 });
 
 it("states each tool behavior once across tool descriptions and parameter schemas", () => {

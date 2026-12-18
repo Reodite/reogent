@@ -170,6 +170,7 @@ export function getPublicEntrancesGeoJson(): Promise<FeatureCollection> {
 /** Exact code, then acronym alias ("IKB" → IBLC), then fuzzy name search. */
 export async function resolveBuilding(search: SearchClient, query: string): Promise<BuildingDoc> {
   const original = query.trim();
+  if (!original) throw new Error("Missing building name or code.");
   const cleaned = original.replace(/^(?:the|a|an)\s+/i, "").trim() || original;
   const norm = cleaned.toUpperCase();
   if (/^[A-Z0-9_-]{1,8}$/.test(norm)) {

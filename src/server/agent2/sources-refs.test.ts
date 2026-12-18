@@ -11,6 +11,9 @@ const stubs = vi.hoisted(() => ({
   courses: vi.fn(),
   admission: vi.fn(),
   places: vi.fn(),
+  food: vi.fn(),
+  events: vi.fn(),
+  study: vi.fn(),
   prereq: vi.fn(),
 }));
 
@@ -32,6 +35,9 @@ vi.mock("@/src/server/modules", () => {
           tool("find_courses", stubs.courses),
           tool("get_admission_requirements", stubs.admission),
           tool("find_places", stubs.places),
+          tool("find_food", stubs.food),
+          tool("find_events", stubs.events),
+          tool("find_study_spaces", stubs.study),
           tool("get_prereq_tree", stubs.prereq),
         ],
       },
@@ -42,7 +48,10 @@ vi.mock("@/src/server/modules", () => {
 const { executeTool } = await import("./tools");
 const { costId, parseCostId } = await import("./sources");
 
-const client = {} as SearchClient;
+const client = {
+  index: () => ({ search: async () => ({ hits: [], estimatedTotalHits: 0 }) }),
+  multiSearch: async () => ({ hits: [], results: [] }),
+} as unknown as SearchClient;
 
 const branch = (title: string, date = "2026-12-07") => ({
   title,
@@ -56,6 +65,11 @@ beforeEach(() => {
   stubs.widget.mockReset().mockResolvedValue({ ok: true });
   stubs.course.mockReset().mockResolvedValue({ code: "CPSC_V 110", title: "Computation", grade_avg: 75 });
   stubs.prereq.mockReset().mockResolvedValue({ nodes: [] });
+  stubs.food.mockReset().mockResolvedValue({ places: [] });
+  stubs.events.mockReset().mockResolvedValue({ events: [] });
+  stubs.study
+    .mockReset()
+    .mockResolvedValue({ kind: "informal", spaces: [{ id: "s1", title: "AERL 120", capacity: 30 }] });
   // A catalogue of 100 courses, cut at the limit the way find_courses cuts at 50.
   stubs.courses.mockReset().mockImplementation(async (input: { limit: number }) => ({
     courses: Array.from({ length: Math.min(input.limit, 50) }, (_, i) => ({ code: `CPSC_V ${100 + i}`, title: "x" })),
@@ -84,6 +98,10 @@ it("reads library hours back by the ref search gave them", async () => {
 
   const otherDay = await executeTool("get", { ref: first.ref, part: "2026-12-24" }, client);
   expect(otherDay.result).toMatchObject({ title: "Koerner Library", date: "2026-12-24" });
+
+  const badDate = await executeTool("get", { ref: first.ref, part: "tomorrow" }, client);
+  expect(badDate.error).toBe(true);
+  expect(String(badDate.result.error)).toContain("YYYY-MM-DD");
 
   // Hours have no card; show says so instead of failing on a place lookup.
   const shown = await executeTool("show", { refs: [first.ref] }, client);
@@ -196,6 +214,35 @@ it("collects single-word parking probe hits from the parking field", async () =>
   const names = (out.result.results as { name?: string }[]).map((result) => result.name);
   expect(names).toContain("EV Lot");
   expect(names).toContain("Base Lot");
+});
+
+it("keeps the places no-match fallback note when no variant resolves it", async () => {
+  const note = 'No match for "xyzzy"; showing all matching places sorted by distance.';
+  stubs.places.mockImplementation(async (input: { category?: string }) => {
+    if (input.category === "parking") return { parking: [{ id: "2126", name: "Agronomy Road" }], note };
+    return { places: [{ id: "VPOI1", name: "Fallback Place" }], note };
+  });
+
+  const place = await executeTool("search", { query: "xyzzy", type: "place" }, client);
+  expect(place.result.note).toBe(note);
+  expect((place.result.results as { name?: string }[])[0].name).toBe("Fallback Place");
+
+  const parking = await executeTool("search", { query: "xyzzy", type: "parking" }, client);
+  expect(parking.result.note).toBe(note);
+  expect((parking.result.results as { name?: string }[])[0].name).toBe("Agronomy Road");
+});
+
+it("keeps the place fallback note beside food search results", async () => {
+  stubs.food.mockResolvedValue({ places: [{ id: "f1", name: "Food Place" }] });
+  const note = 'No match for "xyzzy"; showing all matching places sorted by distance.';
+  stubs.places.mockResolvedValue({ places: [{ id: "VPOI1", name: "Fallback Place" }], note });
+
+  const out = await executeTool("search", { query: "xyzzy", type: "food" }, client);
+  expect(out.result.note).toBe(note);
+  expect((out.result.results as { name?: string }[]).map((result) => result.name)).toEqual([
+    "Food Place",
+    "Fallback Place",
+  ]);
 });
 
 it("builds cost refs for both student types and survives query separators", async () => {
@@ -332,7 +379,7 @@ it("keeps a program name with International separate from a stated student type"
   expect(stubs.costs).toHaveBeenCalledWith(
     expect.objectContaining({
       kind: "tuition",
-      program_slug: "international economics",
+      program_slug: "bachelor international economics",
       student_type: "domestic",
     }),
     client,
@@ -352,7 +399,7 @@ it("keeps a program name with International separate from a stated student type"
     "international",
   ]);
   for (const [input] of stubs.costs.mock.calls) {
-    expect(input).toEqual(expect.objectContaining({ program_slug: "international economics" }));
+    expect(input).toEqual(expect.objectContaining({ program_slug: "bachelor international economics" }));
   }
 
   stubs.costs.mockClear();
@@ -367,12 +414,63 @@ it("keeps a program name with International separate from a stated student type"
   expect(stubs.costs).toHaveBeenCalledWith(
     expect.objectContaining({
       kind: "tuition",
-      program_slug: "international economics",
+      program_slug: "bachelor international economics",
       student_type: "international",
     }),
     client,
     undefined,
   );
+});
+
+it("treats explicit tuition nouns as tuition before estimate modifiers", async () => {
+  for (const query of ["first year tuition for Computer Science", "total tuition for Computer Science"]) {
+    stubs.costs.mockClear().mockResolvedValue({ kind: "tuition", found: true, amount_cad: 1 });
+    const out = await executeTool("search", { query, type: "cost", filter: "student:domestic year:2026" }, client, {
+      now: new Date("2026-12-05T20:00:00Z"),
+    });
+    expect(out.error).toBeUndefined();
+    expect(stubs.costs).toHaveBeenCalledWith(expect.objectContaining({ kind: "tuition" }), client, undefined);
+  }
+});
+
+it("recognizes a trailing student type after tuition", async () => {
+  const profile = { preferred_name: "Max", student_type: "domestic" as const, onboarding_completed: true };
+  for (const query of ["tuition international", "tuition for international", "tuition international 2026"]) {
+    stubs.costs.mockClear().mockResolvedValue({ kind: "tuition", found: true, amount_cad: 1 });
+    const out = await executeTool("search", { query, type: "cost" }, client, {
+      now: new Date("2026-12-05T20:00:00Z"),
+      profile,
+    });
+    expect(out.error).toBeUndefined();
+    expect(stubs.costs).toHaveBeenCalledTimes(1);
+    expect(stubs.costs).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "tuition", student_type: "international" }),
+      client,
+      undefined,
+    );
+    expect((out.result.results as { profile_used?: boolean }[])[0].profile_used).toBeUndefined();
+  }
+
+  stubs.costs.mockClear();
+  const withProgram = await executeTool(
+    "search",
+    { query: "tuition international 2026 for Computer Science", type: "cost" },
+    client,
+    { now: new Date("2026-12-05T20:00:00Z"), profile },
+  );
+  expect(withProgram.error).toBeUndefined();
+  expect(stubs.costs).toHaveBeenCalledTimes(1);
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "tuition",
+      program_slug: "computer science",
+      student_type: "international",
+      cohort_year: 2026,
+    }),
+    client,
+    undefined,
+  );
+  expect((withProgram.result.results as { profile_used?: boolean }[])[0].profile_used).toBeUndefined();
 });
 
 it("marks profile_used only when a cost record uses profile data", async () => {
@@ -665,6 +763,37 @@ it("keeps session and record notes from an exact course lookup", async () => {
   });
 });
 
+it("keeps find_courses notes for ordinary and exact course searches", async () => {
+  const note = "Sorting was evaluated over the first 50 catalogue matches; results may be incomplete.";
+  stubs.courses.mockResolvedValue({ courses: [], note });
+  stubs.course.mockResolvedValue({ code: "CPSC_V 310", title: "Algorithms", credits: 3 });
+
+  const exact = await executeTool("search", { query: "CPSC 310", type: "course" }, client);
+  expect(exact.result.note).toContain(note);
+
+  stubs.courses.mockResolvedValue({
+    courses: [{ code: "CPSC_V 310", title: "Algorithms", credits: 3 }],
+    note,
+  });
+  const ordinary = await executeTool("search", { query: "algorithms", type: "course" }, client);
+  expect(ordinary.result.note).toContain(note);
+});
+
+it("rejects unsupported course prerequisite filters instead of ignoring them", async () => {
+  for (const filter of ["prereqs:some", "no_prereqs:false"]) {
+    stubs.courses.mockClear();
+    const out = await executeTool("search", { query: "algorithms", type: "course", filter }, client);
+    expect(out.error).toBe(true);
+    expect(String(out.result.error)).toMatch(/supports only/);
+    expect(stubs.courses).not.toHaveBeenCalled();
+  }
+
+  stubs.courses.mockClear().mockResolvedValue({ courses: [] });
+  const valid = await executeTool("search", { query: "algorithms", type: "course", filter: "prereqs:none" }, client);
+  expect(valid.error).toBeUndefined();
+  expect(stubs.courses.mock.calls.some(([input]) => input.has_no_prereqs === true)).toBe(true);
+});
+
 it("checks a faculty filter against the exact course session record", async () => {
   stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => ({
     code: course_code.replace(" ", "_V "),
@@ -688,7 +817,7 @@ it("checks a faculty filter against the exact course session record", async () =
   expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["c:CPSC 110"]);
 });
 
-it("does not retry a filter that needs query words or an unknown course sort", async () => {
+it("does not retry a filter that needs query words and rejects an unknown course sort", async () => {
   stubs.costs.mockRejectedValue(new Error("No fees matched"));
   const cost = await executeTool(
     "search",
@@ -699,10 +828,11 @@ it("does not retry a filter that needs query words or an unknown course sort", a
   expect(cost.result.note).toContain("No matches");
   expect(stubs.costs).toHaveBeenCalledTimes(1);
 
-  stubs.courses.mockRejectedValue(new Error('No courses matched "x"'));
+  stubs.courses.mockClear().mockRejectedValue(new Error('No courses matched "x"'));
   const course = await executeTool("search", { query: "x", type: "course", sort: "bogus" }, client);
-  expect(course.result.results).toEqual([]);
-  expect(stubs.courses).toHaveBeenCalledTimes(1);
+  expect(course.error).toBe(true);
+  expect(String(course.result.error)).toContain("Unknown course sort");
+  expect(stubs.courses).not.toHaveBeenCalled();
 });
 
 it("returns every named course by default and applies filters and sorts to exact matches", async () => {
@@ -753,6 +883,54 @@ it("returns every named course by default and applies filters and sorts to exact
   ]);
 });
 
+it("sorts and filters exact courses by the pooled average", async () => {
+  stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => ({
+    code: course_code.replace(" ", "_V "),
+    title: `Course ${course_code}`,
+    credits: 3,
+    grade_avg: 95,
+  }));
+  stubs.courses.mockResolvedValue({
+    courses: [{ code: "CPSC_V 210", title: "Software Construction", credits: 4, grade_avg: 80 }],
+  });
+  const gradesClient = {
+    index: (name: string) => ({
+      search: async () => ({
+        hits: name === "grades" ? [{ avg: 70, enrolled: 10 }] : [],
+        estimatedTotalHits: name === "grades" ? 1 : 0,
+      }),
+    }),
+    multiSearch: async () => ({ hits: [], results: [] }),
+  } as unknown as SearchClient;
+
+  const sorted = await executeTool(
+    "search",
+    { query: "CPSC 110 software", type: "course", sort: "grade_avg_desc" },
+    gradesClient,
+  );
+  const results = sorted.result.results as { ref: string; grade_avg?: number }[];
+  expect(results.map((result) => result.ref)).toEqual(["c:CPSC 210", "c:CPSC 110"]);
+  expect(results.find((result) => result.ref === "c:CPSC 110")?.grade_avg).toBe(70);
+
+  const filtered = await executeTool(
+    "search",
+    { query: "CPSC 110", type: "course", filter: "min_avg:75" },
+    gradesClient,
+  );
+  expect((filtered.result.results as { ref: string }[]).some((result) => result.ref === "c:CPSC 110")).toBe(false);
+  expect(String(filtered.result.note)).toContain("CPSC 110 did not match the search filters.");
+});
+
+it("keeps warnings from the first query when a structured fallback runs", async () => {
+  stubs.courses
+    .mockResolvedValueOnce({ courses: [], note: "First query warning" })
+    .mockResolvedValueOnce({ courses: [{ code: "CPSC_V 110", title: "Computation" }], note: "Fallback warning" });
+  const out = await executeTool("search", { query: "zzzz", type: "course", sort: "code" }, client);
+  expect((out.result.results as unknown[]).length).toBe(1);
+  expect(String(out.result.note)).toContain("First query warning");
+  expect(String(out.result.note)).toContain("Fallback warning");
+});
+
 it("pages through course search and says where the 50-course cap stops it", async () => {
   const first = await executeTool("search", { query: "cpsc", type: "course" }, client);
   expect(stubs.courses).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 6 }), client, undefined);
@@ -767,6 +945,152 @@ it("pages through course search and says where the 50-course cap stops it", asyn
   const past = await executeTool("search", { query: "cpsc", type: "course", offset: 60 }, client);
   expect(stubs.courses).not.toHaveBeenCalled();
   expect(String(past.result.note)).toContain("past the end");
+});
+
+it("strips event filler words without depending on case", async () => {
+  stubs.events.mockResolvedValue({ events: [{ id: 1, title: "Concert" }] });
+  const out = await executeTool("search", { query: "Campus events this weekend", type: "event" }, client);
+  expect(stubs.events).toHaveBeenCalledWith(expect.objectContaining({ query: undefined }), client, undefined);
+  expect((out.result.results as { ref: string }[])[0].ref).toBe("e:1");
+});
+
+it("warns when a supplemental place or food lookup fails", async () => {
+  stubs.places.mockResolvedValue({ places: [{ id: "VPOI1", name: "Cafe" }] });
+  stubs.food.mockRejectedValue(new Error("food unavailable"));
+  const place = await executeTool("search", { query: "coffee", type: "place" }, client);
+  expect((place.result.results as unknown[]).length).toBeGreaterThan(0);
+  expect(String(place.result.note)).toContain("Food lookup failed");
+
+  stubs.food.mockResolvedValue({ places: [{ id: "f1", name: "Food Place" }] });
+  stubs.places.mockRejectedValue(new Error("places unavailable"));
+  const food = await executeTool("search", { query: "coffee", type: "food" }, client);
+  expect((food.result.results as unknown[]).length).toBe(1);
+  expect(String(food.result.note)).toContain("Place lookup failed");
+});
+
+it("notes a failed related-page lookup when the typed search still has results", async () => {
+  stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 110", title: "Computation" }] });
+  const failingPages = {
+    index: () => ({ search: async () => ({ hits: [], estimatedTotalHits: 0 }) }),
+    multiSearch: async () => {
+      throw new Error("pages unavailable");
+    },
+  } as unknown as SearchClient;
+  const out = await executeTool("search", { query: "algorithms", type: "course" }, failingPages);
+  expect((out.result.results as unknown[]).length).toBe(1);
+  expect(String(out.result.note)).toContain("Related page search failed");
+});
+
+it("rejects cost constraints the chosen kind cannot apply and wires the fees student filter", async () => {
+  stubs.costs.mockClear().mockResolvedValue({ kind: "fees", fees: [] });
+  const fees = await executeTool(
+    "search",
+    { query: "U-Pass", type: "cost", filter: "kind:fees student:international" },
+    client,
+  );
+  expect(fees.error).toBeUndefined();
+  expect(stubs.costs).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "fees", fees_student_type: "international" }),
+    client,
+    undefined,
+  );
+});
+
+it("maps space constraints to bookable room availability and marks it cardless", async () => {
+  stubs.study.mockResolvedValue({
+    kind: "bookable",
+    date: "2026-12-07",
+    rooms: [
+      {
+        eid: 461,
+        room: "461",
+        location: "Koerner Library",
+        capacity: 10,
+        url: "https://libcal.example/461",
+        free: [{ start: "2026-12-07 10:00:00", end: "2026-12-07 11:00:00", minutes: 60 }],
+      },
+    ],
+  });
+  const out = await executeTool("search", { query: "study", type: "space", filter: "minutes:60" }, client);
+  expect(out.error).toBeUndefined();
+  expect(stubs.study).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "bookable", min_minutes: 60 }),
+    client,
+    undefined,
+  );
+  const result = (out.result.results as { ref: string; title?: string; free?: unknown[] }[])[0];
+  expect(result).toMatchObject({ ref: "s:bookable/461", title: "461", kind: "bookable", date: "2026-12-07" });
+  expect(result.free).toHaveLength(1);
+
+  const shown = await executeTool("show", { refs: [result.ref] }, client);
+  expect(stubs.widget).not.toHaveBeenCalled();
+  expect(String((shown.result.not_shown as string[])[0])).toContain("bookable room availability has no card");
+});
+
+it("rejects unsupported, malformed, or inapplicable search arguments", async () => {
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ query: "algorithms", type: "course", filter: "level:abc" }, /must be a number/],
+    [{ query: "study", type: "space", filter: "capacity:abc" }, /must be a number/],
+    [{ query: "tuition", type: "cost", filter: "year:abc" }, /must be a number/],
+    [{ query: "tuition", type: "cost", filter: "student:foo" }, /domestic or international/],
+    [{ query: "tuition", type: "cost", filter: "student:domestic student_type:international" }, /conflict/],
+    [{ query: "x", type: "person", filter: "subject:CPSC" }, /does not work/],
+    [{ query: "x", type: "page", filter: "not a filter" }, /not a key:value pair/],
+    [{ query: "x", type: "place", filter: "ev:false" }, /not supported/],
+    [{ query: "x", type: "parking", filter: "ev:false" }, /not supported/],
+    [{ query: "x", type: "course", sort: "bogus" }, /Unknown course sort/],
+    [{ query: "x", type: "place", sort: "grade_avg_desc" }, /sort only works/],
+    [{ query: "x", type: "building", near: "ICCS" }, /near does not work/],
+    [{ query: "x", type: "building", date: "2026-01-01" }, /date does not work/],
+    [{ query: "x", type: "course", match: "exact" }, /match only works/],
+    [
+      { query: "first year cost", type: "cost", filter: "student:international" },
+      /only work with kind "tuition" or "fees"/,
+    ],
+    [{ query: "tuition", type: "cost", filter: "kind:living year:2026" }, /year.*only works with kind "tuition"/],
+    [{ query: "study", type: "space", filter: "kind:informal minutes:60" }, /need filter kind:bookable/],
+    [{ query: "study", type: "space", filter: "kind:bookable type:classroom" }, /type.*only works with kind:informal/],
+    [{ query: "study", type: "space", filter: "kind:foo" }, /must be informal or bookable/],
+    [{ query: "study", type: "space", filter: "type:lab" }, /"classroom" or "study space"/],
+    [{ query: "x", type: "page", offset: 101 }, /at most 100/],
+  ];
+  for (const [input, pattern] of cases) {
+    const out = await executeTool("search", input, client);
+    expect(out.error, JSON.stringify(input)).toBe(true);
+    expect(String(out.result.error), JSON.stringify(input)).toMatch(pattern);
+  }
+});
+
+it("reports a missing page without hiding a missing index", async () => {
+  const missingDoc = Object.assign(new Error("Document `x` not found"), { code: "document_not_found" });
+  const missingDocClient = {
+    index: () => ({
+      getDocument: async () => {
+        throw missingDoc;
+      },
+    }),
+  } as unknown as SearchClient;
+  const page = await executeTool("get", { ref: "d:page/x" }, missingDocClient);
+  expect(page.error).toBe(true);
+  expect(String(page.result.error)).toContain('No page for "d:page/x"');
+
+  const missingIndex = Object.assign(new Error("Index `pages` not found"), { code: "index_not_found" });
+  const missingIndexClient = {
+    index: () => ({
+      getDocument: async () => {
+        throw missingIndex;
+      },
+    }),
+  } as unknown as SearchClient;
+  const failed = await executeTool("get", { ref: "d:page/x" }, missingIndexClient);
+  expect(failed.error).toBe(true);
+  expect(String(failed.result.error)).toContain("Index `pages` not found");
+  expect(String(failed.result.error)).not.toContain("No page for");
+
+  const direct = await executeTool("get", { ref: "f:1" }, missingIndexClient);
+  expect(direct.error).toBe(true);
+  expect(String(direct.result.error)).toContain("Index `pages` not found");
+  expect(String(direct.result.error)).not.toContain("Nothing more to read");
 });
 
 it("answers search arguments of the wrong type with a clear error", async () => {

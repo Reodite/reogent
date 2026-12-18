@@ -274,16 +274,23 @@ export const costs: DatasetModule = {
           }
           case "fees": {
             if (!input.query) throw new Error("kind 'fees' requires query");
-            const filter = input.fees_student_type
-              ? `student_type = '${String(input.fees_student_type).toLowerCase()}'`
-              : undefined;
-            let res = await search.index("student_fees").search(String(input.query), { filter, limit: 20 });
-            // Fees that apply to everyone (e.g. U-Pass) carry no student_type,
-            // so a type filter can hide them — retry unfiltered on empty.
-            if (res.hits.length === 0 && filter) {
-              res = await search.index("student_fees").search(String(input.query), { limit: 20 });
+            const query = String(input.query);
+            const wanted = input.fees_student_type ? String(input.fees_student_type).toLowerCase() : undefined;
+            let hits: unknown[];
+            if (wanted) {
+              // Fees that apply to everyone (e.g. U-Pass) carry no student_type; include
+              // those alongside the requested type without returning the other type.
+              const [typed, general] = await Promise.all([
+                search.index("student_fees").search(query, {
+                  filter: `student_type = '${wanted}'`,
+                  limit: 20,
+                }),
+                search.index("student_fees").search(query, { filter: "student_type IS NULL", limit: 20 }),
+              ]);
+              hits = [...typed.hits, ...general.hits].slice(0, 20);
+            } else {
+              hits = (await search.index("student_fees").search(query, { limit: 20 })).hits;
             }
-            const hits = res.hits;
             if (hits.length === 0) throw new Error(`No student fees matched "${input.query}"`);
             const asOf = await getIndexFreshness("student_fees");
             return {

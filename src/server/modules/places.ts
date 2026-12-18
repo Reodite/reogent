@@ -183,13 +183,14 @@ export const places: DatasetModule = {
         if (results.length === 0) throw new Error(`No ${isParking ? "parking facilities" : "places"} matched`);
         const key = isParking ? "parking" : "places";
         const asOf = isParking ? await getIndexFreshness("parking") : null;
+        const notes = [
+          keywordDropped ? `No match for "${queryText}"; showing all matching places sorted by distance.` : undefined,
+          truncated_before_sort ? "Many matches exist; nearest results may be approximate." : undefined,
+        ].filter((note): note is string => !!note);
         return {
           ...(near ? { near_building: near.code } : {}),
           ...(asOf ? { rates_as_of: asOf } : {}),
-          ...(keywordDropped
-            ? { note: `No match for "${queryText}"; showing all matching places sorted by distance.` }
-            : {}),
-          ...(truncated_before_sort ? { note: "Many matches exist; nearest results may be approximate." } : {}),
+          ...(notes.length ? { note: notes.join(" ") } : {}),
           [key]: results,
         };
       },

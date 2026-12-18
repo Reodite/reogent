@@ -8,7 +8,7 @@ import type { StudentProfile } from "@/src/shared/profile";
 import { CLEARED_TOOL_RESULT, isClearedToolResult } from "@/src/shared/user-data-schemas";
 import { contextNote, systemPrompt, type RecordState } from "./prompt";
 import { CitationMap, CitationStream, recordsIn } from "./refs";
-import { EDIT_PLAN_SPEC, executeTool, TOOL_SPECS, type Student, type ToolOutcome } from "./tools";
+import { EDIT_PLAN_SPEC, executeTool, isShowableRef, TOOL_SPECS, type Student, type ToolOutcome } from "./tools";
 import type { StudentRecords } from "./user";
 
 /** Limits runaway tool loops; normal turns use far fewer steps. */
@@ -26,8 +26,6 @@ const HISTORY_STEP = 4;
 export const HISTORY_CUT_NOTE = "[Earlier messages in this chat were left out to save space.]";
 const TOOL_TIMEOUT_MS = 30_000;
 const CLEARED = CLEARED_TOOL_RESULT;
-const SHOWABLE_REF = /^[cgbpzsektr]:/;
-const NOT_SHOWABLE_REF = /^p:hours\//;
 const TOOL_TURN_NOTES = [
   'Batch all needed get and show calls together next: call get only when these results lack a fact or to read a promising page in pages, and call show once for every structured ref you mention; never send get and show in separate turns. If these results already answer, call show once now for mentioned structured refs and then answer; if no card is needed, answer now. Make another search only if a required fact is missing and these results found a relevant record, or if a result has an error or missing-match note that a corrected query can fix, and never repeat a query with another type. If these results do not answer the question and related pages do not answer it, say "I don\'t know" and show no record that does not answer it; otherwise answer with citations after required cards are shown.',
   'If these results support the answer, call show once for any structured refs you mention not yet shown, then answer with citations, including for facts from earlier answers. Do not repeat a tool call. Do not show a ref already shown; if all mentioned refs are shown, answer now. Make another lookup only if a required fact is still missing and these results found a relevant record, or if a result has an error or missing-match note that a corrected query can fix, and batch all needed get and show calls together next; if these results do not answer the question, say "I don\'t know" and show no record that does not answer it.',
@@ -358,7 +356,7 @@ export async function* streamAgent(messages: ChatMessage[], deps: Deps): AsyncGe
             : recordsIn(outcome.result)
                 .filter((record) => record.found !== false)
                 .map((record) => String(record.ref))
-                .filter((item) => SHOWABLE_REF.test(item) && !NOT_SHOWABLE_REF.test(item)),
+                .filter((item) => isShowableRef(item)),
         ),
       ),
     ];

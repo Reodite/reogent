@@ -194,7 +194,7 @@ it("retries a typed search without free text while keeping filters and sort", as
   expect(out.pages).toBeUndefined();
 });
 
-it("does not use an empty query for page, unconstrained, or unsupported filter searches", async () => {
+it("rejects unsupported filters instead of searching with an empty query", async () => {
   const queries: string[] = [];
   const pageClient = {
     multiSearch: async (request: { federation?: unknown; queries?: { q?: string }[] }) => {
@@ -202,7 +202,11 @@ it("does not use an empty query for page, unconstrained, or unsupported filter s
       return request.federation ? { hits: [] } : { results: [] };
     },
   } as unknown as SearchClient;
-  await search({ query: "no such page", type: "page", filter: "category:parking", sort: "average_desc" }, pageClient);
+  const page = await search(
+    { query: "no such page", type: "page", filter: "category:parking", sort: "average_desc" },
+    pageClient,
+  );
+  expect(page.error).toBeTruthy();
   expect(queries).not.toContain("");
 
   const typedQueries: string[] = [];
@@ -219,9 +223,9 @@ it("does not use an empty query for page, unconstrained, or unsupported filter s
   await search({ query: "no such course", type: "course" }, typedClient);
   expect(typedQueries).toEqual(["such"]);
 
-  await search({ query: "no such person", type: "person", filter: "subject:CPSC" }, typedClient);
-  expect(typedQueries).toHaveLength(2);
-  expect(typedQueries.every(Boolean)).toBe(true);
+  const person = await search({ query: "no such person", type: "person", filter: "subject:CPSC" }, typedClient);
+  expect(person.error).toBeTruthy();
+  expect(typedQueries).toEqual(["such"]);
 });
 
 it("adds related page matches beside a typed search result", async () => {
@@ -534,6 +538,77 @@ it("bounds the base page query and keeps base hits when a focused probe fails", 
     queries: { q?: string }[];
   };
   expect(base.queries[0].q).toBe("campus parking permit rules");
+  expect(String(out.note)).toContain("Some page probes failed");
+});
+
+it("pages through page results beyond the base pool and reports past-end offsets", async () => {
+  const all = Array.from({ length: 80 }, (_, i) => ({
+    id: i,
+    title: `Testing page ${i}`,
+    text: "testing",
+    url: `https://example.com/${i}`,
+  }));
+  const limits: number[] = [];
+  const client = {
+    multiSearch: async (request: { federation?: { limit: number } }) => {
+      if (!request.federation) return { results: [] };
+      limits.push(request.federation.limit);
+      return {
+        hits: all.slice(0, request.federation.limit).map((hit) => ({ ...hit, _formatted: { text: hit.text } })),
+        estimatedTotalHits: all.length,
+      };
+    },
+  } as unknown as SearchClient;
+
+  const page = await search({ query: "testing", type: "page", offset: 60, limit: 5 }, client);
+  expect(limits).toContain(66);
+  expect((page.results as unknown[]).length).toBe(5);
+  expect(page.more).toBe("offset 65");
+
+  const past = await search({ query: "testing", type: "page", offset: 80, limit: 5 }, client);
+  expect(past.results).toEqual([]);
+  expect(String(past.note)).toContain("Offset 80 is past the 80 matches returned");
+  expect(String(past.note)).not.toContain("No matches");
+});
+
+it("errors instead of returning no matches when page probes fail with no base hits", async () => {
+  const client = {
+    multiSearch: async (request: { federation?: unknown; queries?: { indexUid: string }[] }) => {
+      if (request.federation) return { hits: [] };
+      if (request.queries?.some((query) => query.indexUid === "documents" || query.indexUid === "pages"))
+        throw new Error("probe unavailable");
+      return { results: [] };
+    },
+  } as unknown as SearchClient;
+  await expect(search({ query: "parking permit rules apply campus" }, client)).rejects.toThrow("probe unavailable");
+});
+
+it("reports an error instead of no matches when both untyped search lanes fail", async () => {
+  const client = {
+    multiSearch: async () => {
+      throw new Error("search unavailable");
+    },
+  } as unknown as SearchClient;
+  await expect(search({ query: "parking permit" }, client)).rejects.toThrow("search unavailable");
+});
+
+it("marks untyped results incomplete when one search lane fails", async () => {
+  const client = {
+    multiSearch: async (request: { federation?: unknown }) => {
+      if (request.federation) throw new Error("pages unavailable");
+      return {
+        results: [
+          {
+            indexUid: "buildings",
+            hits: [{ code: "ICCS", name: "ICICS", aliases: [], lat: 49.26, lon: -123.25 }],
+          },
+        ],
+      };
+    },
+  } as unknown as SearchClient;
+  const out = await search({ query: "parking permit" }, client);
+  expect((out.results as { ref: string }[])[0].ref).toBe("b:ICCS");
+  expect(String(out.note)).toContain("Some search sources failed");
 });
 
 it("searches programs with focused query windows and ranks name matches first", async () => {

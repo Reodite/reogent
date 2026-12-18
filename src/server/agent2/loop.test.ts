@@ -138,6 +138,10 @@ it("lists showable refs in turn state but leaves not-found records out", async (
     result: {
       results: [
         { ref: "t:tuition|none|", found: false },
+        { ref: "t:fees|meal plan|" },
+        { ref: "t:tuition|arts||2026" },
+        { ref: "p:hours/Koerner Library" },
+        { ref: "t:tuition|arts|domestic|2026" },
         { ref: "g:123", name: "Program" },
       ],
     },
@@ -150,7 +154,10 @@ it("lists showable refs in turn state but leaves not-found records out", async (
     .mockImplementationOnce(async function* (req) {
       const note = req.messages.at(-1)?.content.at(-1)?.text ?? "";
       expect(note).toContain("g:123");
-      expect(note).not.toContain("t:tuition");
+      expect(note).toContain("t:tuition|arts|domestic|2026");
+      expect(note).not.toContain("t:tuition|none");
+      expect(note).not.toContain("t:fees");
+      expect(note).not.toContain("p:hours");
       yield { type: "text", delta: "Answer." };
       yield { type: "stop", reason: "end_turn" };
     });
