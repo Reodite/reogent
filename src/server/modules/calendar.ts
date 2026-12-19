@@ -102,7 +102,10 @@ export const calendar: DatasetModule = {
         },
       },
       async execute(input, search) {
-        const filter = input.kind ? `kind = ${filterValue(String(input.kind))}` : undefined;
+        const kind = input.kind === undefined ? undefined : String(input.kind).trim().toLowerCase();
+        if (kind !== undefined && kind !== "academic" && kind !== "holiday")
+          throw new Error('kind must be "academic" or "holiday"');
+        const filter = kind ? `kind = ${filterValue(kind)}` : undefined;
         const queryText = input.query ? String(input.query) : "";
         const res = await search.index("key_dates").search(queryText, {
           filter,

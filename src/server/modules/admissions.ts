@@ -145,16 +145,15 @@ export const admissions: DatasetModule = {
         const filters: string[] = [];
         if (input.degree) filters.push(`degrees = ${filterValue(String(input.degree))}`);
         const limit = Math.min(Number(input.limit) || 10, 30);
-        let res = await search.index("admission_programs").search(query, {
+        const res = await search.index("admission_programs").search(query, {
           filter: filters.length > 0 ? filters.join(" AND ") : undefined,
           limit,
         });
-        // A degree value that matches no program degree still falls back to query matches.
-        if (res.hits.length === 0 && input.degree) {
-          res = await search.index("admission_programs").search(query, { limit });
-        }
         const hits = res.hits;
-        if (hits.length === 0) throw new Error(`No UBC programs matched "${query}"`);
+        if (hits.length === 0)
+          throw new Error(
+            `No UBC programs matched "${query}"${input.degree ? ` with degree "${String(input.degree)}"` : ""}`,
+          );
         return {
           programs: hits.map((h) => {
             const p = h as unknown as AdmissionProgramDoc;

@@ -4,6 +4,12 @@ import { stripHtml } from "./html";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+function isRealDate(value: string): boolean {
+  if (!ISO_DATE.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 export interface EventDoc {
   id: string;
   title: string;
@@ -153,7 +159,7 @@ export const events: DatasetModule = {
         ] as const) {
           if (input[key] === undefined) continue;
           const date = String(input[key]);
-          if (!ISO_DATE.test(date)) throw new Error(`${key} must be YYYY-MM-DD`);
+          if (!isRealDate(date)) throw new Error(`${key} must be a valid YYYY-MM-DD date`);
           params[name] = key === "to_date" ? `${date} 23:59:59` : date;
         }
         if (input.query) params.search = String(input.query);

@@ -43,7 +43,7 @@ export const TOOL_SPECS: ToolSpec[] = [
           filter: {
             type: "string",
             description:
-              "key:value pairs; quote values with spaces. Accepted keys by type: course subject, level, credits, term, faculty, session, prereqs:none, no_prereqs:true, min_avg, max_avg; program degree (use the full degree name in quotes); place and parking category, ev, accessible, motorcycle, bike; space kind (informal or bookable), type, capacity, minutes, room, building; event category; date kind; cost kind, student or student_type, year (year only for kind:tuition; student only for kind:tuition or kind:fees). Other keys or unsupported values fail.",
+              "key:value pairs; quote values with spaces. Accepted keys by type: course subject, level, credits, term, faculty, session, prereqs:none, no_prereqs:true, min_avg, max_avg; program degree (use the full degree name in quotes); place and parking category, ev, accessible, motorcycle, bike (parking flags require type parking or category:parking); space kind (informal or bookable), type, capacity, minutes, room, building (type requires kind:informal; minutes and room require kind:bookable); event category; date kind (academic or holiday); cost kind, student or student_type, year (year only for kind:tuition; student only for kind:tuition or kind:fees). Other keys or unsupported values fail.",
           },
           sort: {
             type: "string",

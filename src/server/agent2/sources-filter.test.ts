@@ -3,7 +3,6 @@
 import { expect, it } from "vitest";
 import type { SearchClient } from "../core/types";
 import { admissions } from "../modules/admissions";
-import { calendar } from "../modules/calendar";
 import { courses } from "../modules/courses";
 import { places } from "../modules/places";
 
@@ -29,7 +28,6 @@ const EVIL = "x' OR kind = 'y";
 
 it.each([
   [courses, "find_courses", { query: "data", term: EVIL }],
-  [calendar, "get_key_dates", { kind: EVIL }],
   [admissions, "find_programs", { query: "science", degree: EVIL }],
   [places, "find_places", { category: EVIL }],
 ] as const)("escapes a quote in a %#th module's filter value", async (mod, name, input) => {

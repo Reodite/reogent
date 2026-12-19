@@ -842,6 +842,15 @@ describe("find_places", () => {
     expect(search.calls().poi ?? 0).toBe(1);
   });
 
+  it("rejects parking flags without the parking category", async () => {
+    const tool = places.tools.find((t) => t.spec.name === "find_places")!;
+    const search = fakeSearch({ poi: [], parking: [] });
+    await expect(tool.execute({ query: "cafe", ev_charging: true }, search)).rejects.toThrow(
+      /Parking filters require category "parking"/,
+    );
+    expect(search.calls().poi ?? 0).toBe(0);
+  });
+
   it("keeps both the keyword fallback note and the nearby approximation note", async () => {
     const tool = places.tools.find((t) => t.spec.name === "find_places")!;
     const poi = Array.from({ length: 500 }, (_, i) => ({
@@ -922,16 +931,15 @@ describe("find_programs", () => {
     expect(out.programs.map((p) => p.name)).toEqual(["CS"]);
   });
 
-  it("retries without the degree filter when no program has the requested degree", async () => {
+  it("does not drop a degree filter when no program has the requested degree", async () => {
     const tool = admissions.tools.find((t) => t.spec.name === "find_programs")!;
     const search = fakeSearch({
       admission_programs: [{ id: 1, name: "CS", summary: "s", degrees: ["Bachelor of Science"], url: "" }],
     });
-    const out = (await tool.execute({ query: "cs", degree: "Engineering" }, search)) as {
-      programs: { name: string }[];
-    };
-    expect(out.programs.map((p) => p.name)).toEqual(["CS"]);
-    expect(search.searchCalls()).toHaveLength(2);
+    await expect(tool.execute({ query: "cs", degree: "Engineering" }, search)).rejects.toThrow(
+      /No UBC programs matched/,
+    );
+    expect(search.searchCalls()).toHaveLength(1);
   });
 });
 
@@ -1031,6 +1039,7 @@ describe("find_events", () => {
     const tool = events.tools.find((t) => t.spec.name === "find_events")!;
     const fetchMock = stubEvents([row]);
     await expect(tool.execute({ from_date: "next week" }, fakeSearch({}))).rejects.toThrow(/YYYY-MM-DD/);
+    await expect(tool.execute({ from_date: "2026-02-31" }, fakeSearch({}))).rejects.toThrow(/YYYY-MM-DD/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -1053,6 +1062,11 @@ describe("get_key_dates", () => {
     });
     const out = (await tool.execute({ kind: "holiday" }, search)) as { dates: { name: string }[] };
     expect(out.dates.map((d) => d.name)).toEqual(["New Year"]);
+  });
+
+  it("rejects an unknown kind", async () => {
+    const tool = calendar.tools.find((t) => t.spec.name === "get_key_dates")!;
+    await expect(tool.execute({ kind: "foo" }, fakeSearch({}))).rejects.toThrow(/academic.*holiday/);
   });
 });
 

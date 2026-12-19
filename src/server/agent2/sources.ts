@@ -207,6 +207,7 @@ const COST_KINDS = new Set(["tuition", "estimate", "living", "fees", "housing"])
 const SPACE_KINDS = new Set(["informal", "bookable"]);
 const SPACE_TYPES = new Set(["classroom", "study space"]);
 const STUDENT_TYPES = new Set(["domestic", "international"]);
+const CALENDAR_KINDS = new Set(["academic", "holiday"]);
 const NEAR_TYPES = new Set<RecordType>(["place", "parking", "food", "space"]);
 const DATE_TYPES = new Set<RecordType>(["event", "hours", "space"]);
 
@@ -252,6 +253,11 @@ function validateFilter(type: RecordType, filter: Record<string, string>): strin
       return 'Space filter "kind" must be informal or bookable.';
     if (type === "space" && key === "type" && !SPACE_TYPES.has(value.toLowerCase()))
       return 'Space filter "type" must be "classroom" or "study space".';
+    if (type === "date" && key === "kind" && !CALENDAR_KINDS.has(value.toLowerCase()))
+      return 'Date filter "kind" must be "academic" or "holiday".';
+    if (key === "year" && !/^(?:19|20)\d{2}$/.test(value)) return 'Filter "year" must be a four-digit year.';
+    if (type === "place" && BOOLEAN_FILTER_KEYS.has(key) && filter.category?.trim().toLowerCase() !== "parking")
+      return `Filter "${key}" only works with parking; use type "parking" or filter category:parking.`;
   }
   if (type === "cost") {
     const student = filter.student?.trim().toLowerCase();
@@ -282,6 +288,22 @@ function dateRange(date?: string): { from?: string; to?: string } {
   if (!date) return {};
   const [from, to] = date.split(/\.\.|\s+to\s+|\//).map((s) => s.trim());
   return { from, to: to || from };
+}
+
+function isRealDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/** Validates the date argument as real calendar dates, allowing one range for events. */
+function validateDateArgument(type: RecordType, date: string): string | undefined {
+  const parts = type === "event" ? date.split(/\.\.|\s+to\s+|\//).map((s) => s.trim()) : [date];
+  if (parts.length > 2 || !parts.every(isRealDate))
+    return type === "event"
+      ? "date must be one or two valid YYYY-MM-DD dates, such as 2026-08-01 or 2026-08-01..2026-09-01."
+      : "date must be a valid YYYY-MM-DD date.";
+  return undefined;
 }
 
 /** Search records plus requested course codes that were missing or failed the filters. */
@@ -424,8 +446,13 @@ function sortExactCourses(courses: Rec[], sort: string | undefined): Rec[] {
 }
 
 // A student-type word needs a student or cost context, so program names like "International Economics" keep their wording.
-const STUDENT_TYPE_MENTION =
-  /\b(?:international|domestic)\b(?=\s+(?:students?|undergrad(?:uate)?s?|tuition|fees?|rates?|cohorts?|applicants?)\b)|\b(?:domestic|international)\s*(?:and|or|\/|vs\.?|versus)\s*(?:international|domestic)\b(?=\s+(?:students?|undergrad(?:uate)?s?|tuition|fees?|rates?)\b)|\b(?:tuition|fees?|rates?|costs?|cohorts?)\s+(?:(?:for|of|to)\s+)?(?:an?\s+)?(?:international|domestic)\b(?=\s*(?:[?.!,;]|$)|\s+(?:for\b|(?:in\s+)?20\d{2}\b))|\b(?:tuition|fees?|rates?|costs?|cohorts?)\s+(?:(?:for|of|to)\s+)?(?:an?\s+)?(?:domestic|international)\s*(?:and|or|\/|vs\.?|versus)\s*(?:international|domestic)\b(?=\s*(?:[?.!,;]|$)|\s+(?:for\b|(?:in\s+)?20\d{2}\b))/gi;
+const STUDENT_NOUN = "(?:students?|undergrad(?:uate)?s?|tuition|fees?|rates?|cohorts?|applicants?)";
+const COST_NOUN = "(?:tuition|fees?|rates?|costs?|cohorts?)";
+const TRAILING_CONTEXT = "(?=\\s*(?:[?.!,;]|$)|\\s+(?:for\\b|(?:in\\s+)?20\\d{2}\\b))";
+const STUDENT_TYPE_MENTION = new RegExp(
+  `\\b(?:international|domestic)\\s+${STUDENT_NOUN}\\b|\\b(?:domestic|international)\\s*(?:and|or|\\/|vs\\.?|versus)\\s*(?:international|domestic)\\s+${STUDENT_NOUN}\\b|\\b${COST_NOUN}\\s+(?:(?:for|of|to)\\s+)?(?:an?\\s+)?(?:international|domestic)(?:\\s+${STUDENT_NOUN})?\\b${TRAILING_CONTEXT}|\\b${COST_NOUN}\\s+(?:(?:for|of|to)\\s+)?(?:an?\\s+)?(?:domestic|international)\\s*(?:and|or|\\/|vs\\.?|versus)\\s*(?:international|domestic)(?:\\s+${STUDENT_NOUN})?\\b${TRAILING_CONTEXT}`,
+  "gi",
+);
 
 /** Reads the student type a cost question states and masks that wording before matching a program name. */
 function studentTypeInQuery(query: string): {
@@ -463,6 +490,16 @@ export const HOURS_ID = "hours/";
 
 /** Bookable room results carry live availability and have no card or stored record. */
 export const BOOKABLE_SPACE_ID = "bookable/";
+
+/** Rows to request for the caller's page plus one lookahead row, capped at the tool limit. */
+function poolLimit(q: SearchInput, cap: number, base: number): { limit: number; capped: boolean } {
+  const wanted = (q.offset ?? 0) + (q.limit ?? 5) + 1;
+  return { limit: Math.min(cap, Math.max(base, wanted)), capped: wanted > cap };
+}
+
+function capNote(label: string, cap: number): string {
+  return `${label} lookups return at most ${cap} matches each; add filters or a narrower query to see more.`;
+}
 
 const SEARCHERS: Record<RecordType, Searcher> = {
   async course(q, f, s, _now, signal) {
@@ -555,13 +592,14 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     };
   },
   async program(q, f, s, _now, signal) {
+    const pool = poolLimit(q, 30, 20);
     const windows = queryWindows(q.query, { lengths: [2, 3], limit: 4 }).filter(
       (window) => window.toLowerCase() !== q.query.trim().toLowerCase(),
     );
     const queries = [...new Set([q.query, ...windows])];
     const batches = await Promise.all(
       queries.map((query) =>
-        run("find_programs", { query, degree: f.degree, limit: 20 }, s, signal).catch((error: unknown) => {
+        run("find_programs", { query, degree: f.degree, limit: pool.limit }, s, signal).catch((error: unknown) => {
           signal?.throwIfAborted();
           if (error instanceof Error && /^No UBC programs matched/.test(error.message)) return { programs: [] };
           throw error;
@@ -581,7 +619,10 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         if (!byId.has(String(item.ref))) byId.set(String(item.ref), item);
       }
     }
-    return rankProgramMatches([...byId.values()], q.query);
+    const ranked = rankProgramMatches([...byId.values()], q.query);
+    return pool.capped && ranked.length >= pool.limit
+      ? { records: ranked, notes: [capNote("Program", pool.limit)] }
+      : ranked;
   },
   async building(q, _f, s, _now, signal) {
     const query = keywords(q.query) || q.query;
@@ -601,6 +642,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const category = f.category?.trim().toLowerCase();
     const parking = category === "parking";
     const field = parking ? "parking" : "places";
+    const pool = poolLimit(q, 30, 20);
     const runPlaces = (query: string) =>
       run(
         "find_places",
@@ -612,7 +654,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
           accessible_stalls: isTrueFilter(f.accessible) || undefined,
           motorcycle: isTrueFilter(f.motorcycle) || undefined,
           bike_cage: isTrueFilter(f.bike) || undefined,
-          limit: 20,
+          limit: pool.limit,
         },
         s,
         signal,
@@ -688,11 +730,12 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     }
     const results: Rec[] = ((res[field] as Rec[]) ?? []).map(withRef(parking ? "z" : "p", "id"));
     const notes = typeof res.note === "string" && res.note.trim() ? [res.note] : [];
+    if (pool.capped && results.length >= pool.limit) notes.push(capNote(parking ? "Parking" : "Place", pool.limit));
     const output = (records: Rec[]): Rec[] | SearcherOutput => (notes.length ? { records, notes } : records);
     if (parking || !q.query.trim() || (category && category !== "cafe" && category !== "restaurant")) {
       return output(results);
     }
-    const food = await run("find_food", { query: q.query, near_building: q.near, limit: 20 }, s, signal).catch(
+    const food = await run("find_food", { query: q.query, near_building: q.near, limit: pool.limit }, s, signal).catch(
       (error: unknown) => {
         signal?.throwIfAborted();
         if (!(error instanceof Error && /^No /.test(error.message)))
@@ -703,18 +746,28 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     return output([...results, ...additionalRecords(food, new Set(results.map((r) => placeKey(r.name))))]);
   },
   async food(q, _f, s, _now, signal) {
-    const res = await run("find_food", { query: q.query || undefined, near_building: q.near, limit: 20 }, s, signal);
-    const foodResults: Rec[] = ((res.places as Rec[]) ?? []).map(withRef("f", "id"));
-    if (!q.query.trim()) return foodResults;
-    const notes: string[] = [];
-    const places = await run("find_places", { query: q.query, near_building: q.near, limit: 20 }, s, signal).catch(
-      (error: unknown) => {
-        signal?.throwIfAborted();
-        if (!(error instanceof Error && /^No /.test(error.message)))
-          notes.push("Place lookup failed; food results may be incomplete.");
-        return {} as Rec;
-      },
+    const pool = poolLimit(q, 30, 20);
+    const res = await run(
+      "find_food",
+      { query: q.query || undefined, near_building: q.near, limit: pool.limit },
+      s,
+      signal,
     );
+    const foodResults: Rec[] = ((res.places as Rec[]) ?? []).map(withRef("f", "id"));
+    const notes: string[] = [];
+    if (pool.capped && foodResults.length >= pool.limit) notes.push(capNote("Food", pool.limit));
+    if (!q.query.trim()) return notes.length ? { records: foodResults, notes } : foodResults;
+    const places = await run(
+      "find_places",
+      { query: q.query, near_building: q.near, limit: pool.limit },
+      s,
+      signal,
+    ).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      if (!(error instanceof Error && /^No /.test(error.message)))
+        notes.push("Place lookup failed; food results may be incomplete.");
+      return {} as Rec;
+    });
     const placeResults: Rec[] = ((places.places as Rec[]) ?? []).map(withRef("p", "id"));
     const results = q.near
       ? [...placeResults, ...additionalRecords(res, new Set(placeResults.map((r) => placeKey(r.name))), "f")]
@@ -728,6 +781,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
   async space(q, f, s, _now, signal) {
     const kind = f.kind?.trim().toLowerCase();
     const bookable = kind === "bookable" || !!q.date || f.minutes !== undefined || f.room !== undefined;
+    const pool = poolLimit(q, 30, 20);
     const res = await run(
       "find_study_spaces",
       {
@@ -739,14 +793,14 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         min_capacity: num(f.capacity),
         min_minutes: bookable ? num(f.minutes) : undefined,
         room: f.room?.trim() || undefined,
-        limit: 20,
+        limit: pool.limit,
       },
       s,
       signal,
     );
     if (res.kind === "bookable" || res.kind === "schedule") {
       const rooms = res.kind === "schedule" ? [res] : ((res.rooms as Rec[]) ?? []);
-      return rooms.map((room) => {
+      const records = rooms.map((room) => {
         const key =
           res.kind === "schedule" ? encodeURIComponent(String(room.room ?? "")) : String(room.eid ?? room.room ?? "");
         const { kind: _kind, ...rest } = room;
@@ -759,15 +813,23 @@ const SEARCHERS: Record<RecordType, Searcher> = {
           ...(res.fetched_at ? { fetched_at: res.fetched_at } : {}),
         };
       });
+      if (pool.capped && records.length >= pool.limit) return { records, notes: [capNote("Study space", pool.limit)] };
+      return records;
     }
-    return ((res.spaces as Rec[]) ?? []).map((r) => ({
+    const records = ((res.spaces as Rec[]) ?? []).map((r) => ({
       ...withRef("s", "id")(r),
       ...(res.kind ? { kind: res.kind } : {}),
     }));
+    return pool.capped && records.length >= pool.limit
+      ? { records, notes: [capNote("Study space", pool.limit)] }
+      : records;
   },
   async person(q, _f, s, _now, signal) {
-    const res = await run("find_person", { query: q.query, limit: 20 }, s, signal);
-    return ((res.people as Rec[]) ?? []).map(withRef("h", "id"));
+    const pool = poolLimit(q, 20, 20);
+    const records = (
+      ((await run("find_person", { query: q.query, limit: pool.limit }, s, signal)).people as Rec[]) ?? []
+    ).map(withRef("h", "id"));
+    return pool.capped && records.length >= pool.limit ? { records, notes: [capNote("Person", pool.limit)] } : records;
   },
   async event(q, f, s, _now, signal) {
     const { from, to } = dateRange(q.date);
@@ -777,6 +839,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       ),
     );
     const words = keywordWords(q.query).filter((word) => !filler.has(word.toLowerCase()));
+    const pool = poolLimit(q, 30, 30);
     const res = await run(
       "find_events",
       {
@@ -784,19 +847,29 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         from_date: from,
         to_date: to,
         category: f.category,
-        limit: 30,
+        limit: pool.limit,
       },
       s,
       signal,
     );
-    return ((res.events as Rec[]) ?? []).map((e) => ({
+    const records = ((res.events as Rec[]) ?? []).map((e) => ({
       ...withRef("e", "id")(e),
       text: String(e.text ?? "").slice(0, 200),
     }));
+    return pool.capped && records.length >= pool.limit ? { records, notes: [capNote("Event", pool.limit)] } : records;
   },
   async date(q, f, s, _now, signal) {
-    const res = await run("get_key_dates", { query: q.query || undefined, kind: f.kind, limit: 20 }, s, signal);
-    return ((res.dates as Rec[]) ?? []).map((d) => ({ ...withRef("k", "id")(d), url: d.source_url }));
+    const pool = poolLimit(q, 66, 20);
+    const res = await run(
+      "get_key_dates",
+      { query: q.query || undefined, kind: f.kind?.trim().toLowerCase(), limit: pool.limit },
+      s,
+      signal,
+    );
+    const records = ((res.dates as Rec[]) ?? []).map((d) => ({ ...withRef("k", "id")(d), url: d.source_url }));
+    return pool.capped && records.length >= pool.limit
+      ? { records, notes: [capNote("Key date", pool.limit)] }
+      : records;
   },
   async cost(q, f, s, now, signal, context) {
     const query = q.query;
@@ -866,8 +939,17 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     return [await lookup(student)];
   },
   async hours(q, _f, s, _now, signal) {
-    const res = await run("get_library_hours", { query: q.query || undefined, date: q.date, limit: 20 }, s, signal);
-    return ((res.branches as Rec[]) ?? []).map(hoursRecord);
+    const pool = poolLimit(q, 30, 20);
+    const res = await run(
+      "get_library_hours",
+      { query: q.query || undefined, date: q.date, limit: pool.limit },
+      s,
+      signal,
+    );
+    const records = ((res.branches as Rec[]) ?? []).map(hoursRecord);
+    return pool.capped && records.length >= pool.limit
+      ? { records, notes: [capNote("Library hours", pool.limit)] }
+      : records;
   },
   async page(q, _f, s, _now, signal) {
     return searchPages(q, s, signal);
@@ -1256,6 +1338,10 @@ export async function search(
   if (q.type) {
     if (near && !NEAR_TYPES.has(q.type)) return { error: `near does not work with type "${q.type}".` };
     if (date && !DATE_TYPES.has(q.type)) return { error: `date does not work with type "${q.type}".` };
+    if (date) {
+      const dateError = validateDateArgument(q.type, date);
+      if (dateError) return { error: dateError };
+    }
     if (sort && sort !== "relevance") {
       if (q.type !== "course") return { error: 'sort only works with type "course".' };
       if (!COURSE_SORTS.has(sort))
@@ -1301,9 +1387,9 @@ export async function search(
             query,
             limit,
             offset,
-            ...(q.near !== undefined ? { near } : {}),
-            ...(q.date !== undefined ? { date } : {}),
-            ...(q.sort !== undefined ? { sort } : {}),
+            near: near || undefined,
+            date: date || undefined,
+            sort: sort || undefined,
           },
           filter,
           s,
@@ -1667,6 +1753,10 @@ export async function get(
   if (prefix === "g") return getProgram(id, part, s, signal);
   if (prefix === "p" && id.startsWith(HOURS_ID))
     return getHours(decodePart(id.slice(HOURS_ID.length)), part, s, signal);
+  if (prefix === "s" && id.startsWith(BOOKABLE_SPACE_ID))
+    throw new Error(
+      `Bookable room availability for ${r} has no stored record; use the availability from the search result.`,
+    );
   if (prefix === "b") {
     const b = await run("find_building", { query: id }, s, signal);
     return compact({ ref: r, ...b }) as Rec;

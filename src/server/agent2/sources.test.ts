@@ -666,7 +666,7 @@ it("drops program hits that share no meaningful word with the query", async () =
   expect(out.note).toContain("No matches.");
 });
 
-it("filters admissions fallback programs by the requested degree", async () => {
+it("filters program hits by the requested degree even when the search returns extras", async () => {
   const programs = [
     { id: 621, name: "Computer Science (BA)", summary: "computing", degrees: ["Bachelor of Arts"], url: "" },
     { id: 623, name: "Computer Science (BSc)", summary: "computing", degrees: ["Bachelor of Science"], url: "" },
@@ -677,7 +677,7 @@ it("filters admissions fallback programs by the requested degree", async () => {
       search: async (query: string, opts?: { filter?: string }) => {
         if (name !== "admission_programs") return { hits: [] };
         queries.push({ query, filter: opts?.filter });
-        return opts?.filter ? { hits: [] } : { hits: programs };
+        return { hits: programs };
       },
     }),
     multiSearch: async () => ({ hits: [], results: [] }),
@@ -688,7 +688,8 @@ it("filters admissions fallback programs by the requested degree", async () => {
     client,
   );
   expect((matched.results as { ref: string }[]).map((result) => result.ref)).toEqual(["g:623"]);
-  expect(queries.some((call) => !call.filter)).toBe(true);
+  expect(queries.length).toBeGreaterThan(0);
+  expect(queries.every((call) => call.filter?.includes("Bachelor of Science"))).toBe(true);
 
   const unmatched = await search(
     { query: "Computer Science", type: "program", filter: 'degree:"Bachelor of Fine Arts"' },

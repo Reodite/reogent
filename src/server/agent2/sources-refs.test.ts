@@ -10,6 +10,8 @@ const stubs = vi.hoisted(() => ({
   course: vi.fn(),
   courses: vi.fn(),
   admission: vi.fn(),
+  programs: vi.fn(),
+  dates: vi.fn(),
   places: vi.fn(),
   food: vi.fn(),
   events: vi.fn(),
@@ -34,6 +36,8 @@ vi.mock("@/src/server/modules", () => {
           tool("get_course", stubs.course),
           tool("find_courses", stubs.courses),
           tool("get_admission_requirements", stubs.admission),
+          tool("find_programs", stubs.programs),
+          tool("get_key_dates", stubs.dates),
           tool("find_places", stubs.places),
           tool("find_food", stubs.food),
           tool("find_events", stubs.events),
@@ -65,6 +69,8 @@ beforeEach(() => {
   stubs.widget.mockReset().mockResolvedValue({ ok: true });
   stubs.course.mockReset().mockResolvedValue({ code: "CPSC_V 110", title: "Computation", grade_avg: 75 });
   stubs.prereq.mockReset().mockResolvedValue({ nodes: [] });
+  stubs.programs.mockReset().mockResolvedValue({ programs: [] });
+  stubs.dates.mockReset().mockResolvedValue({ dates: [] });
   stubs.food.mockReset().mockResolvedValue({ places: [] });
   stubs.events.mockReset().mockResolvedValue({ events: [] });
   stubs.study
@@ -471,6 +477,27 @@ it("recognizes a trailing student type after tuition", async () => {
     undefined,
   );
   expect((withProgram.result.results as { profile_used?: boolean }[])[0].profile_used).toBeUndefined();
+});
+
+it("keeps student-type context words out of the program query", async () => {
+  const profile = { preferred_name: "Max", student_type: "domestic" as const, onboarding_completed: true };
+  for (const query of [
+    "tuition international rate for Computer Science 2026",
+    "tuition international undergrads for Computer Science",
+    "tuition domestic applicants for Computer Science",
+  ]) {
+    stubs.costs.mockClear().mockResolvedValue({ kind: "tuition", found: true, amount_cad: 1 });
+    const out = await executeTool("search", { query, type: "cost" }, client, {
+      now: new Date("2026-12-05T20:00:00Z"),
+      profile,
+    });
+    expect(out.error, query).toBeUndefined();
+    expect(stubs.costs, query).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "tuition", program_slug: "computer science" }),
+      client,
+      undefined,
+    );
+  }
 });
 
 it("marks profile_used only when a cost record uses profile data", async () => {
@@ -947,6 +974,69 @@ it("pages through course search and says where the 50-course cap stops it", asyn
   expect(String(past.result.note)).toContain("past the end");
 });
 
+it("pages place results past the old pool and notes the tool limit", async () => {
+  stubs.places.mockImplementation(async ({ limit }: { limit?: number }) => ({
+    places: Array.from({ length: Math.min(limit ?? 10, 30) }, (_, i) => ({ id: String(i), name: `Cafe ${i}` })),
+  }));
+  const first = await executeTool("search", { query: "cafe", type: "place", limit: 20 }, client);
+  expect((first.result.results as unknown[]).length).toBe(20);
+  expect(stubs.places).toHaveBeenCalledWith(expect.objectContaining({ limit: 21 }), client, undefined);
+  expect(first.result.more).toBe("offset 20");
+
+  const second = await executeTool("search", { query: "cafe", type: "place", offset: 20, limit: 20 }, client);
+  expect((second.result.results as unknown[]).length).toBe(10);
+  expect(String(second.result.note)).toContain("at most 30 matches each");
+  expect(second.result.more).toBeUndefined();
+
+  const past = await executeTool("search", { query: "cafe", type: "place", offset: 40, limit: 5 }, client);
+  expect(past.result.results).toEqual([]);
+  expect(String(past.result.note)).toContain("Offset 40 is past the 30 matches returned");
+  expect(String(past.result.note)).toContain("at most 30 matches each");
+});
+
+it("treats whitespace-only date as omitted", async () => {
+  stubs.hours.mockClear();
+  const hours = await executeTool("search", { query: "library", type: "hours", date: "   " }, client);
+  expect(hours.error).toBeUndefined();
+  expect(stubs.hours).toHaveBeenCalledWith(expect.objectContaining({ date: undefined }), client, undefined);
+
+  stubs.study.mockClear().mockResolvedValue({ kind: "informal", spaces: [{ id: "s1", title: "AERL 120" }] });
+  const space = await executeTool(
+    "search",
+    { query: "study", type: "space", filter: "kind:bookable", date: "   " },
+    client,
+  );
+  expect(space.error).toBeUndefined();
+  expect(stubs.study).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "bookable", date: undefined }),
+    client,
+    undefined,
+  );
+});
+
+it("caps program results with a note past 30 and validates date filter kinds", async () => {
+  stubs.programs.mockImplementation(async ({ limit }: { limit?: number }) => ({
+    programs: Array.from({ length: Math.min(limit ?? 10, 30) }, (_, i) => ({
+      id: String(i),
+      name: `Science program ${i}`,
+      degrees: ["BSc"],
+    })),
+  }));
+  const page = await executeTool("search", { query: "science", type: "program", offset: 20, limit: 10 }, client);
+  expect((page.result.results as unknown[]).length).toBe(10);
+  expect(String(page.result.note)).toContain("at most 30 matches each");
+
+  const past = await executeTool("search", { query: "science", type: "program", offset: 30, limit: 10 }, client);
+  expect(past.result.results).toEqual([]);
+  expect(String(past.result.note)).toContain("Offset 30 is past the 30 matches returned");
+  expect(String(past.result.note)).toContain("at most 30 matches each");
+
+  stubs.dates.mockClear();
+  const goodKind = await executeTool("search", { query: "withdrawal", type: "date", filter: "kind:Academic" }, client);
+  expect(goodKind.error).toBeUndefined();
+  expect(stubs.dates).toHaveBeenCalledWith(expect.objectContaining({ kind: "academic" }), client, undefined);
+});
+
 it("strips event filler words without depending on case", async () => {
   stubs.events.mockResolvedValue({ events: [{ id: 1, title: "Concert" }] });
   const out = await executeTool("search", { query: "Campus events this weekend", type: "event" }, client);
@@ -1025,6 +1115,22 @@ it("maps space constraints to bookable room availability and marks it cardless",
   const shown = await executeTool("show", { refs: [result.ref] }, client);
   expect(stubs.widget).not.toHaveBeenCalled();
   expect(String((shown.result.not_shown as string[])[0])).toContain("bookable room availability has no card");
+
+  const fetched = await executeTool("get", { ref: result.ref }, client);
+  expect(fetched.error).toBe(true);
+  expect(String(fetched.result.error)).toContain("no stored record");
+  expect(String(fetched.result.error)).not.toContain("is not a ref search gave out");
+});
+
+it("applies parking flags when a place filter selects parking", async () => {
+  stubs.places.mockResolvedValue({ parking: [{ id: "1", name: "Rose Garden Lot" }] });
+  const out = await executeTool("search", { query: "lot", type: "place", filter: "category:parking ev:true" }, client);
+  expect(out.error).toBeUndefined();
+  expect(stubs.places).toHaveBeenCalledWith(
+    expect.objectContaining({ category: "parking", ev_charging: true }),
+    client,
+    undefined,
+  );
 });
 
 it("rejects unsupported, malformed, or inapplicable search arguments", async () => {
@@ -1037,7 +1143,11 @@ it("rejects unsupported, malformed, or inapplicable search arguments", async () 
     [{ query: "x", type: "person", filter: "subject:CPSC" }, /does not work/],
     [{ query: "x", type: "page", filter: "not a filter" }, /not a key:value pair/],
     [{ query: "x", type: "place", filter: "ev:false" }, /not supported/],
+    [{ query: "cafe", type: "place", filter: "ev:true" }, /only works with parking/],
+    [{ query: "cafe", type: "place", filter: "category:cafe accessible:true" }, /only works with parking/],
     [{ query: "x", type: "parking", filter: "ev:false" }, /not supported/],
+    [{ query: "tuition", type: "cost", filter: "year:2026.5" }, /four-digit year/],
+    [{ query: "tuition", type: "cost", filter: "year:0" }, /four-digit year/],
     [{ query: "x", type: "course", sort: "bogus" }, /Unknown course sort/],
     [{ query: "x", type: "place", sort: "grade_avg_desc" }, /sort only works/],
     [{ query: "x", type: "building", near: "ICCS" }, /near does not work/],
@@ -1052,6 +1162,10 @@ it("rejects unsupported, malformed, or inapplicable search arguments", async () 
     [{ query: "study", type: "space", filter: "kind:bookable type:classroom" }, /type.*only works with kind:informal/],
     [{ query: "study", type: "space", filter: "kind:foo" }, /must be informal or bookable/],
     [{ query: "study", type: "space", filter: "type:lab" }, /"classroom" or "study space"/],
+    [{ query: "withdrawal", type: "date", filter: "kind:foo" }, /academic.*holiday/],
+    [{ query: "x", type: "event", date: "2026-02-31" }, /valid YYYY-MM-DD/],
+    [{ query: "library", type: "hours", date: "2026-02-31" }, /valid YYYY-MM-DD/],
+    [{ query: "x", type: "event", date: "2026-01-01..2026-02-01..2026-03-01" }, /one or two/],
     [{ query: "x", type: "page", offset: 101 }, /at most 100/],
   ];
   for (const [input, pattern] of cases) {

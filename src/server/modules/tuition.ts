@@ -25,7 +25,7 @@ export function slugify(s: string): string {
 }
 
 const PROGRAM_NOISE = new Set(
-  `a about an and approx approximately are as at bachelor bachelors be been by can cost costs course credit credits degree degrees do does doctor doctoral doctorate estimate estimates fee fees first for fourth from how i in is it living master masters meal me much my of on or our per plan program programs residence roughly second start started starting student students the third this to total tuition undergrad undergraduate unit units ubc vancouver was were what when where which who why will with year years you your`.split(
+  `a about an and applicant applicants approx approximately are as at bachelor bachelors be been by can cohort cohorts cost costs course credit credits degree degrees do does doctor doctoral doctorate estimate estimates fee fees first for fourth from how i in is it living master masters meal me much my of on or our per plan program programs rate rates residence roughly second start started starting student students the third this to total tuition undergrad undergraduate undergrads undergraduates unit units ubc vancouver was were what when where which who why will with year years you your`.split(
     /\s+/,
   ),
 );

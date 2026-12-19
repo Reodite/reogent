@@ -121,6 +121,9 @@ it("documents accepted search filters and the date rules for each type", () => {
   for (const text of [
     "Accepted keys by type",
     "program degree (use the full degree name in quotes)",
+    "parking flags require type parking or category:parking",
+    "type requires kind:informal; minutes and room require kind:bookable",
+    "date kind (academic or holiday)",
     "cost kind, student or student_type, year",
     "hours and room availability accept one YYYY-MM-DD date",
     "Other keys or unsupported values fail.",

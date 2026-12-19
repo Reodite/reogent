@@ -145,6 +145,8 @@ export const places: DatasetModule = {
       async execute(input, search) {
         const category = input.category ? String(input.category) : "";
         const isParking = category === "parking";
+        if (!isParking && (input.ev_charging || input.motorcycle || input.bike_cage || input.accessible_stalls))
+          throw new Error('Parking filters require category "parking".');
         const queryText = input.query ? String(input.query) : "";
         const filters: string[] = [];
         if (isParking) {
