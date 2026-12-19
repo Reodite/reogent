@@ -37,13 +37,29 @@ it("runs every tool call in a step together, then answers with refs swapped for 
       yield { type: "tool_use", toolUseId: "b", name: "search", input: { query: "CPSC 121" } };
       yield { type: "stop", reason: "tool_use" };
     })
-    .mockImplementationOnce(async function* () {
+    .mockImplementationOnce(async function* (req) {
+      const note = req.messages.at(-1)?.content.at(-1)?.text ?? "";
+      expect(note).toContain("Batch all needed get and show calls together next");
+      expect(note).toContain("including these returned refs: c:CPSC 110, c:CPSC 121");
+      expect(note).toContain("promising pages in pages");
+      expect(note).toContain("never repeat a query with another type");
+      expect(note).toContain("or if a result has an error or missing-match note that a corrected query can fix");
+      expect(note).toContain(
+        'If these results do not answer the question and related pages do not answer it, say "I don\'t know"',
+      );
+      expect(note).toContain("show no record that does not answer it");
+      expect(note).not.toMatch(/Tool turn \d|Two tool turns|second tool turn/i);
       yield { type: "tool_use", toolUseId: "c", name: "show", input: { refs: ["c:CPSC 121"] } };
       yield { type: "stop", reason: "tool_use" };
     })
     .mockImplementationOnce(async function* (req) {
-      const results = req.messages.at(-1)?.content.map((b) => b.toolResult?.toolUseId);
+      const content = req.messages.at(-1)?.content ?? [];
+      const results = content.flatMap((b) => (b.toolResult ? [b.toolResult.toolUseId] : []));
       expect(results).toEqual(["c"]);
+      expect(content.at(-1)?.text).toContain("Cards were shown for the structured refs in this turn.");
+      expect(content.at(-1)?.text).toContain("Answer now with citations, including for facts from earlier answers");
+      expect(content.at(-1)?.text).toContain("do not call show again for those refs");
+      expect(content.at(-1)?.text).not.toMatch(/Tool turn \d|Two tool turns|second tool turn/i);
       yield { type: "text", delta: "Take CPSC 121 [c:CPSC 121] after 110 [c:CPSC" };
       yield { type: "text", delta: " 110]." };
       yield { type: "stop", reason: "end_turn" };
@@ -67,6 +83,108 @@ it("runs every tool call in a step together, then answers with refs swapped for 
     .map((e) => (e.type === "text" ? e.delta : ""))
     .join("");
   expect(streamed.endsWith("Take CPSC 121 [1] after 110 [2].")).toBe(true);
+});
+
+it("keeps plain show refs as normal cards after a part get", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  const calls: { name: string; input: unknown }[] = [];
+  tools.executeTool.mockImplementation(async (name: string, input: Record<string, unknown>) => {
+    calls.push({ name, input });
+    return { result: name === "show" ? { shown: 2 } : { ref: "c:CPSC 110", part: "prereqs" } };
+  });
+  llm.converseStream
+    .mockImplementationOnce(async function* () {
+      yield { type: "tool_use", toolUseId: "a", name: "get", input: { ref: "c:CPSC 110", part: "prereqs" } };
+      yield { type: "tool_use", toolUseId: "b", name: "show", input: { refs: ["c:CPSC 110", "c:CPSC 121"] } };
+      yield { type: "stop", reason: "tool_use" };
+    })
+    .mockImplementationOnce(async function* () {
+      yield { type: "text", delta: "Answer." };
+      yield { type: "stop", reason: "end_turn" };
+    });
+
+  const events = await run("question");
+  expect(calls).toEqual([
+    { name: "get", input: { ref: "c:CPSC 110", part: "prereqs" } },
+    { name: "show", input: { refs: ["c:CPSC 110", "c:CPSC 121"] } },
+  ]);
+  expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
+});
+
+it("stops after ten model steps with an error when the model keeps calling tools", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({ result: { results: [] } });
+  let turns = 0;
+  llm.converseStream.mockImplementation(async function* () {
+    turns++;
+    yield { type: "tool_use", toolUseId: `t${turns}`, name: "search", input: { query: `q${turns}` } };
+    yield { type: "stop", reason: "tool_use" };
+  });
+
+  const events = await run("question");
+  expect(turns).toBe(10);
+  expect(events.at(-1)).toMatchObject({
+    type: "error",
+    message: "This question needed too many lookups. Please ask a narrower question.",
+  });
+});
+
+it("lists showable refs in turn state but leaves not-found records out", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({
+    result: {
+      results: [
+        { ref: "t:tuition|none|", found: false },
+        { ref: "t:fees|meal plan|" },
+        { ref: "t:tuition|arts||2026" },
+        { ref: "p:hours/Koerner Library" },
+        { ref: "t:tuition|arts|domestic|2026" },
+        { ref: "g:123", name: "Program" },
+      ],
+    },
+  });
+  llm.converseStream
+    .mockImplementationOnce(async function* () {
+      yield { type: "tool_use", toolUseId: "a", name: "search", input: { query: "tuition" } };
+      yield { type: "stop", reason: "tool_use" };
+    })
+    .mockImplementationOnce(async function* (req) {
+      const note = req.messages.at(-1)?.content.at(-1)?.text ?? "";
+      expect(note).toContain("g:123");
+      expect(note).toContain("t:tuition|arts|domestic|2026");
+      expect(note).not.toContain("t:tuition|none");
+      expect(note).not.toContain("t:fees");
+      expect(note).not.toContain("p:hours");
+      yield { type: "text", delta: "Answer." };
+      yield { type: "stop", reason: "end_turn" };
+    });
+
+  const events = await run("question");
+  expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
+});
+
+it("keeps the same reminder after more than two tool turns", async () => {
+  tools.executeTool.mockReset();
+  llm.converseStream.mockReset();
+  tools.executeTool.mockResolvedValue({ result: { results: [] } });
+  let toolTurns = 0;
+  llm.converseStream.mockImplementation(async function* (req) {
+    if (toolTurns > 1)
+      expect(req.messages.at(-1)?.content.at(-1)?.text).toContain("Batch all needed get and show calls together next");
+    if (toolTurns < 3) {
+      toolTurns++;
+      yield { type: "tool_use", toolUseId: `t${toolTurns}`, name: "search", input: { query: `q${toolTurns}` } };
+      return;
+    }
+    yield { type: "text", delta: "Answer." };
+  });
+
+  const events = await run("question");
+  expect(toolTurns).toBe(3);
+  expect(events.at(-1)).toMatchObject({ type: "done", message: "Answer." });
 });
 
 it("replays earlier tool results so old refs still cite, and clears the oldest past the budget", () => {
@@ -136,7 +254,7 @@ it("keeps the tool results it sends back to the model within a bounded budget", 
   tools.executeTool.mockImplementation(async () => ({ result: { excerpt: "x".repeat(30_000) } }));
   llm.converseStream.mockImplementation(async function* (req) {
     sizes.push(JSON.stringify(req.messages).length);
-    if (sizes.length <= 12) {
+    if (sizes.length <= 9) {
       yield { type: "tool_use", toolUseId: `t${sizes.length}`, name: "get", input: { ref: "d:doc/1" } };
       return;
     }
@@ -145,7 +263,7 @@ it("keeps the tool results it sends back to the model within a bounded budget", 
 
   const events = await run("q");
   expect(events.at(-1)?.type).toBe("done");
-  // 12 results of 30k characters; a turn that keeps them all sends roughly 360k.
+  // Nine results of 30k characters; a turn that keeps them all sends roughly 270k.
   expect(Math.max(...sizes)).toBeLessThan(200_000);
 });
 
@@ -518,8 +636,8 @@ it("sends earlier turns the same way every turn so the prompt cache carries acro
   expect(third.slice(0, second.length - 1)).toEqual(second.slice(0, -1));
   expect(third[second.length - 1].content).toEqual(second.at(-1)?.content.slice(0, -1));
   const note = (request: ConverseMessage[]) => request.at(-1)?.content.at(-1)?.text;
-  expect(note(second)).toMatch(/^\[It is .* in Vancouver\.\]$/);
-  expect(note(third)).toMatch(/^\[It is .* in Vancouver\.\]$/);
+  expect(note(second)).toMatch(/^\[It is .* in Vancouver\. Cite earlier answers' facts with their refs\.\]$/);
+  expect(note(third)).toMatch(/^\[It is .* in Vancouver\. Cite earlier answers' facts with their refs\.\]$/);
   expect(note(third)).not.toBe(note(second));
   expect(third.at(-1)?.content[0].text).toBe("three");
 });

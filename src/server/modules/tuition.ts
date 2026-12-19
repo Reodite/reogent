@@ -24,6 +24,146 @@ export function slugify(s: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+const PROGRAM_NOISE = new Set(
+  `a about an and applicant applicants approx approximately are as at bachelor bachelors be been by can cohort cohorts cost costs course credit credits degree degrees do does doctor doctoral doctorate estimate estimates fee fees first for fourth from how i in is it living master masters meal me much my of on or our per plan program programs rate rates residence roughly second start started starting student students the third this to total tuition undergrad undergraduate undergrads undergraduates unit units ubc vancouver was were what when where which who why will with year years you your`.split(
+    /\s+/,
+  ),
+);
+
+/** Meaningful lowercase words from a program name or cost question. */
+export function programWords(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(
+    (word) => word.length >= 2 && !/^\d+$/.test(word) && !PROGRAM_NOISE.has(word),
+  );
+}
+
+const DEGREE_LEVELS: Record<string, string> = {
+  bachelor: "bachelor",
+  bachelors: "bachelor",
+  master: "master",
+  masters: "master",
+  doctor: "doctor",
+  doctoral: "doctor",
+  doctorate: "doctor",
+  phd: "doctor",
+};
+
+const DEGREE_ABBREVIATIONS: Record<string, readonly string[]> = {
+  ba: ["bachelor", "arts"],
+  bsc: ["bachelor", "science"],
+  beng: ["bachelor", "engineering"],
+  bcom: ["bachelor", "commerce"],
+  bfa: ["bachelor", "fine", "arts"],
+  bmus: ["bachelor", "music"],
+  bsn: ["bachelor", "science", "nursing"],
+  ma: ["master", "arts"],
+  msc: ["master", "science"],
+  meng: ["master", "engineering"],
+  mba: ["master", "business", "administration"],
+};
+
+const DEGREE_NOISE = new Set([
+  "of",
+  "in",
+  "the",
+  "a",
+  "an",
+  "and",
+  "for",
+  "with",
+  "degree",
+  "degrees",
+  "program",
+  "programs",
+]);
+
+/** Meaningful program words for search, keeping degree-level words that programWords removes. */
+export function programPhrase(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(
+    (word) => word.length >= 2 && !/^\d+$/.test(word) && (!PROGRAM_NOISE.has(word) || !!DEGREE_LEVELS[word]),
+  );
+}
+
+/** Degree-level words and up to two qualifier words after "of", or common degree abbreviations. */
+function degreeWords(text: string): string[] {
+  const tokens =
+    text
+      .toLowerCase()
+      .replace(/['’]s\b/g, "s")
+      .match(/[a-z0-9]+/g) ?? [];
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const abbreviation = DEGREE_ABBREVIATIONS[tokens[i]];
+    if (abbreviation) {
+      out.push(...abbreviation);
+      continue;
+    }
+    const level = DEGREE_LEVELS[tokens[i]];
+    if (!level) continue;
+    out.push(level);
+    let j = i + 1;
+    if (tokens[j] === "of") j++;
+    let qualifiers = 0;
+    while (j < tokens.length && qualifiers < 2) {
+      const token = tokens[j];
+      if (token === "in" || DEGREE_LEVELS[token]) break;
+      if (!DEGREE_NOISE.has(token)) {
+        out.push(token);
+        qualifiers++;
+      }
+      j++;
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** Orders program records by query-word coverage and name match. Drops records that match no query word; with `minCoverage`, drops records below that coverage and returns nothing when the query has no meaningful words. */
+export function rankProgramMatches<T extends object>(
+  docs: readonly T[],
+  query: string,
+  options: { minCoverage?: number } = {},
+): T[] {
+  const terms = [...new Set(programWords(query))];
+  if (!docs.length) return [];
+  if (!terms.length) return options.minCoverage !== undefined ? [] : [...docs];
+  const minCoverage = options.minCoverage ?? 0;
+  const queryDegrees = degreeWords(query);
+  const scored = docs.map((doc, index) => {
+    const record = doc as Record<string, unknown>;
+    const name = String(record.program ?? record.name ?? "");
+    const degrees = Array.isArray(record.degrees) ? record.degrees.join(" ") : String(record.degrees ?? "");
+    const slug = String(record.program_slug ?? record.id ?? "").replace(/-/g, " ");
+    const summary = String(record.summary ?? "");
+    const interests = Array.isArray(record.interests) ? record.interests.join(" ") : "";
+    const words = new Set(programWords(`${name} ${degrees} ${slug} ${summary} ${interests}`));
+    const degreeSet = new Set(degreeWords(degrees || name));
+    const wordList = [...words];
+    const aliases = new Set(wordList.flatMap((word) => DEGREE_ABBREVIATIONS[word] ?? []));
+    const matchesWord = (term: string) =>
+      words.has(term) ||
+      degreeSet.has(term) ||
+      aliases.has(term) ||
+      (term.length >= 4 &&
+        wordList.some((word) => word.length >= 4 && (word.startsWith(term) || term.startsWith(word))));
+    const matchesQuery = (term: string) => {
+      const expansion = DEGREE_ABBREVIATIONS[term];
+      return matchesWord(term) || (!!expansion && expansion.every(matchesWord));
+    };
+    const titleWords = programWords(name);
+    const matched = terms.filter(matchesQuery).length;
+    const coverage = matched / terms.length;
+    const exact = terms.every((term) => titleWords.includes(term)) ? 0.5 : 0;
+    const extra = Math.max(0, titleWords.length - terms.length) * 0.02;
+    const degreeScore =
+      queryDegrees.length > 0 ? queryDegrees.filter((word) => degreeSet.has(word)).length / queryDegrees.length : 0;
+    return { doc, index, score: coverage + exact - extra + degreeScore * 0.2, coverage, matched };
+  });
+  return scored
+    .filter((item) => item.matched > 0 && item.coverage >= minCoverage)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((item) => item.doc);
+}
+
 /** Keep every row with a numeric amount, whatever the billing unit — flat-fee
  *  programs bill per_instalment (74% of the table), not per_credit. Derive
  *  `program_slug` (4.2). The ID extends the design's 4-part key with
@@ -111,11 +251,16 @@ export async function lookupTuition(
 
   let rows = await bySlug(slug);
   if (rows.length === 0) {
-    const fuzzy = await search.index("tuition").search(slug.replace(/-/g, " "), {
-      filter: `student_type = ${filterValue(studentType)}`,
-      limit: 1,
-    });
-    const best = fuzzy.hits[0] as unknown as TuitionDoc | undefined;
+    const terms = [...new Set(programWords(input.program_slug))];
+    const docs: TuitionDoc[] = [];
+    if (terms.length) {
+      const filter = `student_type = ${filterValue(studentType)}`;
+      const responses = await Promise.all(
+        terms.map((term) => search.index("tuition").search(term, { filter, limit: 20 })),
+      );
+      for (const response of responses) docs.push(...(response.hits as unknown as TuitionDoc[]));
+    }
+    const best = rankProgramMatches(docs, input.program_slug, { minCoverage: 1 })[0];
     if (best) rows = await bySlug(best.program_slug);
   }
   const variants = new Map<string, TuitionDoc[]>();
@@ -126,7 +271,7 @@ export async function lookupTuition(
   const resolved = [...variants.values()].map((group) => pickCohortRow(group, cohortYear)).filter((r) => r !== null);
   if (resolved.length === 0) {
     throw new Error(
-      `No tuition found for program "${input.program_slug}" (${studentType}, cohort ${cohortYear}). Try kind "estimate" for cost estimates, or a different program name (e.g. "Science" instead of "Computer Science").`,
+      `No tuition found for program "${input.program_slug}" (${studentType}, cohort ${cohortYear}). Try kind "estimate" for cost estimates, or check the program name.`,
     );
   }
   const primary =

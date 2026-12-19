@@ -77,6 +77,19 @@ describe("extractCourseCodes", () => {
     expect(extractCourseCodes("no codes here")).toEqual([]);
     expect(extractCourseCodes("")).toEqual([]);
   });
+
+  it("does not read a subject before a level number as a course code", () => {
+    expect(extractCourseCodes("Which 300-level CPSC course has the highest average?")).toEqual([]);
+    expect(extractCourseCodes("CPSC 300-level highest average")).toEqual([]);
+    expect(extractCourseCodes("CPSC 300 level courses")).toEqual([]);
+    expect(extractCourseCodes("CPSC 300-level courses and CPSC 319")).toEqual(["CPSC 319"]);
+  });
+
+  it("keeps real course codes followed by a level phrase", () => {
+    expect(extractCourseCodes("What is the level of CPSC 110 level 100?")).toEqual(["CPSC 110"]);
+    expect(extractCourseCodes("What is the CPSC 110 level of difficulty?")).toEqual(["CPSC 110"]);
+    expect(extractCourseCodes("CPSC 300 level 100 and CPSC 319")).toEqual(["CPSC 300", "CPSC 319"]);
+  });
 });
 
 describe("course code display", () => {

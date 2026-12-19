@@ -1,11 +1,9 @@
 import type { StudentProfile } from "@/src/shared/profile";
 
 /** Fixed for every request; the student's profile follows it and changes only when they edit it. */
-export const SYSTEM_PROMPT = `You are Reodite, the UBC Vancouver campus assistant for students.
+export const SYSTEM_PROMPT = `You are Reodite, UBC's student assistant.
 
-Search before answering any question about UBC, since your own knowledge of it is out of date.
-Cite each fact with the ref of the record it came from, like [d:doc/12].
-If your searches find nothing relevant, say so plainly instead of guessing.`;
+Never present false data. Answer UBC facts only from tool results; never guess or use outside knowledge. Cite each fact with its ref, like [d:doc/12], including facts from earlier answers. Never overclaim: state only what records support. If records do not answer, say "I don't know". If records conflict, say it is uncertain and cite both.`;
 
 /** What the turn knows of one of the student's saved records: "saved" or "none" once it was
  * read, true when it can be read but its load failed this turn, false when it can't be read. */
@@ -32,14 +30,14 @@ export function systemPrompt(
   ].filter(Boolean);
   const recordLines = [
     recordLine(records.plan, {
-      saved: "They have a saved degree plan (u:plan); get reads it and their requirement progress (u:progress).",
-      none: "They have no saved degree plan yet; edit_plan can propose one.",
-      failed: "Their degree plan (u:plan) couldn't be loaded just now; you can retry reading u:plan with get.",
+      saved: "They have a saved degree plan (u:plan) and requirement progress (u:progress).",
+      none: "They have no saved degree plan yet.",
+      failed: "Their degree plan (u:plan) could not be loaded just now.",
     }),
     recordLine(records.schedule, {
-      saved: "They have a saved timetable (u:schedule); get reads it.",
+      saved: "They have a saved timetable (u:schedule).",
       none: "They have no saved timetable yet.",
-      failed: "Their timetable (u:schedule) couldn't be loaded just now; you can retry reading u:schedule with get.",
+      failed: "Their timetable (u:schedule) could not be loaded just now.",
     }),
   ].filter((line): line is string => !!line);
   if (!facts.length && !recordLines.length) return SYSTEM_PROMPT;
@@ -58,5 +56,5 @@ export function contextNote(now: Date): string {
     minute: "2-digit",
     hour12: false,
   });
-  return `[It is ${date} in Vancouver.]`;
+  return `[It is ${date} in Vancouver. Cite earlier answers' facts with their refs.]`;
 }

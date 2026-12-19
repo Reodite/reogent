@@ -591,7 +591,7 @@ describe("get_costs", () => {
     expect(out.requested_program_slug).toBe("bogus");
   });
 
-  it("falls back to the closest program when tuition has no exact match", async () => {
+  it("returns no match when a tuition program name only partly matches another program", async () => {
     const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
     const out = (await tool.execute(
       { kind: "tuition", program_slug: "computer-science", student_type: "domestic", cohort_year: 2026 },
@@ -608,10 +608,52 @@ describe("get_costs", () => {
           },
         ],
       }),
-    )) as { kind: string; program: string; amount_cad: number };
-    expect(out.kind).toBe("tuition");
-    expect(out.program).toBe("Science");
-    expect(out.amount_cad).toBe(150);
+    )) as { kind: string; found?: boolean; amount_cad?: number; requested_program_slug?: string };
+    expect(out).toMatchObject({ kind: "tuition", found: false, requested_program_slug: "computer-science" });
+    expect(out.amount_cad).toBeUndefined();
+  });
+
+  it("rejects zero-overlap and mixed program names instead of substituting another program", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const tuition = fakeSearch({
+      tuition: [
+        {
+          id: "cs",
+          program: "Computer Science",
+          program_slug: "computer-science",
+          student_type: "domestic",
+          cohort_year: 2026,
+          cohort_rule: "exactly",
+          unit: "per_credit",
+          amount_cad: 150,
+        },
+      ],
+    });
+    for (const name of ["wizardry", "Computer Science and Wizardry"]) {
+      const out = (await tool.execute(
+        { kind: "tuition", program_slug: name, student_type: "domestic", cohort_year: 2026 },
+        tuition,
+      )) as { kind: string; found?: boolean; amount_cad?: number };
+      expect(out.kind).toBe("tuition");
+      expect(out.found).toBe(false);
+      expect(out.amount_cad).toBeUndefined();
+    }
+
+    const estimates = fakeSearch({
+      program_cost_estimates: [
+        {
+          id: "2",
+          program: "Computer Science (BSc)",
+          degrees: ["Bachelor of Science"],
+          matched_by: null,
+        },
+      ],
+    });
+    for (const name of ["wizardry", "Computer Science and Wizardry"]) {
+      await expect(tool.execute({ kind: "estimate", program: name }, estimates)).rejects.toThrow(
+        /No published cost estimate/,
+      );
+    }
   });
 
   it("routes kind estimate and returns match_confidence", async () => {
@@ -643,6 +685,21 @@ describe("get_costs", () => {
     )) as { kind: string; fees: unknown[] };
     expect(fees.kind).toBe("fees");
     expect(fees.fees.length).toBe(1);
+  });
+
+  it("keeps the student filter for fees while including general fees", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const search = fakeSearch({
+      student_fees: [
+        { id: "intl", item: "U-Pass", student_type: "international", amount: 180 },
+        { id: "dom", item: "U-Pass domestic", student_type: "domestic", amount: 90 },
+        { id: "general", item: "U-Pass general", student_type: null, amount: 150 },
+      ],
+    });
+    const out = (await tool.execute({ kind: "fees", query: "U-Pass", fees_student_type: "international" }, search)) as {
+      fees: { id: string }[];
+    };
+    expect(out.fees.map((fee) => fee.id).sort()).toEqual(["general", "intl"]);
   });
 
   it("routes housing fees without changing cents, unknown amounts, or source conditions", async () => {
@@ -704,6 +761,59 @@ describe("get_costs", () => {
     const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
     await expect(tool.execute({ kind: "fees" }, fakeSearch({}))).rejects.toThrow(/fees.*requires/);
   });
+
+  it("resolves a plain-language estimate question to the best matching program", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const out = (await tool.execute(
+      { kind: "estimate", program: "Roughly what does first year tuition for the Computer Science BA cost?" },
+      fakeSearch({
+        program_cost_estimates: [
+          {
+            id: "1",
+            program: "International Economics",
+            degrees: ["Bachelor of International Economics"],
+            matched_by: null,
+          },
+          { id: "2", program: "Computer Science (BSc)", degrees: ["Bachelor of Science"], matched_by: null },
+          { id: "3", program: "Computer Science (BA)", degrees: ["Bachelor of Arts"], matched_by: "exact name" },
+        ],
+      }),
+    )) as { program: string };
+    expect(out.program).toBe("Computer Science (BA)");
+  });
+
+  it("resolves a degree program phrase to its tuition program", async () => {
+    const tool = costs.tools.find((t) => t.spec.name === "get_costs")!;
+    const out = (await tool.execute(
+      { kind: "tuition", program_slug: "Bachelor of Science", student_type: "domestic", cohort_year: 2026 },
+      fakeSearch({
+        tuition: [
+          {
+            id: "arts",
+            program: "Arts",
+            program_slug: "arts",
+            student_type: "domestic",
+            cohort_year: 2026,
+            cohort_rule: "exactly",
+            unit: "per_credit",
+            amount_cad: 120,
+          },
+          {
+            id: "science",
+            program: "Science",
+            program_slug: "science",
+            student_type: "domestic",
+            cohort_year: 2026,
+            cohort_rule: "exactly",
+            unit: "per_credit",
+            amount_cad: 150,
+          },
+        ],
+      }),
+    )) as { program: string; amount_cad: number };
+    expect(out.program).toBe("Science");
+    expect(out.amount_cad).toBe(150);
+  });
 });
 
 describe("find_places", () => {
@@ -731,6 +841,36 @@ describe("find_places", () => {
     expect(out.places?.length).toBe(1);
     expect(search.calls().poi ?? 0).toBe(1);
   });
+
+  it("rejects parking flags without the parking category", async () => {
+    const tool = places.tools.find((t) => t.spec.name === "find_places")!;
+    const search = fakeSearch({ poi: [], parking: [] });
+    await expect(tool.execute({ query: "cafe", ev_charging: true }, search)).rejects.toThrow(
+      /Parking filters require category "parking"/,
+    );
+    expect(search.calls().poi ?? 0).toBe(0);
+  });
+
+  it("keeps both the keyword fallback note and the nearby approximation note", async () => {
+    const tool = places.tools.find((t) => t.spec.name === "find_places")!;
+    const poi = Array.from({ length: 500 }, (_, i) => ({
+      id: `p${i}`,
+      name: i === 0 ? "Fallback Place" : `Place ${i}`,
+      lat: 49.26,
+      lon: -123.25,
+    }));
+    const search = fakeSearch({
+      poi,
+      buildings: [{ id: "ICCS", code: "ICCS", name: "ICICS", aliases: [], lat: 49.26, lon: -123.25 }],
+    });
+    const out = (await tool.execute({ query: "zzzz", near_building: "ICCS", limit: 1 }, search)) as {
+      note?: string;
+      places?: unknown[];
+    };
+    expect(out.places).toHaveLength(1);
+    expect(String(out.note)).toContain('No match for "zzzz"');
+    expect(String(out.note)).toContain("Many matches exist");
+  });
 });
 
 describe("find_study_spaces", () => {
@@ -746,6 +886,15 @@ describe("find_study_spaces", () => {
     };
     expect(out.kind).toBe("informal");
     expect(out.spaces.length).toBe(1);
+  });
+
+  it("keeps building constraints instead of falling back to another building", async () => {
+    const tool = spaces.tools.find((t) => t.spec.name === "find_study_spaces")!;
+    const search = fakeSearch({
+      buildings: [{ id: "IKB", code: "IKB", name: "Irving K. Barber Learning Centre", aliases: ["IKB"] }],
+      study_spaces: [{ id: "s1", title: "AERL 120", building_code: "AERL", capacity: 30 }],
+    });
+    await expect(tool.execute({ query: "AERL", building: "IKB" }, search)).rejects.toThrow(/No study spaces matched/);
   });
 
   it("ingests only learning-space descriptions", () => {
@@ -780,6 +929,17 @@ describe("find_programs", () => {
       programs: { name: string }[];
     };
     expect(out.programs.map((p) => p.name)).toEqual(["CS"]);
+  });
+
+  it("does not drop a degree filter when no program has the requested degree", async () => {
+    const tool = admissions.tools.find((t) => t.spec.name === "find_programs")!;
+    const search = fakeSearch({
+      admission_programs: [{ id: 1, name: "CS", summary: "s", degrees: ["Bachelor of Science"], url: "" }],
+    });
+    await expect(tool.execute({ query: "cs", degree: "Engineering" }, search)).rejects.toThrow(
+      /No UBC programs matched/,
+    );
+    expect(search.searchCalls()).toHaveLength(1);
   });
 });
 
@@ -879,6 +1039,10 @@ describe("find_events", () => {
     const tool = events.tools.find((t) => t.spec.name === "find_events")!;
     const fetchMock = stubEvents([row]);
     await expect(tool.execute({ from_date: "next week" }, fakeSearch({}))).rejects.toThrow(/YYYY-MM-DD/);
+    await expect(tool.execute({ from_date: "2026-02-31" }, fakeSearch({}))).rejects.toThrow(/YYYY-MM-DD/);
+    await expect(tool.execute({ from_date: "2026-10-01", to_date: "2026-08-01" }, fakeSearch({}))).rejects.toThrow(
+      /on or before/,
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -901,6 +1065,11 @@ describe("get_key_dates", () => {
     });
     const out = (await tool.execute({ kind: "holiday" }, search)) as { dates: { name: string }[] };
     expect(out.dates.map((d) => d.name)).toEqual(["New Year"]);
+  });
+
+  it("rejects an unknown kind", async () => {
+    const tool = calendar.tools.find((t) => t.spec.name === "get_key_dates")!;
+    await expect(tool.execute({ kind: "foo" }, fakeSearch({}))).rejects.toThrow(/academic.*holiday/);
   });
 });
 
@@ -942,6 +1111,24 @@ describe("find_building", () => {
     const tool = buildings.tools.find((t) => t.spec.name === "find_building")!;
     await expect(tool.execute({ query: "ZZZZ" }, fakeSearch({ buildings: [] }))).rejects.toThrow(/Unknown building/);
   });
+
+  it("rejects an empty query instead of returning the first building", async () => {
+    const tool = buildings.tools.find((t) => t.spec.name === "find_building")!;
+    const search = fakeSearch({
+      buildings: [{ id: "ICCS", code: "ICCS", name: "ICICS", aliases: [], lat: 49.26, lon: -123.25 }],
+    });
+    await expect(tool.execute({ query: "   " }, search)).rejects.toThrow(/Missing building name or code/);
+    expect(search.searchCalls()).toHaveLength(0);
+  });
+
+  it("ignores a leading article when resolving a building name", async () => {
+    const tool = buildings.tools.find((t) => t.spec.name === "find_building")!;
+    const search = fakeSearch({
+      buildings: [{ id: "NEST", code: "NEST", name: "AMS Student Nest", aliases: [], lat: 49.26, lon: -123.25 }],
+    });
+    const out = (await tool.execute({ query: "The Nest" }, search)) as { code: string };
+    expect(out.code).toBe("NEST");
+  });
 });
 
 describe("walking_distance", () => {
@@ -953,9 +1140,13 @@ describe("walking_distance", () => {
     const out = (await tool.execute({ from_building: "ICCS", to_building: "ICCS" }, search)) as {
       meters: number;
       minutes: number;
+      from_name: string;
+      to_name: string;
     };
     expect(out.meters).toBe(0);
     expect(out.minutes).toBe(0);
+    expect(out.from_name).toBe("ICICS");
+    expect(out.to_name).toBe("ICICS");
   });
 
   it("errors when either endpoint is unresolvable", async () => {

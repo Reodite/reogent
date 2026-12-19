@@ -70,6 +70,46 @@ describe("student records", () => {
     });
     expect(out.result).toMatchObject({ ref: "u:plan", major: "Computer Science" });
   });
+
+  it("states the next study term from the student's year and date", async () => {
+    const out = await getUserRecord(
+      "plan",
+      { plan: async () => plan },
+      {
+        search: {} as SearchClient,
+        studyYear: 1,
+        now: new Date("2026-12-05T20:00:00Z"),
+      },
+    );
+    expect(out.next_term).toEqual({ year: 1, term: "w2", label: "Year 1, Winter Term 2" });
+  });
+
+  it("omits the next term when the plan has no later study term", async () => {
+    const out = await getUserRecord(
+      "plan",
+      { plan: async () => plan },
+      {
+        search: {} as SearchClient,
+        studyYear: 1,
+        now: new Date("2026-05-10T20:00:00Z"),
+      },
+    );
+    expect(out.next_term).toBeUndefined();
+  });
+
+  it("skips a malformed plan year when finding the next term", async () => {
+    const out = await getUserRecord(
+      "plan",
+      { plan: async () => ({ ...plan, years: [null] }) },
+      {
+        search: {} as SearchClient,
+        studyYear: 1,
+        now: new Date("2026-12-05T20:00:00Z"),
+      },
+    );
+    expect(out).toMatchObject({ ref: "u:plan", major: "Computer Science" });
+    expect(out.next_term).toBeUndefined();
+  });
 });
 
 describe("plan edits", () => {
@@ -112,8 +152,7 @@ describe("plan edits", () => {
     expect(out).toMatchObject({
       error: true,
       result: {
-        error:
-          "Too many changes (11): one edit_plan call takes at most 10. Split them: propose up to 10 now and the rest after the student answers.",
+        error: "Too many changes (11): one edit_plan call takes at most 10.",
       },
     });
   });

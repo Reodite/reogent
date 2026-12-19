@@ -169,7 +169,10 @@ export function getPublicEntrancesGeoJson(): Promise<FeatureCollection> {
 
 /** Exact code, then acronym alias ("IKB" → IBLC), then fuzzy name search. */
 export async function resolveBuilding(search: SearchClient, query: string): Promise<BuildingDoc> {
-  const norm = query.trim().toUpperCase();
+  const original = query.trim();
+  if (!original) throw new Error("Missing building name or code.");
+  const cleaned = original.replace(/^(?:the|a|an)\s+/i, "").trim() || original;
+  const norm = cleaned.toUpperCase();
   if (/^[A-Z0-9_-]{1,8}$/.test(norm)) {
     try {
       return (await search.index("buildings").getDocument(norm)) as unknown as BuildingDoc;
@@ -182,11 +185,11 @@ export async function resolveBuilding(search: SearchClient, query: string): Prom
       if (aliasHit) return aliasHit as unknown as BuildingDoc;
     }
   }
-  const res = await search.index("buildings").search(query, { limit: 1 });
+  const res = await search.index("buildings").search(cleaned, { limit: 1 });
   const hit = res.hits[0];
   if (!hit) {
     // Surface the closest real name so the model can retry with an existing building.
-    const suggest = await search.index("buildings").search(query.slice(0, 4), { limit: 3 });
+    const suggest = await search.index("buildings").search(cleaned.slice(0, 4), { limit: 3 });
     const names = (suggest.hits as unknown as BuildingDoc[]).map((b) => b.name).filter(Boolean);
     throw new Error(`Unknown building: "${query}"${names.length > 0 ? `. Closest matches: ${names.join("; ")}` : ""}`);
   }
@@ -264,10 +267,11 @@ export const buildings: DatasetModule = {
       async execute(input, search) {
         const from = await resolveBuilding(search, String(input.from_building ?? ""));
         const to = await resolveBuilding(search, String(input.to_building ?? ""));
-        if (from.code === to.code) return { from: from.code, to: to.code, meters: 0, minutes: 0 };
+        if (from.code === to.code)
+          return { from: from.code, to: to.code, from_name: from.name, to_name: to.name, meters: 0, minutes: 0 };
         // polyline stays out of the model context — /api/route serves it to the map
         const { meters, minutes, method } = await route(from, to);
-        return { from: from.code, to: to.code, meters, minutes, method };
+        return { from: from.code, to: to.code, from_name: from.name, to_name: to.name, meters, minutes, method };
       },
     },
     {

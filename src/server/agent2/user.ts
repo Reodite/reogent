@@ -11,7 +11,7 @@ import {
 } from "@/src/lib/plan-edits";
 import type { Season } from "@/src/lib/planner-model";
 import type { SearchClient } from "@/src/server/core/types";
-import { findProgram, planProgress, programById } from "./progress";
+import { currentSeason, findProgram, planProgress, programById } from "./progress";
 
 type Rec = Record<string, unknown>;
 
@@ -28,13 +28,33 @@ const SEASONS: Record<string, string> = {
   s2: "Summer Term 2",
 };
 
+/** The next non-co-op term after the current one in the student's year of study. */
+function nextPlanTerm(plan: Rec, studyYear: number | undefined, now: Date): Rec | undefined {
+  if (!studyYear || !Number.isInteger(studyYear) || studyYear < 1) return undefined;
+  const years = Array.isArray(plan.years) ? (plan.years as Rec[]) : [];
+  const currentOrder = PLAN_TERMS.indexOf(currentSeason(now));
+  for (let i = studyYear - 1; i < years.length; i++) {
+    const terms = Array.isArray(years[i]?.terms) ? (years[i].terms as Rec[]) : [];
+    for (const term of terms) {
+      if (!term || typeof term !== "object") continue;
+      const season = String(term.season) as Season;
+      const order = PLAN_TERMS.indexOf(season);
+      if (order < 0 || term.kind === "coop") continue;
+      if (i === studyYear - 1 && order <= currentOrder) continue;
+      const year = i + 1;
+      return { year, term: season, label: `Year ${year}, ${SEASONS[season]}` };
+    }
+  }
+  return undefined;
+}
+
 /** A saved degree plan as one line per term. */
 export function compactPlan(plan: unknown): Rec {
   const p = (plan ?? {}) as Rec;
   const years = Array.isArray(p.years) ? (p.years as Rec[]) : [];
   const terms: string[] = [];
   for (const year of years) {
-    for (const term of (year.terms as Rec[] | undefined) ?? []) {
+    for (const term of (year?.terms as Rec[] | undefined) ?? []) {
       const label = `${year.label}, ${SEASONS[String(term.season)] ?? term.season}`;
       const codes = ((term.blocks as Rec[] | undefined) ?? []).map((b) => String(b.code));
       if (term.kind === "coop") terms.push(`${label}: co-op`);
@@ -78,11 +98,13 @@ export async function getUserRecord(id: string, records: StudentRecords, ctx?: S
       major: major ? `${major.title} (${major.degree})` : plan.major,
       minor: minor?.title ?? plan.minor,
     });
+    const next = ctx?.now ? nextPlanTerm(plan, ctx.studyYear, ctx.now) : undefined;
     // Ids let edit_plan name the same program back without a title lookup.
     return {
       ...shown,
       ...(major ? { major_id: major.id } : {}),
       ...(minor ? { minor_id: minor.id } : {}),
+      ...(next ? { next_term: next } : {}),
     };
   }
   if (id === "progress" && records.plan && ctx) {
@@ -113,11 +135,9 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
     minor: null,
   };
   const raw = Array.isArray(input.changes) ? (input.changes as Rec[]) : [];
-  if (!raw.length) throw new Error("Pass at least one change.");
+  if (!raw.length) throw new Error("No changes were proposed.");
   if (raw.length > MAX_PLAN_EDITS)
-    throw new Error(
-      `Too many changes (${raw.length}): one edit_plan call takes at most ${MAX_PLAN_EDITS}. Split them: propose up to ${MAX_PLAN_EDITS} now and the rest after the student answers.`,
-    );
+    throw new Error(`Too many changes (${raw.length}): one edit_plan call takes at most ${MAX_PLAN_EDITS}.`);
   const edits: PlanEdit[] = [];
   const codes: string[] = [];
   for (const c of raw) {
@@ -144,7 +164,7 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
       continue;
     }
     const m = COURSE.exec(String(c.course ?? "").trim());
-    if (!m) throw new Error(`"${c.course}" isn't a course code like CPSC 221.`);
+    if (!m) throw new Error(`"${c.course}" isn't a course code like ABCD 100.`);
     const course = `${m[1].toUpperCase()} ${m[2].toUpperCase()}`;
     if (action === "remove") {
       edits.push({ action, course });
@@ -172,7 +192,7 @@ export async function proposePlanEdits(input: Rec, records: StudentRecords, s: S
   if ("error" in applied) throw new Error(applied.error);
   return {
     status: "waiting_for_allow",
-    note: "Nothing is saved yet. The student sees these changes with Allow and Don't allow buttons. This turn ends here; their next message says which they pressed.",
+    note: "Proposed changes are waiting for the student's Allow or Don't allow choice.",
     changes: edits.map(describeEdit),
     edits,
   };

@@ -46,9 +46,42 @@ it("reads a tuition year from the clock the caller pins, not the system clock", 
   expect(costs.execute.mock.calls[0]?.[0]).toMatchObject({ cohort_year: 2031 });
 });
 
-it("offers search a match option and tells the model to weight one", () => {
+it("offers search a match option and explains the default", () => {
   const spec = TOOL_SPECS.find((t) => t.name === "search");
-  expect(spec?.description).toContain("Pages match by keyword or meaning; set match to weight one.");
-  const props = (spec?.inputSchema.json as { properties: Record<string, { enum?: string[] }> }).properties;
+  expect(spec?.description).toContain(
+    "Pages match by keyword or meaning; set match to exact for names, codes and numbers, meaning for plain language, or leave it out to weight both.",
+  );
+  expect(spec?.description).toContain(
+    "Map stated constraints to filter, sort, near and date; never add unstated constraints.",
+  );
+  expect(spec?.description).toContain("Check note and more.");
+  if (!spec) throw new Error("search tool is missing");
+  const props = (spec.inputSchema.json as { properties: Record<string, { enum?: string[] }> }).properties;
   expect(props.match.enum).toEqual(["exact", "meaning"]);
+});
+
+it("keeps keyword query guidance in the search description and dedicated views in show", () => {
+  const search = TOOL_SPECS.find((t) => t.name === "search");
+  const get = TOOL_SPECS.find((t) => t.name === "get");
+  const show = TOOL_SPECS.find((t) => t.name === "show");
+  if (!search || !get || !show) throw new Error("tools are missing");
+  expect(search.description).toContain("Write a short keyword query, not a sentence");
+  expect(search.description).toContain("omit a code or name when the question asks about a general rule or process");
+  expect(search.description).toContain("do not reduce a question to only a code or name");
+  expect(search.description).toContain("omit filler words and UBC and Vancouver; add no unstated details");
+  const props = (search.inputSchema.json as { properties: Record<string, { description?: string }> }).properties;
+  expect(props.query.description).not.toContain("2-5");
+  expect(props.match.description).not.toContain("exact for names");
+  expect(props.type.description).not.toContain("leave it out");
+  expect(props.filter.description).not.toContain("unstated");
+  expect(show.description).toContain("For a record's dedicated view, pass its ref with #<part>");
+  expect(show.description).toContain("#grades or #prereqs for a course; #rooms, #entrances or #details for a building");
+  expect(show.description).toContain("A plain ref shows the record's normal card.");
+  expect(show.description).toContain("Never show unrelated search results.");
+  const refs = (show.inputSchema.json as { properties: { refs: { items: { description?: string } } } }).properties.refs
+    .items;
+  expect(refs.description).not.toContain("#");
+  const part = (get.inputSchema.json as { properties: { part: { description?: string } } }).properties.part;
+  expect(part.description).toContain("course part (sections, grades or prereqs)");
+  expect(part.description).not.toContain("#");
 });

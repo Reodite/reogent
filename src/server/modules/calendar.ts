@@ -1,3 +1,4 @@
+import { EmptyResultError } from "../core/errors";
 import { filterValue } from "../core/filter";
 import type { DatasetModule } from "../core/types";
 import { slugify } from "./tuition";
@@ -102,7 +103,10 @@ export const calendar: DatasetModule = {
         },
       },
       async execute(input, search) {
-        const filter = input.kind ? `kind = ${filterValue(String(input.kind))}` : undefined;
+        const kind = input.kind === undefined ? undefined : String(input.kind).trim().toLowerCase();
+        if (kind !== undefined && kind !== "academic" && kind !== "holiday")
+          throw new Error('kind must be "academic" or "holiday"');
+        const filter = kind ? `kind = ${filterValue(kind)}` : undefined;
         const queryText = input.query ? String(input.query) : "";
         const res = await search.index("key_dates").search(queryText, {
           filter,
@@ -127,7 +131,7 @@ export const calendar: DatasetModule = {
             }
           }
         }
-        if (hits.length === 0) throw new Error(`No key dates matched "${input.query}"`);
+        if (hits.length === 0) throw new EmptyResultError(`No key dates matched "${input.query}"`);
         return { dates: hits };
       },
     },

@@ -1,3 +1,4 @@
+import { EmptyResultError } from "@/src/server/core/errors";
 import { filterValue } from "@/src/server/core/filter";
 import type { DatasetModule } from "../core/types";
 import { getIndexFreshness } from "../freshness";
@@ -144,20 +145,16 @@ export const admissions: DatasetModule = {
         const query = String(input.query);
         const filters: string[] = [];
         if (input.degree) filters.push(`degrees = ${filterValue(String(input.degree))}`);
-        let res = await search.index("admission_programs").search(query, {
+        const limit = Math.min(Number(input.limit) || 10, 30);
+        const res = await search.index("admission_programs").search(query, {
           filter: filters.length > 0 ? filters.join(" AND ") : undefined,
-          limit: Math.min(Number(input.limit) || 10, 30),
+          limit,
         });
-        // A degree filter that matches nothing shouldn't kill the lookup —
-        // retry without it so e.g. degree="Engineering" (not a real degree
-        // name) still returns the engineering programs.
-        if (res.hits.length === 0 && input.degree) {
-          res = await search.index("admission_programs").search(query, {
-            limit: Math.min(Number(input.limit) || 10, 30),
-          });
-        }
         const hits = res.hits;
-        if (hits.length === 0) throw new Error(`No UBC programs matched "${query}"`);
+        if (hits.length === 0)
+          throw new EmptyResultError(
+            `No UBC programs matched "${query}"${input.degree ? ` with degree "${String(input.degree)}"` : ""}`,
+          );
         return {
           programs: hits.map((h) => {
             const p = h as unknown as AdmissionProgramDoc;

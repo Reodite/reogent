@@ -1,9 +1,23 @@
 import { ESTIMATE_DETOUR, haversineMetersObj, WALK_SPEED_M_PER_MIN } from "@/src/shared/types";
+import { EmptyResultError } from "../core/errors";
 import { filterValue } from "../core/filter";
 import type { DatasetModule, SearchClient } from "../core/types";
 import { getIndexFreshness } from "../freshness";
 import { resolveBuilding, type BuildingDoc } from "./buildings";
 import type { ParkingDoc } from "./parking";
+
+export const PLACE_CATEGORIES = [
+  "cafe",
+  "restaurant",
+  "library",
+  "grocery",
+  "bank",
+  "medical",
+  "transit",
+  "campus_services",
+  "academic",
+  "parking",
+] as const;
 
 export interface PoiDoc {
   id: string;
@@ -110,18 +124,7 @@ export const places: DatasetModule = {
               query: { type: "string", description: 'Optional name keywords, e.g. "Tim Hortons"' },
               category: {
                 type: "string",
-                enum: [
-                  "cafe",
-                  "restaurant",
-                  "library",
-                  "grocery",
-                  "bank",
-                  "medical",
-                  "transit",
-                  "campus_services",
-                  "academic",
-                  "parking",
-                ],
+                enum: [...PLACE_CATEGORIES],
                 description:
                   'Optional type filter. Use "parking" to find parking lots with rates and EV charging; otherwise a place category',
               },
@@ -145,6 +148,8 @@ export const places: DatasetModule = {
       async execute(input, search) {
         const category = input.category ? String(input.category) : "";
         const isParking = category === "parking";
+        if (!isParking && (input.ev_charging || input.motorcycle || input.bike_cage || input.accessible_stalls))
+          throw new Error('Parking filters require category "parking".');
         const queryText = input.query ? String(input.query) : "";
         const filters: string[] = [];
         if (isParking) {
@@ -180,16 +185,18 @@ export const places: DatasetModule = {
             limit,
           ));
         }
-        if (results.length === 0) throw new Error(`No ${isParking ? "parking facilities" : "places"} matched`);
+        if (results.length === 0)
+          throw new EmptyResultError(`No ${isParking ? "parking facilities" : "places"} matched`);
         const key = isParking ? "parking" : "places";
         const asOf = isParking ? await getIndexFreshness("parking") : null;
+        const notes = [
+          keywordDropped ? `No match for "${queryText}"; showing all matching places sorted by distance.` : undefined,
+          truncated_before_sort ? "Many matches exist; nearest results may be approximate." : undefined,
+        ].filter((note): note is string => !!note);
         return {
           ...(near ? { near_building: near.code } : {}),
           ...(asOf ? { rates_as_of: asOf } : {}),
-          ...(keywordDropped
-            ? { note: `No match for "${queryText}"; showing all matching places sorted by distance.` }
-            : {}),
-          ...(truncated_before_sort ? { note: "Many matches exist; nearest results may be approximate." } : {}),
+          ...(notes.length ? { note: notes.join(" ") } : {}),
           [key]: results,
         };
       },

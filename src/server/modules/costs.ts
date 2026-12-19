@@ -1,7 +1,8 @@
-import { filterValue } from "@/src/server/core/filter";
+import { EmptyResultError } from "../core/errors";
+import { filterValue } from "../core/filter";
 import type { DatasetModule } from "../core/types";
 import { getIndexFreshness } from "../freshness";
-import { lookupTuition, slugify, type TuitionDoc } from "./tuition";
+import { lookupTuition, programWords, rankProgramMatches, slugify } from "./tuition";
 import { getHousingFees } from "./undergraduate";
 
 export interface CostEstimateDoc {
@@ -218,40 +219,13 @@ export const costs: DatasetModule = {
                   {
                     program_slug: String(input.program_slug),
                     student_type: String(input.student_type),
-                    cohort_year: Number(input.cohort_year),
+                    cohort_year: cohortYear,
                   },
                   search,
                 )),
               };
-            } catch {
-              // No exact tuition row. Search per-token: Meilisearch ANDs query
-              // terms, so "bachelor of arts" won't match "Arts" (no "bachelor"
-              // token). Fall back by trying each word individually.
-              const words = String(input.program_slug)
-                .replace(/-/g, " ")
-                .split(/\s+/)
-                .filter((w) => w.length >= 3);
-              let best: TuitionDoc | undefined;
-              for (const word of words) {
-                const res = await search.index("tuition").search(word, {
-                  filter: `student_type = ${filterValue(studentType)}`,
-                  limit: 1,
-                });
-                best = res.hits[0] as unknown as TuitionDoc | undefined;
-                if (best) break;
-              }
-              if (best) {
-                const result = await lookupTuition(
-                  { program_slug: best.program_slug, student_type: studentType, cohort_year: cohortYear },
-                  search,
-                );
-                return {
-                  ...result,
-                  note: `Closest match for "${input.program_slug}"`,
-                  ...(ratesAsOf ? { rates_as_of: ratesAsOf } : {}),
-                };
-              }
-              // No programs at all for this student type.
+            } catch (error) {
+              if (!(error instanceof Error) || !/^No tuition found\b/.test(error.message)) throw error;
               return {
                 kind: "tuition",
                 found: false,
@@ -263,8 +237,16 @@ export const costs: DatasetModule = {
           }
           case "estimate": {
             if (!input.program) throw new Error("kind 'estimate' requires program");
-            const res = await search.index("program_cost_estimates").search(String(input.program), { limit: 1 });
-            const doc = res.hits[0] as unknown as CostEstimateDoc | undefined;
+            const query = String(input.program);
+            const terms = [...new Set(programWords(query))];
+            const collect = async (q: string) =>
+              (await search.index("program_cost_estimates").search(q, { limit: 20 }))
+                .hits as unknown as CostEstimateDoc[];
+            let docs = terms.length ? await collect(terms.join(" ")) : [];
+            if (docs.length === 0 && terms.length > 1)
+              docs = (await Promise.all(terms.map((term) => collect(term)))).flat();
+            if (docs.length === 0) docs = await collect(query);
+            const doc = rankProgramMatches(docs, query, { minCoverage: 1 })[0];
             if (!doc) {
               throw new Error(
                 `No published cost estimate for "${input.program}" — UBC has no estimate for some programs`,
@@ -284,7 +266,7 @@ export const costs: DatasetModule = {
               limit: 50,
             });
             const hits = res.hits;
-            if (hits.length === 0) throw new Error(`No living-cost figures matched "${input.item}"`);
+            if (hits.length === 0) throw new EmptyResultError(`No living-cost figures matched "${input.item}"`);
             const asOf = await getIndexFreshness("living_costs");
             return {
               kind: "living",
@@ -294,17 +276,24 @@ export const costs: DatasetModule = {
           }
           case "fees": {
             if (!input.query) throw new Error("kind 'fees' requires query");
-            const filter = input.fees_student_type
-              ? `student_type = '${String(input.fees_student_type).toLowerCase()}'`
-              : undefined;
-            let res = await search.index("student_fees").search(String(input.query), { filter, limit: 20 });
-            // Fees that apply to everyone (e.g. U-Pass) carry no student_type,
-            // so a type filter can hide them — retry unfiltered on empty.
-            if (res.hits.length === 0 && filter) {
-              res = await search.index("student_fees").search(String(input.query), { limit: 20 });
+            const query = String(input.query);
+            const wanted = input.fees_student_type ? String(input.fees_student_type).toLowerCase() : undefined;
+            let hits: unknown[];
+            if (wanted) {
+              // Fees that apply to everyone (e.g. U-Pass) carry no student_type; include
+              // those alongside the requested type without returning the other type.
+              const [typed, general] = await Promise.all([
+                search.index("student_fees").search(query, {
+                  filter: `student_type = ${filterValue(wanted)}`,
+                  limit: 20,
+                }),
+                search.index("student_fees").search(query, { filter: "student_type IS NULL", limit: 20 }),
+              ]);
+              hits = [...typed.hits, ...general.hits].slice(0, 20);
+            } else {
+              hits = (await search.index("student_fees").search(query, { limit: 20 })).hits;
             }
-            const hits = res.hits;
-            if (hits.length === 0) throw new Error(`No student fees matched "${input.query}"`);
+            if (hits.length === 0) throw new EmptyResultError(`No student fees matched "${input.query}"`);
             const asOf = await getIndexFreshness("student_fees");
             return {
               kind: "fees",

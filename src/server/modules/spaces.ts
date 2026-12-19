@@ -1,3 +1,5 @@
+import { EmptyResultError } from "../core/errors";
+import { filterValue } from "../core/filter";
 import type { DatasetModule, SearchClient } from "../core/types";
 import { dataStore } from "../data";
 import { liveJson } from "../live";
@@ -244,7 +246,7 @@ async function bookableRooms(input: Record<string, unknown>, search: SearchClien
   if (input.room) {
     const wanted = String(input.room);
     const eid = [...timelines.keys()].find((id) => roomMatches(describe(id), wanted));
-    if (eid === undefined) throw new Error(`No bookable library room matched "${wanted}"`);
+    if (eid === undefined) throw new EmptyResultError(`No bookable library room matched "${wanted}"`);
     const room = describe(eid);
     return {
       kind: "schedule",
@@ -273,7 +275,7 @@ async function bookableRooms(input: Record<string, unknown>, search: SearchClien
     .sort((a, b) => a.free[0].start.localeCompare(b.free[0].start) || (b.room.capacity ?? 0) - (a.room.capacity ?? 0))
     .slice(0, Math.min(Number(input.limit) || 20, 30));
   if (found.length === 0) {
-    throw new Error(`No library rooms have ${minMinutes}+ free minutes on ${date} with those filters`);
+    throw new EmptyResultError(`No library rooms have ${minMinutes}+ free minutes on ${date} with those filters`);
   }
   return {
     kind: "bookable",
@@ -312,7 +314,7 @@ export const spaces: DatasetModule = {
       spec: {
         name: "find_study_spaces",
         description:
-          "Find places to study at UBC. kind 'informal' (default) describes study areas and classrooms by building, keywords, space type, and capacity; it does not report occupancy. kind 'bookable' reads UBC Library room bookings (LibCal) live and returns rooms with free stretches on a date; pass room for one room's full timeline that day. Use find_building to resolve building names first. If filtering by building fails, retry with query instead of building.",
+          "Find places to study at UBC. kind 'informal' (default) describes study areas and classrooms by building, keywords, space type, and capacity; it does not report occupancy. kind 'bookable' reads UBC Library room bookings (LibCal) live and returns rooms with free stretches on a date; pass room for one room's full timeline that day. Use find_building to resolve building names first. Keep any stated building constraint when retrying after no matches.",
         inputSchema: {
           json: {
             type: "object",
@@ -352,10 +354,12 @@ export const spaces: DatasetModule = {
           const building = await resolveBuilding(search, String(input.building)).catch(() => null);
           // An abort is not an unknown building.
           signal?.throwIfAborted();
-          buildingFilters.push(`building_code = '${building?.code ?? String(input.building).toUpperCase()}'`);
+          buildingFilters.push(
+            `building_code = ${filterValue(building?.code ?? String(input.building).toUpperCase())}`,
+          );
         }
         const filters: string[] = [];
-        if (input.space_type) filters.push(`space_type = '${String(input.space_type)}'`);
+        if (input.space_type) filters.push(`space_type = ${filterValue(String(input.space_type))}`);
         if (input.min_capacity !== undefined) filters.push(`capacity >= ${Number(input.min_capacity)}`);
         const text = input.query ? String(input.query) : "";
         const attempt = (filter: string[], query: string) =>
@@ -365,12 +369,11 @@ export const spaces: DatasetModule = {
             limit: Math.min(Number(input.limit) || 10, 30),
           });
 
-        // Room metadata can omit building aliases or keywords. Retry without each
-        // while preserving the capacity and space-type filters.
+        // Room metadata can omit keywords, so retry without the query while
+        // preserving the building, capacity and space-type filters.
         let result = await attempt([...filters, ...buildingFilters], text);
-        if (result.hits.length === 0 && buildingFilters.length > 0) result = await attempt(filters, text);
         if (result.hits.length === 0 && text) result = await attempt([...filters, ...buildingFilters], "");
-        if (result.hits.length === 0) throw new Error("No study spaces matched those filters");
+        if (result.hits.length === 0) throw new EmptyResultError("No study spaces matched those filters");
         return { kind: "informal", spaces: result.hits as unknown as StudySpaceDoc[] };
       },
     },

@@ -1,3 +1,4 @@
+import { EmptyResultError } from "../core/errors";
 import type { DatasetModule, SearchClient } from "../core/types";
 import { resolveBuilding } from "./buildings";
 import { stripHtml } from "./html";
@@ -87,7 +88,7 @@ export const food: DatasetModule = {
           limit: input.near_building ? 100 : limit,
         });
         let places = await withCoordinates(search, res.hits as unknown as FoodDoc[]);
-        if (places.length === 0) throw new Error(`No food outlets matched "${input.query ?? ""}"`);
+        if (places.length === 0) throw new EmptyResultError(`No food outlets matched "${input.query ?? ""}"`);
         let near: string | undefined;
         if (input.near_building) {
           const from = await resolveBuilding(search, String(input.near_building));

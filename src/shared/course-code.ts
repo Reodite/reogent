@@ -68,6 +68,14 @@ export function extractCourseCodes(text: string): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(V_CODE_RE)) {
     if (isOkanagan(m[0])) continue;
+    const rest = text.slice((m.index ?? 0) + m[0].length);
+    const level = /^\s*(?:[-–—]\s*)?level\b/i.exec(rest);
+    if (level) {
+      const hundredLevel = /^[1-9]00$/.test(m[2]);
+      const suffix = rest.slice(level[0].length);
+      // "CPSC 300-level courses" names a level range, while "CPSC 110 level 100" names CPSC 110.
+      if (hundredLevel && !/^\s*(?:\d|of\b)/i.test(suffix)) continue;
+    }
     const code = `${m[1].toUpperCase()} ${m[2].toUpperCase()}`;
     if (!seen.has(code)) {
       seen.add(code);
