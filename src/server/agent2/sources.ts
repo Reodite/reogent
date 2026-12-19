@@ -1,12 +1,14 @@
 // Each record type picks its own lookup behind search/get: keyword indexes for exact
 // data, live APIs for dated data, and section-level search over page text.
 
+import { isEmptyResult } from "@/src/server/core/errors";
 import type { SearchClient, ToolDef } from "@/src/server/core/types";
 import { defaultSession, isSession } from "@/src/server/course-records";
 import { modules } from "@/src/server/modules";
 import { getSessionRecord } from "@/src/server/modules/courses";
 import type { DocumentDoc } from "@/src/server/modules/documents";
 import { courseAverage } from "@/src/server/modules/grades";
+import { PLACE_CATEGORIES } from "@/src/server/modules/places";
 import { programPhrase, rankProgramMatches } from "@/src/server/modules/tuition";
 import { canonicalSourceUrl } from "@/src/shared/citations/url";
 import { extractCourseCodes, stripCampusSuffix } from "@/src/shared/course-code";
@@ -206,6 +208,7 @@ const BOOLEAN_FILTER_KEYS = new Set(["ev", "accessible", "motorcycle", "bike"]);
 const COST_KINDS = new Set(["tuition", "estimate", "living", "fees", "housing"]);
 const SPACE_KINDS = new Set(["informal", "bookable"]);
 const SPACE_TYPES = new Set(["classroom", "study space"]);
+const PLACE_CATEGORY_SET = new Set<string>(PLACE_CATEGORIES);
 const STUDENT_TYPES = new Set(["domestic", "international"]);
 const CALENDAR_KINDS = new Set(["academic", "holiday"]);
 const NEAR_TYPES = new Set<RecordType>(["place", "parking", "food", "space"]);
@@ -249,6 +252,8 @@ function validateFilter(type: RecordType, filter: Record<string, string>): strin
       return `Cost filter "${key}" must be domestic or international.`;
     if (type === "parking" && key === "category" && value.toLowerCase() !== "parking")
       return 'Type "parking" always searches parking; omit filter category.';
+    if (type === "place" && key === "category" && !PLACE_CATEGORY_SET.has(value.toLowerCase()))
+      return `Place filter "category" must be one of ${PLACE_CATEGORIES.join(", ")}.`;
     if (type === "space" && key === "kind" && !SPACE_KINDS.has(value.toLowerCase()))
       return 'Space filter "kind" must be informal or bookable.';
     if (type === "space" && key === "type" && !SPACE_TYPES.has(value.toLowerCase()))
@@ -296,13 +301,14 @@ function isRealDate(value: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-/** Validates the date argument as real calendar dates, allowing one range for events. */
+/** Validates the date argument as real calendar dates, allowing one ordered range for events. */
 function validateDateArgument(type: RecordType, date: string): string | undefined {
   const parts = type === "event" ? date.split(/\.\.|\s+to\s+|\//).map((s) => s.trim()) : [date];
   if (parts.length > 2 || !parts.every(isRealDate))
     return type === "event"
       ? "date must be one or two valid YYYY-MM-DD dates, such as 2026-08-01 or 2026-08-01..2026-09-01."
       : "date must be a valid YYYY-MM-DD date.";
+  if (parts.length === 2 && parts[0] > parts[1]) return "date range must start on or before it ends.";
   return undefined;
 }
 
@@ -491,6 +497,20 @@ export const HOURS_ID = "hours/";
 /** Bookable room results carry live availability and have no card or stored record. */
 export const BOOKABLE_SPACE_ID = "bookable/";
 
+/** Orders records with walking distance first, keeping records without a distance after them. */
+function nearOrder(records: Rec[]): Rec[] {
+  const distance = (record: Rec): number => {
+    if (typeof record.walk_meters === "number" && Number.isFinite(record.walk_meters)) return record.walk_meters;
+    if (typeof record.walk_minutes === "number" && Number.isFinite(record.walk_minutes))
+      return record.walk_minutes * 80;
+    return Number.POSITIVE_INFINITY;
+  };
+  return records
+    .map((record, index) => ({ record, index, distance: distance(record) }))
+    .sort((a, b) => a.distance - b.distance || a.index - b.index)
+    .map(({ record }) => record);
+}
+
 /** Rows to request for the caller's page plus one lookahead row, capped at the tool limit. */
 function poolLimit(q: SearchInput, cap: number, base: number): { limit: number; capped: boolean } {
   const wanted = (q.offset ?? 0) + (q.limit ?? 5) + 1;
@@ -531,7 +551,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       },
       (error: unknown) => {
         signal?.throwIfAborted();
-        if (codes.length && error instanceof Error && /^No /.test(error.message)) return [];
+        if (codes.length && isEmptyResult(error)) return [];
         throw error;
       },
     );
@@ -553,7 +573,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
             return { code, course };
           } catch (error: unknown) {
             signal?.throwIfAborted();
-            if (error instanceof Error && /^No course found/.test(error.message)) return { code, course: null };
+            if (isEmptyResult(error)) return { code, course: null };
             throw error;
           }
         }),
@@ -601,7 +621,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       queries.map((query) =>
         run("find_programs", { query, degree: f.degree, limit: pool.limit }, s, signal).catch((error: unknown) => {
           signal?.throwIfAborted();
-          if (error instanceof Error && /^No UBC programs matched/.test(error.message)) return { programs: [] };
+          if (isEmptyResult(error)) return { programs: [] };
           throw error;
         }),
       ),
@@ -659,9 +679,11 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         s,
         signal,
       );
-    const rankedPlaces = (places: Iterable<Rec>): Rec[] =>
-      rankCandidates(
-        [...places].map((place) => ({
+    const rankedPlaces = (places: Iterable<Rec>): Rec[] => {
+      const list = [...places];
+      if (q.near) return nearOrder(list);
+      return rankCandidates(
+        list.map((place) => ({
           key: String(place.id ?? place.name ?? ""),
           title: [place.name, place.abbreviation].filter(Boolean).join(" "),
           body: [place.service_type, place.contact, place.hours].filter(Boolean).join(" "),
@@ -670,6 +692,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         })),
         q.query,
       ).map((candidate) => candidate.record);
+    };
     const collect = (batches: readonly Rec[], into: Map<string, Rec>): void => {
       for (const batch of batches) {
         if (String(batch.note ?? "").startsWith("No match for ")) continue;
@@ -679,7 +702,14 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         }
       }
     };
-    let res = await runPlaces(q.query);
+    let res: Rec;
+    try {
+      res = await runPlaces(q.query);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!isEmptyResult(error)) throw error;
+      res = { [field]: [] };
+    }
     let ranVariants = false;
     if (q.query.trim() && String(res.note ?? "").startsWith("No match for ")) {
       ranVariants = true;
@@ -691,7 +721,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         variants.map((text) =>
           runPlaces(text).catch((error: unknown) => {
             signal?.throwIfAborted();
-            if (error instanceof Error && /^No /.test(error.message)) return { [field]: [] } as Rec;
+            if (isEmptyResult(error)) return { [field]: [] } as Rec;
             throw error;
           }),
         ),
@@ -708,7 +738,7 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         probes.map((text) =>
           runPlaces(text).catch((error: unknown) => {
             signal?.throwIfAborted();
-            if (error instanceof Error && /^No /.test(error.message)) return { [field]: [] } as Rec;
+            if (isEmptyResult(error)) return { [field]: [] } as Rec;
             throw error;
           }),
         ),
@@ -728,7 +758,8 @@ const SEARCHERS: Record<RecordType, Searcher> = {
         res = { ...res, [field]: base };
       }
     }
-    const results: Rec[] = ((res[field] as Rec[]) ?? []).map(withRef(parking ? "z" : "p", "id"));
+    const mapped: Rec[] = ((res[field] as Rec[]) ?? []).map(withRef(parking ? "z" : "p", "id"));
+    const results: Rec[] = q.near ? nearOrder(mapped) : mapped;
     const notes = typeof res.note === "string" && res.note.trim() ? [res.note] : [];
     if (pool.capped && results.length >= pool.limit) notes.push(capNote(parking ? "Parking" : "Place", pool.limit));
     const output = (records: Rec[]): Rec[] | SearcherOutput => (notes.length ? { records, notes } : records);
@@ -738,12 +769,12 @@ const SEARCHERS: Record<RecordType, Searcher> = {
     const food = await run("find_food", { query: q.query, near_building: q.near, limit: pool.limit }, s, signal).catch(
       (error: unknown) => {
         signal?.throwIfAborted();
-        if (!(error instanceof Error && /^No /.test(error.message)))
-          notes.push("Food lookup failed; place results may be incomplete.");
+        if (!isEmptyResult(error)) notes.push("Food lookup failed; place results may be incomplete.");
         return {} as Rec;
       },
     );
-    return output([...results, ...additionalRecords(food, new Set(results.map((r) => placeKey(r.name))))]);
+    const combined = [...results, ...additionalRecords(food, new Set(results.map((r) => placeKey(r.name))))];
+    return output(q.near ? nearOrder(combined) : combined);
   },
   async food(q, _f, s, _now, signal) {
     const pool = poolLimit(q, 30, 20);
@@ -752,7 +783,11 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       { query: q.query || undefined, near_building: q.near, limit: pool.limit },
       s,
       signal,
-    );
+    ).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      if (!isEmptyResult(error)) throw error;
+      return { places: [] } as Rec;
+    });
     const foodResults: Rec[] = ((res.places as Rec[]) ?? []).map(withRef("f", "id"));
     const notes: string[] = [];
     if (pool.capped && foodResults.length >= pool.limit) notes.push(capNote("Food", pool.limit));
@@ -764,13 +799,12 @@ const SEARCHERS: Record<RecordType, Searcher> = {
       signal,
     ).catch((error: unknown) => {
       signal?.throwIfAborted();
-      if (!(error instanceof Error && /^No /.test(error.message)))
-        notes.push("Place lookup failed; food results may be incomplete.");
+      if (!isEmptyResult(error)) notes.push("Place lookup failed; food results may be incomplete.");
       return {} as Rec;
     });
     const placeResults: Rec[] = ((places.places as Rec[]) ?? []).map(withRef("p", "id"));
     const results = q.near
-      ? [...placeResults, ...additionalRecords(res, new Set(placeResults.map((r) => placeKey(r.name))), "f")]
+      ? nearOrder([...placeResults, ...additionalRecords(res, new Set(placeResults.map((r) => placeKey(r.name))), "f")])
       : [...foodResults, ...additionalRecords(places, new Set(foodResults.map((r) => placeKey(r.name))), "p")];
     if (typeof places.note === "string" && places.note.trim()) notes.push(places.note);
     return notes.length ? { records: results, notes } : results;
@@ -1295,8 +1329,8 @@ const MAX_OFFSET = 100;
 /** A whole number within [min, max], or the fallback when the value isn't a finite number. */
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const n = typeof value === "string" && value.trim() ? Number(value) : value;
-  if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
-  return Math.min(Math.max(Math.floor(n), min), max);
+  if (typeof n !== "number" || !Number.isFinite(n) || n < min) return fallback;
+  return Math.min(Math.floor(n), max);
 }
 
 /**
@@ -1342,9 +1376,9 @@ export async function search(
       const dateError = validateDateArgument(q.type, date);
       if (dateError) return { error: dateError };
     }
-    if (sort && sort !== "relevance") {
+    if (sort) {
       if (q.type !== "course") return { error: 'sort only works with type "course".' };
-      if (!COURSE_SORTS.has(sort))
+      if (sort !== "relevance" && !COURSE_SORTS.has(sort))
         return { error: `Unknown course sort "${sort}". Use relevance, ${[...COURSE_SORTS].join(", ")}.` };
     }
     if (q.match !== undefined && q.type !== "page") return { error: 'match only works with type "page".' };
@@ -1399,8 +1433,7 @@ export async function search(
         );
         return Array.isArray(result) ? { records: result } : result;
       } catch (error) {
-        // Dataset tools throw "No ... matched" for empty results; that is data, not a failure.
-        if (error instanceof Error && /^No /.test(error.message)) return { records: [] };
+        if (isEmptyResult(error)) return { records: [] };
         throw error;
       }
     };
@@ -1429,12 +1462,8 @@ export async function search(
   } else {
     // The untyped search runs over pages and a few entity indexes that take none of these,
     // so refuse them rather than return results that silently ignore them.
-    const unused = [
-      filterText && "filter",
-      near && "near",
-      date && "date",
-      sort && sort !== "relevance" && "sort",
-    ].filter(Boolean);
+    if (sort) return { error: 'sort only works with type "course".' };
+    const unused = [filterText && "filter", near && "near", date && "date"].filter(Boolean);
     if (unused.length) return { error: `${unused.join(", ")} only work with a type.` };
     const all = await searchAll(q, s, signal);
     records = all.records;
@@ -1475,14 +1504,19 @@ export async function search(
     records.length === 0 &&
     !missingCourses.length &&
     !filteredCourses.length &&
-    searchNotes.length === 0
+    searchNotes.length === 0 &&
+    related.length === 0
       ? "No matches."
       : undefined,
     page.length === 0 && records.length > 0
       ? `Offset ${offset} is past the ${records.length} matches returned; start from offset 0 or a new query.`
       : undefined,
     hasMore && !more ? `Further results exist, but search offsets stop at ${MAX_OFFSET}; narrow the query.` : undefined,
-    related.length ? "Related pages matched too." : undefined,
+    related.length
+      ? records.length === 0
+        ? `No matching ${q.type} records; related pages matched.`
+        : "Related pages matched too."
+      : undefined,
   ].filter((note): note is string => !!note);
   return {
     results: page,

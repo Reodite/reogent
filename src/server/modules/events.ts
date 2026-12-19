@@ -1,3 +1,4 @@
+import { EmptyResultError } from "../core/errors";
 import type { DatasetModule } from "../core/types";
 import { liveJson } from "../live";
 import { stripHtml } from "./html";
@@ -153,21 +154,23 @@ export const events: DatasetModule = {
         const params: Record<string, string> = {
           per_page: String(Math.min(Math.max(Number(input.limit) || 10, 1), 30)),
         };
-        for (const [key, name] of [
-          ["from_date", "start_date"],
-          ["to_date", "end_date"],
+        const fromDate = input.from_date === undefined ? undefined : String(input.from_date);
+        const toDate = input.to_date === undefined ? undefined : String(input.to_date);
+        for (const [key, date] of [
+          ["from_date", fromDate],
+          ["to_date", toDate],
         ] as const) {
-          if (input[key] === undefined) continue;
-          const date = String(input[key]);
+          if (date === undefined) continue;
           if (!isRealDate(date)) throw new Error(`${key} must be a valid YYYY-MM-DD date`);
-          params[name] = key === "to_date" ? `${date} 23:59:59` : date;
+          params[key === "from_date" ? "start_date" : "end_date"] = key === "to_date" ? `${date} 23:59:59` : date;
         }
+        if (fromDate && toDate && fromDate > toDate) throw new Error("from_date must be on or before to_date");
         if (input.query) params.search = String(input.query);
         if (input.category) params.categories = await categorySlug(String(input.category));
         // Live reads are shared and memoized, so an abort can't cancel one; it stops the next.
         signal?.throwIfAborted();
         const { events: hits } = await eventPage(params);
-        if (hits.length === 0) throw new Error(`No events matched "${input.query ?? ""}"`);
+        if (hits.length === 0) throw new EmptyResultError(`No events matched "${input.query ?? ""}"`);
         return { events: hits.map((e) => ({ ...e, text: e.text.slice(0, 400) })) };
       },
     },

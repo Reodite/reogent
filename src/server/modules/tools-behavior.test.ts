@@ -1040,6 +1040,9 @@ describe("find_events", () => {
     const fetchMock = stubEvents([row]);
     await expect(tool.execute({ from_date: "next week" }, fakeSearch({}))).rejects.toThrow(/YYYY-MM-DD/);
     await expect(tool.execute({ from_date: "2026-02-31" }, fakeSearch({}))).rejects.toThrow(/YYYY-MM-DD/);
+    await expect(tool.execute({ from_date: "2026-10-01", to_date: "2026-08-01" }, fakeSearch({}))).rejects.toThrow(
+      /on or before/,
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

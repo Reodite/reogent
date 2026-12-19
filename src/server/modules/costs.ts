@@ -1,3 +1,5 @@
+import { EmptyResultError } from "../core/errors";
+import { filterValue } from "../core/filter";
 import type { DatasetModule } from "../core/types";
 import { getIndexFreshness } from "../freshness";
 import { lookupTuition, programWords, rankProgramMatches, slugify } from "./tuition";
@@ -264,7 +266,7 @@ export const costs: DatasetModule = {
               limit: 50,
             });
             const hits = res.hits;
-            if (hits.length === 0) throw new Error(`No living-cost figures matched "${input.item}"`);
+            if (hits.length === 0) throw new EmptyResultError(`No living-cost figures matched "${input.item}"`);
             const asOf = await getIndexFreshness("living_costs");
             return {
               kind: "living",
@@ -282,7 +284,7 @@ export const costs: DatasetModule = {
               // those alongside the requested type without returning the other type.
               const [typed, general] = await Promise.all([
                 search.index("student_fees").search(query, {
-                  filter: `student_type = '${wanted}'`,
+                  filter: `student_type = ${filterValue(wanted)}`,
                   limit: 20,
                 }),
                 search.index("student_fees").search(query, { filter: "student_type IS NULL", limit: 20 }),
@@ -291,7 +293,7 @@ export const costs: DatasetModule = {
             } else {
               hits = (await search.index("student_fees").search(query, { limit: 20 })).hits;
             }
-            if (hits.length === 0) throw new Error(`No student fees matched "${input.query}"`);
+            if (hits.length === 0) throw new EmptyResultError(`No student fees matched "${input.query}"`);
             const asOf = await getIndexFreshness("student_fees");
             return {
               kind: "fees",

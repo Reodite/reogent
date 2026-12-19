@@ -1,3 +1,4 @@
+import { EmptyResultError } from "../core/errors";
 import { filterValue } from "../core/filter";
 import type { DatasetModule } from "../core/types";
 import { slugify } from "./tuition";
@@ -130,7 +131,7 @@ export const calendar: DatasetModule = {
             }
           }
         }
-        if (hits.length === 0) throw new Error(`No key dates matched "${input.query}"`);
+        if (hits.length === 0) throw new EmptyResultError(`No key dates matched "${input.query}"`);
         return { dates: hits };
       },
     },

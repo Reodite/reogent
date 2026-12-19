@@ -1,9 +1,23 @@
 import { ESTIMATE_DETOUR, haversineMetersObj, WALK_SPEED_M_PER_MIN } from "@/src/shared/types";
+import { EmptyResultError } from "../core/errors";
 import { filterValue } from "../core/filter";
 import type { DatasetModule, SearchClient } from "../core/types";
 import { getIndexFreshness } from "../freshness";
 import { resolveBuilding, type BuildingDoc } from "./buildings";
 import type { ParkingDoc } from "./parking";
+
+export const PLACE_CATEGORIES = [
+  "cafe",
+  "restaurant",
+  "library",
+  "grocery",
+  "bank",
+  "medical",
+  "transit",
+  "campus_services",
+  "academic",
+  "parking",
+] as const;
 
 export interface PoiDoc {
   id: string;
@@ -110,18 +124,7 @@ export const places: DatasetModule = {
               query: { type: "string", description: 'Optional name keywords, e.g. "Tim Hortons"' },
               category: {
                 type: "string",
-                enum: [
-                  "cafe",
-                  "restaurant",
-                  "library",
-                  "grocery",
-                  "bank",
-                  "medical",
-                  "transit",
-                  "campus_services",
-                  "academic",
-                  "parking",
-                ],
+                enum: [...PLACE_CATEGORIES],
                 description:
                   'Optional type filter. Use "parking" to find parking lots with rates and EV charging; otherwise a place category',
               },
@@ -182,7 +185,8 @@ export const places: DatasetModule = {
             limit,
           ));
         }
-        if (results.length === 0) throw new Error(`No ${isParking ? "parking facilities" : "places"} matched`);
+        if (results.length === 0)
+          throw new EmptyResultError(`No ${isParking ? "parking facilities" : "places"} matched`);
         const key = isParking ? "parking" : "places";
         const asOf = isParking ? await getIndexFreshness("parking") : null;
         const notes = [

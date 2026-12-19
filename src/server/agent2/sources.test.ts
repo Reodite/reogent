@@ -259,6 +259,53 @@ it("adds related page matches beside a typed search result", async () => {
   expect(out.note).toContain("Related pages matched too.");
 });
 
+it("does not say no matches when only related pages matched", async () => {
+  const client = {
+    index: () => ({
+      search: async () => ({ hits: [], estimatedTotalHits: 0 }),
+      getSettings: async () => ({ pagination: { maxTotalHits: 1000 } }),
+    }),
+    multiSearch: async (request: { federation?: unknown }) =>
+      request.federation
+        ? {
+            hits: [
+              {
+                _federation: { indexUid: "pages" },
+                id: "vet",
+                title: "Vet clinic",
+                url: "https://example.invalid/vet",
+                _rankingScore: 0.9,
+                _formatted: { text: "Vet clinic hours." },
+              },
+            ],
+          }
+        : { results: [] },
+  } as unknown as SearchClient;
+
+  const out = await search({ query: "vet clinic", type: "place" }, client);
+  expect(out.results).toEqual([]);
+  expect((out.pages as unknown[]).length).toBe(1);
+  expect(out.note).toContain("No matching place records; related pages matched.");
+  expect(out.note).not.toContain("No matches.");
+});
+
+it("keeps actionable cost errors and empty course datasets distinct", async () => {
+  const client = {
+    index: () => ({
+      search: async () => ({ hits: [], estimatedTotalHits: 0 }),
+      getSettings: async () => ({}),
+    }),
+    multiSearch: async (request: { federation?: unknown }) => (request.federation ? { hits: [] } : { results: [] }),
+  } as unknown as SearchClient;
+
+  await expect(
+    search({ query: "Underwater Basket Weaving", type: "cost", filter: "kind:estimate" }, client),
+  ).rejects.toThrow(/No published cost estimate/);
+  const course = await search({ query: "zzzznotacourse", type: "course" }, client);
+  expect(course.results).toEqual([]);
+  expect(course.note).toContain("No matches.");
+});
+
 it("states the matched building alias beside its official code", async () => {
   const client = {
     index: (name: string) => ({

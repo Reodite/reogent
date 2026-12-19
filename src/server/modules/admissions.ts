@@ -1,3 +1,4 @@
+import { EmptyResultError } from "@/src/server/core/errors";
 import { filterValue } from "@/src/server/core/filter";
 import type { DatasetModule } from "../core/types";
 import { getIndexFreshness } from "../freshness";
@@ -151,7 +152,7 @@ export const admissions: DatasetModule = {
         });
         const hits = res.hits;
         if (hits.length === 0)
-          throw new Error(
+          throw new EmptyResultError(
             `No UBC programs matched "${query}"${input.degree ? ` with degree "${String(input.degree)}"` : ""}`,
           );
         return {

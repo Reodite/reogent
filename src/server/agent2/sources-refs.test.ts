@@ -1,6 +1,7 @@
 // Refs that search hands out must read back through get and show, and search arguments the
 // model gets wrong fall back to defaults. Stub dataset tools stand in for Meilisearch.
 import { beforeEach, expect, it, vi } from "vitest";
+import { EmptyResultError } from "../core/errors";
 import type { SearchClient } from "../core/types";
 
 const stubs = vi.hoisted(() => ({
@@ -92,6 +93,16 @@ it("uses the default limit and offset when the model passes ones that aren't num
 
   const clamped = await executeTool("search", { query: "library", type: "hours", limit: 500, offset: -4 }, client);
   expect((clamped.result.results as unknown[]).length).toBe(3);
+});
+
+it("uses the default limit when the model passes null, empty, zero or negative values", async () => {
+  stubs.places.mockResolvedValue({
+    places: Array.from({ length: 7 }, (_, i) => ({ id: String(i), name: `Place ${i}` })),
+  });
+  for (const limit of [null, "", 0, -1]) {
+    const out = await executeTool("search", { query: "cafe", type: "place", limit }, client);
+    expect((out.result.results as unknown[]).length, JSON.stringify(limit)).toBe(5);
+  }
 });
 
 it("reads library hours back by the ref search gave them", async () => {
@@ -186,6 +197,33 @@ it("adds focused single-word place probes when a multi-word query is dominated b
   );
   expect((out.result.results as { name?: string }[])[0].name).toBe("Pharmacists Clinic");
   expect(stubs.places).toHaveBeenCalledWith(expect.objectContaining({ query: "pharmacist" }), client, undefined);
+});
+
+it("keeps walking distance order for near place results across variants and supplemental food", async () => {
+  stubs.places.mockImplementation(async (input: { query?: string; near_building?: string }) => {
+    if (!input.near_building) return {};
+    if (input.query === "coffee shop") {
+      return { places: [], note: 'No match for "coffee shop"; showing all matching places sorted by distance.' };
+    }
+    return {
+      places: [
+        { id: "B", name: "Coffee Shop", walk_meters: 6576, walk_minutes: 83 },
+        { id: "A", name: "Coffee", walk_meters: 0, walk_minutes: 0 },
+      ],
+    };
+  });
+  stubs.food.mockResolvedValue({ places: [{ id: "F1", name: "Food Cart", walk_meters: 10, walk_minutes: 1 }] });
+
+  const out = await executeTool("search", { query: "coffee shop", type: "place", near: "IKB" }, client);
+  expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["p:A", "f:F1", "p:B"]);
+});
+
+it("merges near food and place results by walking distance", async () => {
+  stubs.food.mockResolvedValue({ places: [{ id: "F1", name: "Food Cart", walk_meters: 10, walk_minutes: 1 }] });
+  stubs.places.mockResolvedValue({ places: [{ id: "P1", name: "Study Spot", walk_meters: 500, walk_minutes: 7 }] });
+
+  const out = await executeTool("search", { query: "coffee", type: "food", near: "IKB" }, client);
+  expect((out.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["f:F1", "p:P1"]);
 });
 
 it("reranks parking fallback variants and clears the stale no-match note", async () => {
@@ -592,7 +630,7 @@ it("looks up a course code named before a level phrase", async () => {
 });
 
 it("returns no substitute course when every requested exact code is missing", async () => {
-  stubs.course.mockRejectedValue(new Error('No course found with code "CPSC 999"'));
+  stubs.course.mockRejectedValue(new EmptyResultError('No course found with code "CPSC 999"'));
   stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 100", title: "Computational Thinking" }] });
 
   const out = await executeTool("search", { query: "CPSC 999 room", type: "course" }, client);
@@ -603,7 +641,7 @@ it("returns no substitute course when every requested exact code is missing", as
 it("keeps found exact codes and reports missing ones without unrelated courses", async () => {
   stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => {
     if (course_code === "CPSC 110") return { code: "CPSC_V 110", title: "Computation", credits: 3 };
-    throw new Error(`No course found with code "${course_code}"`);
+    throw new EmptyResultError(`No course found with code "${course_code}"`);
   });
   stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 210", title: "Software Construction" }] });
 
@@ -845,7 +883,7 @@ it("checks a faculty filter against the exact course session record", async () =
 });
 
 it("does not retry a filter that needs query words and rejects an unknown course sort", async () => {
-  stubs.costs.mockRejectedValue(new Error("No fees matched"));
+  stubs.costs.mockRejectedValue(new EmptyResultError("No fees matched"));
   const cost = await executeTool(
     "search",
     { query: "zzzz", type: "cost", filter: "kind:fees student:domestic" },
@@ -855,7 +893,7 @@ it("does not retry a filter that needs query words and rejects an unknown course
   expect(cost.result.note).toContain("No matches");
   expect(stubs.costs).toHaveBeenCalledTimes(1);
 
-  stubs.courses.mockClear().mockRejectedValue(new Error('No courses matched "x"'));
+  stubs.courses.mockClear().mockRejectedValue(new EmptyResultError('No courses matched "x"'));
   const course = await executeTool("search", { query: "x", type: "course", sort: "bogus" }, client);
   expect(course.error).toBe(true);
   expect(String(course.result.error)).toContain("Unknown course sort");
@@ -874,7 +912,7 @@ it("returns every named course by default and applies filters and sorts to exact
   };
   stubs.course.mockImplementation(async ({ course_code }: { course_code: string }) => {
     const course = catalog[course_code];
-    if (!course) throw new Error(`No course found with code "${course_code}"`);
+    if (!course) throw new EmptyResultError(`No course found with code "${course_code}"`);
     return course;
   });
   stubs.courses.mockResolvedValue({ courses: [{ code: "CPSC_V 999", title: "Unrelated" }] });
@@ -1037,11 +1075,53 @@ it("caps program results with a note past 30 and validates date filter kinds", a
   expect(stubs.dates).toHaveBeenCalledWith(expect.objectContaining({ kind: "academic" }), client, undefined);
 });
 
+it("allows relevance sort only with course type", async () => {
+  const out = await executeTool("search", { query: "cpsc", type: "course", sort: "relevance" }, client);
+  expect(out.error).toBeUndefined();
+  expect((out.result.results as unknown[]).length).toBeGreaterThan(0);
+});
+
+it("keeps actionable module errors and treats marked empty results as no matches", async () => {
+  stubs.study.mockRejectedValue(
+    new Error("No bookable library rooms in ZZZ. Libraries with bookable rooms are in: IKB"),
+  );
+  const space = await executeTool("search", { query: "study", type: "space", filter: "kind:bookable" }, client);
+  expect(space.error).toBe(true);
+  expect(String(space.result.error)).toContain("No bookable library rooms in ZZZ");
+
+  stubs.costs.mockRejectedValue(new Error('No published cost estimate for "Underwater Basket Weaving"'));
+  const cost = await executeTool(
+    "search",
+    { query: "Underwater Basket Weaving", type: "cost", filter: "kind:estimate" },
+    client,
+  );
+  expect(cost.error).toBe(true);
+  expect(String(cost.result.error)).toContain("No published cost estimate");
+
+  stubs.courses.mockRejectedValue(new EmptyResultError('No courses matched "x"'));
+  const course = await executeTool("search", { query: "x", type: "course" }, client);
+  expect(course.error).toBeUndefined();
+  expect(course.result.results).toEqual([]);
+  expect(String(course.result.note)).toContain("No matches.");
+});
+
 it("strips event filler words without depending on case", async () => {
   stubs.events.mockResolvedValue({ events: [{ id: 1, title: "Concert" }] });
   const out = await executeTool("search", { query: "Campus events this weekend", type: "event" }, client);
   expect(stubs.events).toHaveBeenCalledWith(expect.objectContaining({ query: undefined }), client, undefined);
   expect((out.result.results as { ref: string }[])[0].ref).toBe("e:1");
+});
+
+it("checks the companion place source when food has no matches, and the reverse", async () => {
+  stubs.food.mockRejectedValue(new EmptyResultError('No food outlets matched "coffee"'));
+  stubs.places.mockResolvedValue({ places: [{ id: "p1", name: "Cafe" }] });
+  const food = await executeTool("search", { query: "coffee", type: "food" }, client);
+  expect((food.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["p:p1"]);
+
+  stubs.places.mockRejectedValue(new EmptyResultError("No places matched"));
+  stubs.food.mockResolvedValue({ places: [{ id: "f1", name: "Food Cart" }] });
+  const place = await executeTool("search", { query: "coffee", type: "place" }, client);
+  expect((place.result.results as { ref: string }[]).map((result) => result.ref)).toEqual(["f:f1"]);
 });
 
 it("warns when a supplemental place or food lookup fails", async () => {
@@ -1145,6 +1225,7 @@ it("rejects unsupported, malformed, or inapplicable search arguments", async () 
     [{ query: "x", type: "place", filter: "ev:false" }, /not supported/],
     [{ query: "cafe", type: "place", filter: "ev:true" }, /only works with parking/],
     [{ query: "cafe", type: "place", filter: "category:cafe accessible:true" }, /only works with parking/],
+    [{ query: "coffee", type: "place", filter: "category:cofee" }, /must be one of/],
     [{ query: "x", type: "parking", filter: "ev:false" }, /not supported/],
     [{ query: "tuition", type: "cost", filter: "year:2026.5" }, /four-digit year/],
     [{ query: "tuition", type: "cost", filter: "year:0" }, /four-digit year/],
@@ -1166,6 +1247,9 @@ it("rejects unsupported, malformed, or inapplicable search arguments", async () 
     [{ query: "x", type: "event", date: "2026-02-31" }, /valid YYYY-MM-DD/],
     [{ query: "library", type: "hours", date: "2026-02-31" }, /valid YYYY-MM-DD/],
     [{ query: "x", type: "event", date: "2026-01-01..2026-02-01..2026-03-01" }, /one or two/],
+    [{ query: "lecture", type: "event", date: "2026-10-01..2026-08-01" }, /on or before/],
+    [{ query: "x", type: "place", sort: "relevance" }, /sort only works with type "course"/],
+    [{ query: "x", sort: "relevance" }, /sort only works with type "course"/],
     [{ query: "x", type: "page", offset: 101 }, /at most 100/],
   ];
   for (const [input, pattern] of cases) {

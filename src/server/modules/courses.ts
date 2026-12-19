@@ -1,3 +1,4 @@
+import { EmptyResultError } from "@/src/server/core/errors";
 import { filterValue } from "@/src/server/core/filter";
 import { normalizeCourseCode } from "@/src/shared/course-code";
 import { formatSeconds } from "../core/time";
@@ -369,7 +370,7 @@ export const courses: DatasetModule = {
           });
           const hits = res.hits as unknown as Record<string, unknown>[];
           if (hits.length === 0)
-            throw new Error(`No courses matched${query ? ` "${query}"` : " those filters"} in ${session}`);
+            throw new EmptyResultError(`No courses matched${query ? ` "${query}"` : " those filters"} in ${session}`);
           // Normalize to the courses shape the renderers already consume.
           const courses = hits.map((h) => ({
             code: h.code as string,
@@ -464,7 +465,7 @@ export const courses: DatasetModule = {
           }
           const truncated = scanned < estimated || (scanned >= courseMaxTotalHits && estimated >= courseMaxTotalHits);
           if (candidates.length === 0 && !truncated) {
-            throw new Error(`No courses matched${query ? ` "${query}"` : " those filters"}`);
+            throw new EmptyResultError(`No courses matched${query ? ` "${query}"` : " those filters"}`);
           }
           if (facultyTruncated) {
             throw new Error("Faculty course matches exceed the session index result cap; narrow the query or filters.");
@@ -507,7 +508,8 @@ export const courses: DatasetModule = {
           limit: Math.min(Number(limit) || 20, 50),
         });
         const hits = res.hits as unknown as CourseDoc[];
-        if (hits.length === 0) throw new Error(`No courses matched${query ? ` "${query}"` : " those filters"}`);
+        if (hits.length === 0)
+          throw new EmptyResultError(`No courses matched${query ? ` "${query}"` : " those filters"}`);
         const courses = hits.map((h) => presentCourse(h, 10));
         // Collect available terms for agent self-correction of unmatched term.
         const availableTerms = term ? [...new Set(hits.flatMap((h) => h.terms))].sort() : undefined;
@@ -548,7 +550,7 @@ export const courses: DatasetModule = {
         }
         const session = (rawSession || defaultSession()) as Session;
         const doc = await findByCode(search, String(input.course_code ?? ""));
-        if (!doc) throw new Error(`No course found with code "${input.course_code}"`);
+        if (!doc) throw new EmptyResultError(`No course found with code "${input.course_code}"`);
         const base = presentCourse(doc);
         // Session-enriched grade/distribution for the requested session; null falls through to pooled.
         const sessRec = await getSessionRecord(search, doc.code, session);

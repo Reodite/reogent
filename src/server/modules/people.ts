@@ -1,4 +1,5 @@
 import { optionalText } from "@/src/lib/building-catalog";
+import { EmptyResultError } from "../core/errors";
 import type { DatasetModule, SearchClient } from "../core/types";
 import { resolveBuilding } from "./buildings";
 
@@ -109,7 +110,7 @@ export const people: DatasetModule = {
         if (!query) throw new Error("find_person requires a query");
         const res = await search.index("people").search(query, { limit: Math.min(Number(input.limit) || 5, 20) });
         const hits = res.hits as unknown as PersonDoc[];
-        if (hits.length === 0) throw new Error(`No people matched "${query}"`);
+        if (hits.length === 0) throw new EmptyResultError(`No people matched "${query}"`);
         return { people: await withBuildings(search, hits) };
       },
     },
